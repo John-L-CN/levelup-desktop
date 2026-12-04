@@ -1,0 +1,163 @@
+name: Build Desktop (Windows / Linux x64 / Linux ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-jansson
+            mingw-w64-ucrt-x86_64-expat
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-mbedtls
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-libdatachannel
+
+      - name: Configure & Build (D3D11 + WebRTC)
+        run: |
+          cmake -B build-win -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPLATFORM_DESKTOP=ON \
+            -DMOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES=ON \
+            -DUSE_D3D11=ON \
+            -DUSE_SDL2=ON \
+            -DLEVELUP_ENABLE_WEBRTC=ON
+          cmake --build build-win -j$(nproc)
+
+      - name: Package Windows bundle
+        run: |
+          mkdir -p dist-win/resources
+          cp build-win/*.exe dist-win/
+          cp -r resources/* dist-win/resources/
+          ldd dist-win/*.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | xargs -I{} cp -n {} dist-win/ || true
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelup-desktop-windows-x64
+          path: dist-win/
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev \
+            libcurl4-openssl-dev libjansson-dev libexpat1-dev libpng-dev \
+            libopus-dev libzstd-dev libmbedtls-dev libsdl2-dev \
+            libgl-dev libegl-dev libgles-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libxinerama-dev libwayland-dev libxkbcommon-dev \
+            libssl-dev libplog-dev nlohmann-json3-dev
+
+      - name: Build libdatachannel (if not packaged)
+        run: |
+          git clone --depth 1 --branch v0.22.6 --recursive https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+          cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DNO_EXAMPLES=ON -DNO_TESTS=ON -DUSE_MBEDTLS=OFF
+          cmake --build /tmp/libdatachannel/build -j$(nproc)
+          sudo cmake --install /tmp/libdatachannel/build
+
+      - name: Configure & Build (OpenGL + SDL2 + WebRTC)
+        run: |
+          cmake -B build-linux-x64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPLATFORM_DESKTOP=ON \
+            -DMOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES=ON \
+            -DMOONLIGHT_DESKTOP_EMBED_RESOURCES=ON \
+            -DMOONLIGHT_LINUX_REQUIRE_VAAPI=OFF \
+            -DUSE_SDL2=ON \
+            -DLEVELUP_ENABLE_WEBRTC=ON
+          cmake --build build-linux-x64 -j$(nproc)
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelup-desktop-linux-x64
+          path: build-linux-x64/Moonlight*
+
+  linux-arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build inside ARM64 Ubuntu 24.04 container
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/work" -w /work arm64v8/ubuntu:24.04 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates \
+              build-essential cmake ninja-build pkg-config git \
+              libavcodec-dev libavformat-dev libavutil-dev libswresample-dev \
+              libcurl4-openssl-dev libjansson-dev libexpat1-dev libpng-dev \
+              libopus-dev libzstd-dev libmbedtls-dev libsdl2-dev \
+              libgl-dev libegl-dev libgles-dev libx11-dev libxrandr-dev \
+              libxi-dev libxcursor-dev libxinerama-dev libwayland-dev libxkbcommon-dev \
+              libssl-dev libplog-dev nlohmann-json3-dev
+            git clone --depth 1 --branch v0.22.6 --recursive https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+            cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DNO_EXAMPLES=ON -DNO_TESTS=ON
+            cmake --build /tmp/libdatachannel/build -j$(nproc)
+            cmake --install /tmp/libdatachannel/build
+            cmake -B build-linux-arm64 -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DPLATFORM_DESKTOP=ON \
+              -DMOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES=ON \
+              -DMOONLIGHT_DESKTOP_EMBED_RESOURCES=ON \
+              -DMOONLIGHT_LINUX_REQUIRE_VAAPI=OFF \
+              -DUSE_GLES3=ON \
+              -DUSE_SDL2=ON \
+              -DLEVELUP_ENABLE_WEBRTC=ON
+            cmake --build build-linux-arm64 -j$(nproc)
+          '
+
+      - name: Upload Linux ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelup-desktop-linux-arm64
+          path: build-linux-arm64/Moonlight*
