@@ -10,8 +10,10 @@
 #include <curl/curl.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/version.h>
+#ifdef __SWITCH__
 static_assert(MBEDTLS_VERSION_MAJOR >= 3,
               "LevelUp Switch 1 build must use MbedTLS 3.x headers, not portlibs 2.x");
+#endif
 #include <nlohmann/json.hpp>
 #include <rtc/rtc.hpp>
 
