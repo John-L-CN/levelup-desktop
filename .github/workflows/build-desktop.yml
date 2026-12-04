@@ -39,13 +39,26 @@ jobs:
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-zstd
             mingw-w64-ucrt-x86_64-mbedtls
+            mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-SDL2
-            mingw-w64-ucrt-x86_64-libdatachannel
+            git
+
+      - name: Build & install libdatachannel
+        run: |
+          git clone https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+          git -C /tmp/libdatachannel checkout 2afeedc70878043bcd59d2d726e1476824f687c3
+          git -C /tmp/libdatachannel submodule update --init --recursive
+          cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_PREFIX=/ucrt64 -DNO_EXAMPLES=ON -DNO_TESTS=ON -DUSE_MBEDTLS=OFF
+          cmake --build /tmp/libdatachannel/build -j$(nproc)
+          cmake --install /tmp/libdatachannel/build
 
       - name: Configure & Build (D3D11 + WebRTC)
         run: |
           cmake -B build-win -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DPLATFORM_DESKTOP=ON \
             -DMOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES=ON \
             -DUSE_D3D11=ON \
