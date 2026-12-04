@@ -502,6 +502,9 @@ struct AudioPlayer::Impl {
     }
 
     void feederLoop() {
+        std::vector<uint8_t> payload;
+        payload.reserve(kDesktopMaxPayloadBytes);
+
         while (feederRunning.load(std::memory_order_relaxed)) {
             if (owner && owner->m_paused.load(std::memory_order_relaxed)) {
                 std::unique_lock lk(qmu);
@@ -520,29 +523,31 @@ struct AudioPlayer::Impl {
 #endif
             }
 
-            JitterFrame jf;
-            bool gotFrame = false;
+            JitterBuffer::Take action = JitterBuffer::Take::None;
             {
                 std::unique_lock lk(qmu);
-                if (!jitter.empty() || queuedMs() < kDesktopTargetQueuedMs) {
-                    gotFrame = jitter.pop(desktopSteadyMs(), jf);
-                    syncCountersLocked();
-                }
-                if (!gotFrame) {
+                action = jitter.take(desktopSteadyMs(), payload);
+                syncCountersLocked();
+                if (action == JitterBuffer::Take::None) {
                     qcv.wait_for(lk, std::chrono::milliseconds(8), [&]() {
-                        return !feederRunning.load(std::memory_order_relaxed) || !jitter.empty();
+                        return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
                     });
                     continue;
                 }
             }
 
             int decodedSamples = 0;
-            if (jf.plc || jf.payload.empty()) {
-                decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
-            } else {
-                decodedSamples = opus_decode(decoder, jf.payload.data(),
-                                             static_cast<opus_int32>(jf.payload.size()),
+            if (action == JitterBuffer::Take::Packet && !payload.empty()) {
+                decodedSamples = opus_decode(decoder, payload.data(),
+                                             static_cast<opus_int32>(payload.size()),
                                              pcmScratch.data(), kDesktopMaxFrameSamples, 0);
+                if (decodedSamples <= 0) {
+                    decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
+                } else if (owner) {
+                    owner->m_decoded.fetch_add(1, std::memory_order_relaxed);
+                }
+            } else {
+                decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
             }
             if (decodedSamples > 0) {
                 const size_t totalSamples = static_cast<size_t>(decodedSamples) * kDesktopChannels;
@@ -554,7 +559,6 @@ struct AudioPlayer::Impl {
 #else
                 if (dev != 0) SDL_QueueAudio(dev, pcmScratch.data(), static_cast<Uint32>(byteLen));
 #endif
-                if (owner) owner->m_decoded.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }

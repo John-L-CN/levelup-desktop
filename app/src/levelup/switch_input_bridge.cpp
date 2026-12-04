@@ -1147,6 +1147,15 @@ void SwitchInputBridge::workerLoop() {
     // Note: Do not stop SixAxis handles here because Borealis's SwitchInputManager owns/shares them.
 #else
 #if !defined(LEVELUP_HOST_TEST)
+    auto sendPkt = [&](const std::vector<uint8_t>& pkt) -> bool {
+        SendPacketFn fn;
+        {
+            std::lock_guard lock(m_cbMu);
+            fn = m_sendFn;
+        }
+        return fn ? fn(pkt) : false;
+    };
+
     // Desktop SDL2/SDL3 Gamepad polling (125Hz, up to 2 players)
     auto readDesktopGamepad = [&](int playerIdx, GamepadState& outState) -> bool {
 #if defined(__SDL3__)

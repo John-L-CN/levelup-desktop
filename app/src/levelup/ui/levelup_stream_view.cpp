@@ -16,10 +16,11 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #else
+#include <borealis/core/video.hpp>
 #include "InputManager.hpp"
 #endif
 
-#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
+#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
 #include "AVFrameHolder.hpp"
 #include "DKVideoRenderer.hpp"
 #else
@@ -410,7 +411,7 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
                 }
                 if (state.key == brls::BRLS_KBD_KEY_F11 || (hasAlt && !hasCtrl && state.key == brls::BRLS_KBD_KEY_ENTER)) {
                     if (auto* vc = brls::Application::getPlatform()->getVideoContext()) {
-                        const bool nextFs = !brls::VideoContext::FULLSCREEN;
+                        const bool nextFs = !VideoContext::FULLSCREEN;
                         vc->fullScreen(nextFs);
                         m_modeToastText = nextFs ? "已切换全屏 (F11)" : "已切换窗口 (F11)";
                         m_modeToastTime = std::chrono::steady_clock::now();
@@ -803,7 +804,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         return;
     }
 
-#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
+#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
     if (m_invalidateRendererPending) {
         m_invalidateRendererPending = false;
         if (m_renderer) {

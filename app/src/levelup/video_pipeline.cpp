@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <functional>
 
 #if !defined(LEVELUP_HOST_TEST)
 extern "C" {
@@ -526,7 +527,7 @@ void VideoPipeline::decodeLoop() {
 #endif
     };
 
-    auto openCodec = [&](int w, int h) -> bool {
+    std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
         closeCodec();
         const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) {
@@ -713,8 +714,7 @@ void VideoPipeline::decodeLoop() {
                     int txErr = 0;
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
                     txErr = ffmpeg::decoder::prepareLinuxHardwareTransfer(
-                        linuxHwState, hwTransferScratch, frame,
-                        [](AVFrame* f) { return f ? f->format : AV_PIX_FMT_NONE; });
+                        linuxHwState, hwTransferScratch, frame, 0);
                     if (txErr >= 0) {
                         txErr = av_hwframe_transfer_data(hwTransferScratch, frame, 0);
                     }

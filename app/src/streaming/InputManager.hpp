@@ -64,6 +64,8 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
     static void leftMouseClick();
     static void rightMouseClick();
 
+    static short glfwKeyToVKKey(brls::BrlsKeyboardScancode key);
+
   private:
     enum class DesktopScrollAxis {
         None,
@@ -94,7 +96,6 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
     int announcedControllerCount = -1;
 
     brls::ControllerState mapController(brls::ControllerState controller);
-    static short glfwKeyToVKKey(brls::BrlsKeyboardScancode key);
     void sendRelativeMouseMove(brls::Point offset);
     void handleDesktopMouseScroll(brls::Point scroll);
 
