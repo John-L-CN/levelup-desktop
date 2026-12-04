@@ -10,6 +10,9 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <unordered_set>
+#if defined(USE_LIBROMFS) && !defined(__SWITCH__)
+#include <romfs/romfs.hpp>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -417,6 +420,19 @@ bool Store::ensureDirectories() const {
 }
 
 bool Store::readTextFile(const std::string& path, std::string& out) const {
+#if defined(USE_LIBROMFS) && !defined(__SWITCH__)
+    constexpr std::string_view kRomfsPrefix = "romfs:/";
+    if (path.rfind(kRomfsPrefix.data(), 0) == 0) {
+        const std::string rel = path.substr(kRomfsPrefix.size());
+        try {
+            const auto& f = romfs::get(rel);
+            out.assign(reinterpret_cast<const char*>(f.data()), f.size());
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+#endif
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) return false;
     ifs.seekg(0, std::ios::end);
