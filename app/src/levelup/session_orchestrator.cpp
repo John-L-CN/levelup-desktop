@@ -1387,6 +1387,65 @@ bool SessionOrchestrator::sendTextInput(std::string_view utf8Text) {
     return m_rtc->sendControlPacket(pkt);
 }
 
+bool SessionOrchestrator::sendMouseMoveRelative(int16_t dx, int16_t dy) {
+    if (dx == 0 && dy == 0) {
+        return true;
+    }
+    const auto pkt = input::buildMouseMoveRelative(
+        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), dx, dy);
+    std::lock_guard lock(m_compMu);
+    if (!m_rtc) {
+        return false;
+    }
+    return m_rtc->sendControlPacket(pkt);
+}
+
+bool SessionOrchestrator::sendMouseMoveAbsolute(uint16_t x, uint16_t y) {
+    const auto pkt = input::buildMouseMoveAbsolute(
+        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), x, y);
+    std::lock_guard lock(m_compMu);
+    if (!m_rtc) {
+        return false;
+    }
+    return m_rtc->sendControlPacket(pkt);
+}
+
+bool SessionOrchestrator::sendMouseButton(uint8_t button, bool down) {
+    const auto pkt = input::buildMouseButton(
+        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), button, down);
+    std::lock_guard lock(m_compMu);
+    if (!m_rtc) {
+        return false;
+    }
+    return m_rtc->sendControlPacket(pkt);
+}
+
+bool SessionOrchestrator::sendMouseScroll(int dir) {
+    if (dir == 0) {
+        return true;
+    }
+    const auto pkt = input::buildMouseScroll(
+        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), dir);
+    std::lock_guard lock(m_compMu);
+    if (!m_rtc) {
+        return false;
+    }
+    return m_rtc->sendControlPacket(pkt);
+}
+
+bool SessionOrchestrator::sendKeyEvent(uint16_t vk, bool down, uint8_t mod) {
+    if (vk == 0) {
+        return false;
+    }
+    const auto pkt = input::buildKeyboardPacket(
+        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), vk, down, mod);
+    std::lock_guard lock(m_compMu);
+    if (!m_rtc) {
+        return false;
+    }
+    return m_rtc->sendControlPacket(pkt);
+}
+
 bool SessionOrchestrator::setVideoLevel(int level) {
     m_desiredVideoLevel.store(level);
     std::lock_guard lock(m_compMu);

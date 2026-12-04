@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
 class DKVideoRenderer;
@@ -57,6 +58,9 @@ class LevelUpStreamView : public brls::Box {
     void drawModeToast(NVGcontext* vg, float x, float y, float width, float height);
     std::pair<int, int> detectTargetResolution() const;
     void pollDockOperationMode();
+    void releaseAllDesktopInputs();
+    void toggleDesktopPointerLock(bool showToast = true);
+    void pollDesktopMouseButtons();
 
     GameEntry m_game;
     AppConfig m_cfg;
@@ -80,6 +84,20 @@ class LevelUpStreamView : public brls::Box {
 
     brls::Event<bool>::Subscription m_windowFocusSub;
     brls::Event<>::Subscription m_runLoopSub;
+#ifndef __SWITCH__
+    brls::Event<brls::Point>::Subscription m_mouseOffsetSub;
+    brls::Event<brls::Point>::Subscription m_mouseScrollSub;
+    brls::Event<brls::KeyState>::Subscription m_keyStateSub;
+    bool m_desktopPointerLocked = true;
+    float m_desktopMouseAccumX = 0.0f;
+    float m_desktopMouseAccumY = 0.0f;
+    float m_lastAbsMouseX = -1.0f;
+    float m_lastAbsMouseY = -1.0f;
+    bool m_prevMouseLeft = false;
+    bool m_prevMouseRight = false;
+    bool m_prevMouseMiddle = false;
+    std::unordered_set<uint16_t> m_heldDesktopVks;
+#endif
 
     SessionPhase m_uiPhase = SessionPhase::Idle;
     std::string m_uiStageText = "正在初始化云游戏...";

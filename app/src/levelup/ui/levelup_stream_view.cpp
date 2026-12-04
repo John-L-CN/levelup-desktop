@@ -15,6 +15,8 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+#else
+#include "InputManager.hpp"
 #endif
 
 #if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
@@ -226,6 +228,7 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
 
     m_runLoopSub = brls::Application::getRunLoopEvent()->subscribe([this]() {
         pollDockOperationMode();
+        pollDesktopMouseButtons();
         if (m_windowFocused || m_exiting || m_popRequested) {
             return;
         }
@@ -344,6 +347,105 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
         });
     });
 
+#ifndef __SWITCH__
+    if (auto* inputMgr = brls::Application::getPlatform()->getInputManager()) {
+        m_mouseOffsetSub = inputMgr->getMouseCusorOffsetChanged()->subscribe([this](brls::Point offset) {
+            if (m_exiting || m_overlayOpen || m_errorDialogOpen || !m_windowFocused ||
+                m_uiPhase != SessionPhase::Streaming || !m_desktopPointerLocked) {
+                return;
+            }
+            if (offset.x == 0.0f && offset.y == 0.0f) {
+                return;
+            }
+            m_desktopMouseAccumX += offset.x;
+            m_desktopMouseAccumY += offset.y;
+            const int16_t dx = static_cast<int16_t>(std::clamp<float>(std::trunc(m_desktopMouseAccumX), -32767.0f, 32767.0f));
+            const int16_t dy = static_cast<int16_t>(std::clamp<float>(std::trunc(m_desktopMouseAccumY), -32767.0f, 32767.0f));
+            m_desktopMouseAccumX -= static_cast<float>(dx);
+            m_desktopMouseAccumY -= static_cast<float>(dy);
+            if (dx != 0 || dy != 0) {
+                m_orchestrator.sendMouseMoveRelative(dx, dy);
+            }
+        });
+
+        m_mouseScrollSub = inputMgr->getMouseScrollOffsetChanged()->subscribe([this](brls::Point scroll) {
+            if (m_exiting || m_overlayOpen || m_errorDialogOpen || !m_windowFocused ||
+                m_uiPhase != SessionPhase::Streaming) {
+                return;
+            }
+            if (scroll.y != 0.0f) {
+                m_orchestrator.sendMouseScroll(scroll.y > 0.0f ? 1 : -1);
+            }
+        });
+
+        m_keyStateSub = inputMgr->getKeyboardKeyStateChanged()->subscribe([this](brls::KeyState state) {
+            if (m_exiting || m_errorDialogOpen) {
+                return;
+            }
+            const bool hasCtrl = (state.mods & brls::BRLS_KBD_MODIFIER_CTRL) != 0;
+            const bool hasAlt = (state.mods & brls::BRLS_KBD_MODIFIER_ALT) != 0;
+            const bool hasShift = (state.mods & brls::BRLS_KBD_MODIFIER_SHIFT) != 0;
+            const bool combo = hasCtrl && hasAlt && hasShift;
+
+            if (state.pressed) {
+                if (state.key == brls::BRLS_KBD_KEY_F8 || (combo && state.key == brls::BRLS_KBD_KEY_M)) {
+                    releaseAllDesktopInputs();
+                    toggleDesktopPointerLock(true);
+                    return;
+                }
+                if (state.key == brls::BRLS_KBD_KEY_F9 || (combo && state.key == brls::BRLS_KBD_KEY_P)) {
+                    if (!m_overlayOpen) {
+                        releaseAllDesktopInputs();
+                        openPauseOverlay();
+                    }
+                    return;
+                }
+                if (state.key == brls::BRLS_KBD_KEY_F10 || (combo && state.key == brls::BRLS_KBD_KEY_S)) {
+                    m_cfg.showStatsHud = !m_cfg.showStatsHud;
+                    m_store.saveConfig(m_cfg);
+                    if (m_onConfigChanged) m_onConfigChanged(m_cfg);
+                    m_modeToastText = m_cfg.showStatsHud ? "性能浮窗: 已开启" : "性能浮窗: 已关闭";
+                    m_modeToastTime = std::chrono::steady_clock::now();
+                    return;
+                }
+                if (state.key == brls::BRLS_KBD_KEY_F11 || (hasAlt && !hasCtrl && state.key == brls::BRLS_KBD_KEY_ENTER)) {
+                    if (auto* vc = brls::Application::getPlatform()->getVideoContext()) {
+                        const bool nextFs = !brls::VideoContext::FULLSCREEN;
+                        vc->fullScreen(nextFs);
+                        m_modeToastText = nextFs ? "已切换全屏 (F11)" : "已切换窗口 (F11)";
+                        m_modeToastTime = std::chrono::steady_clock::now();
+                    }
+                    return;
+                }
+                if (combo && state.key == brls::BRLS_KBD_KEY_Q) {
+                    releaseAllDesktopInputs();
+                    exitStream();
+                    return;
+                }
+            }
+
+            if (m_overlayOpen || !m_windowFocused || m_uiPhase != SessionPhase::Streaming) {
+                return;
+            }
+            const int vk = MoonlightInputManager::glfwKeyToVKKey(state.key);
+            if (vk <= 0) {
+                return;
+            }
+            const uint16_t vk16 = static_cast<uint16_t>(vk);
+            if (state.pressed) {
+                m_heldDesktopVks.insert(vk16);
+            } else {
+                m_heldDesktopVks.erase(vk16);
+            }
+            uint8_t mod = 0;
+            if (hasShift) mod |= 0x01;
+            if (hasCtrl) mod |= 0x02;
+            if (hasAlt) mod |= 0x04;
+            m_orchestrator.sendKeyEvent(vk16, state.pressed, mod);
+        });
+    }
+#endif
+
     startSession();
 }
 
@@ -354,6 +456,14 @@ LevelUpStreamView::~LevelUpStreamView() {
 
     brls::Application::getWindowFocusChangedEvent()->unsubscribe(m_windowFocusSub);
     brls::Application::getRunLoopEvent()->unsubscribe(m_runLoopSub);
+#ifndef __SWITCH__
+    if (auto* inputMgr = brls::Application::getPlatform()->getInputManager()) {
+        inputMgr->getMouseCusorOffsetChanged()->unsubscribe(m_mouseOffsetSub);
+        inputMgr->getMouseScrollOffsetChanged()->unsubscribe(m_mouseScrollSub);
+        inputMgr->getKeyboardKeyStateChanged()->unsubscribe(m_keyStateSub);
+    }
+    releaseAllDesktopInputs();
+#endif
     setBorealisInputsBlocked(false);
 
     try {
@@ -495,7 +605,98 @@ void LevelUpStreamView::setBorealisInputsBlocked(bool block) {
         brls::Application::blockInputs(true);
     } else {
         brls::Application::unblockInputs();
+#ifndef __SWITCH__
+        releaseAllDesktopInputs();
+#endif
     }
+#ifndef __SWITCH__
+    if (auto* inputMgr = brls::Application::getPlatform()->getInputManager()) {
+        inputMgr->setPointerLock(block && m_desktopPointerLocked);
+    }
+#endif
+}
+
+void LevelUpStreamView::releaseAllDesktopInputs() {
+#ifndef __SWITCH__
+    for (uint16_t vk : m_heldDesktopVks) {
+        m_orchestrator.sendKeyEvent(vk, false, 0);
+    }
+    m_heldDesktopVks.clear();
+    if (m_prevMouseLeft) {
+        m_orchestrator.sendMouseButton(input::kMouseLeft, false);
+        m_prevMouseLeft = false;
+    }
+    if (m_prevMouseRight) {
+        m_orchestrator.sendMouseButton(input::kMouseRight, false);
+        m_prevMouseRight = false;
+    }
+    if (m_prevMouseMiddle) {
+        m_orchestrator.sendMouseButton(input::kMouseMiddle, false);
+        m_prevMouseMiddle = false;
+    }
+    m_desktopMouseAccumX = 0.0f;
+    m_desktopMouseAccumY = 0.0f;
+#endif
+}
+
+void LevelUpStreamView::toggleDesktopPointerLock(bool showToast) {
+#ifndef __SWITCH__
+    m_desktopPointerLocked = !m_desktopPointerLocked;
+    m_desktopMouseAccumX = 0.0f;
+    m_desktopMouseAccumY = 0.0f;
+    if (auto* inputMgr = brls::Application::getPlatform()->getInputManager()) {
+        inputMgr->setPointerLock(m_inputsBlocked && m_desktopPointerLocked);
+    }
+    if (showToast) {
+        m_modeToastText = m_desktopPointerLocked ? "已锁定鼠标 (F8 释放)" : "已释放鼠标 (F8 锁定)";
+        m_modeToastTime = std::chrono::steady_clock::now();
+    }
+#else
+    (void)showToast;
+#endif
+}
+
+void LevelUpStreamView::pollDesktopMouseButtons() {
+#ifndef __SWITCH__
+    if (m_exiting || m_overlayOpen || m_errorDialogOpen || !m_windowFocused ||
+        m_uiPhase != SessionPhase::Streaming) {
+        return;
+    }
+    auto* inputMgr = brls::Application::getPlatform()->getInputManager();
+    if (!inputMgr) {
+        return;
+    }
+    brls::RawMouseState raw{};
+    inputMgr->updateMouseStates(&raw);
+
+    if (!m_desktopPointerLocked) {
+        const float w = getWidth();
+        const float h = getHeight();
+        if (w > 1.0f && h > 1.0f &&
+            (raw.position.x != m_lastAbsMouseX || raw.position.y != m_lastAbsMouseY)) {
+            m_lastAbsMouseX = raw.position.x;
+            m_lastAbsMouseY = raw.position.y;
+            const float nx = std::clamp((raw.position.x - getX()) / w, 0.0f, 1.0f);
+            const float ny = std::clamp((raw.position.y - getY()) / h, 0.0f, 1.0f);
+            const uint16_t ax = static_cast<uint16_t>(std::lround(nx * 65535.0f));
+            const uint16_t ay = static_cast<uint16_t>(std::lround(ny * 65535.0f));
+            m_orchestrator.sendMouseMoveAbsolute(ax, ay);
+        }
+    }
+
+    if (raw.leftButton != m_prevMouseLeft) {
+        m_prevMouseLeft = raw.leftButton;
+        m_orchestrator.sendMouseButton(input::kMouseLeft, raw.leftButton);
+    }
+    if (raw.rightButton != m_prevMouseRight) {
+        m_prevMouseRight = raw.rightButton;
+        m_orchestrator.sendMouseButton(input::kMouseRight, raw.rightButton);
+    }
+    if (raw.middleButton != m_prevMouseMiddle) {
+        m_prevMouseMiddle = raw.middleButton;
+        m_orchestrator.sendMouseButton(input::kMouseMiddle, raw.middleButton);
+    }
+#endif
 }
 
 void LevelUpStreamView::onFocusGained() {
