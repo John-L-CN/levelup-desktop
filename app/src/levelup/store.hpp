@@ -124,8 +124,11 @@ class Store {
   public:
     static constexpr size_t kMaxRecentGames = 12;
 
-    explicit Store(std::string rootDir = "sdmc:/switch/levelup-nx",
-                   std::string romfsLibraryPath = "romfs:/levelup/games_library.json");
+    static std::string defaultDataDir();
+    static std::string defaultLibraryPath();
+
+    explicit Store(std::string rootDir = defaultDataDir(),
+                   std::string romfsLibraryPath = defaultLibraryPath());
 
     const std::string& rootDir() const { return m_rootDir; }
     std::string configPath() const;

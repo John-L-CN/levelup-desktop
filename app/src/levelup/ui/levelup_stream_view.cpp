@@ -17,9 +17,17 @@
 #include <switch.h>
 #endif
 
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
 #include "AVFrameHolder.hpp"
 #include "DKVideoRenderer.hpp"
+#else
+#include "AVFrameHolder.hpp"
+#include "IVideoRenderer.hpp"
+#ifdef USE_D3D11_RENDERER
+#include "D3D11VideoRenderer.hpp"
+#elif defined(USE_GL_RENDERER)
+#include "GLVideoRenderer.hpp"
+#endif
 #endif
 
 namespace levelup::ui {
@@ -256,7 +264,7 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
 
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
     std::shared_ptr<std::atomic<bool>> stopping = m_stopping;
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     m_orchestrator.setBeforeVideoCodecCloseCallback([this, alive, stopping]() {
         if (!alive->load() || stopping->load()) {
             return;
@@ -356,7 +364,7 @@ LevelUpStreamView::~LevelUpStreamView() {
         logWarn("[StreamView] ~LevelUpStreamView: stop threw (unknown)");
     }
 
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     if (m_renderer) {
         m_renderer->invalidateHardwareResources();
         m_renderer.reset();
@@ -405,7 +413,7 @@ void LevelUpStreamView::pollDockOperationMode() {
 void LevelUpStreamView::startSession() {
     m_orchestrator.stop();
 
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     if (m_renderer) {
         m_renderer->invalidateHardwareResources();
         m_renderer.reset();
@@ -594,7 +602,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         return;
     }
 
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     if (m_invalidateRendererPending) {
         m_invalidateRendererPending = false;
         if (m_renderer) {
@@ -604,13 +612,25 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     if (!m_renderer) {
         m_renderer = std::make_unique<DKVideoRenderer>();
     }
+#elif defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
+    if (m_invalidateRendererPending) {
+        m_invalidateRendererPending = false;
+        if (m_renderer) {
+            m_renderer->invalidateHardwareResources();
+        }
+    }
+    if (!m_renderer) {
+#ifdef USE_D3D11_RENDERER
+        m_renderer = std::make_unique<D3D11VideoRenderer>();
+#elif defined(USE_GL_RENDERER)
+        m_renderer = std::make_unique<GLVideoRenderer>();
+#endif
+    }
+#endif
 
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     // NOTE (docked fullscreen fix): draw() 收到的 width/height 是 Borealis 的**内容单位**，
-    // 不是像素。底座模式下 Application::windowScale = 1.5，内容区仍是 1280x720，而真正的
-    // framebuffer 是 1920x1080。DKVideoRenderer 会把这两个数字当成 deko3d 视口尺寸（EASU /
-    // RCAS / dithering 的后处理 present pass 以及离屏 target 分配全部用它），于是底座下视频
-    // 只画进 1920x1080 画面的左上角 1280x720 区域 —— 也就是「大厅全屏、游戏不全屏」。
-    // 掌机下 windowScale=1.0，内容单位 == 像素，所以只有底座暴露这个问题。
+    // 不是像素。底座/高DPI模式下 Application::windowScale > 1.0，必须乘以 windowScale 得到真实像素视口。
     const float uiScale = brls::Application::windowScale > 0.0f ? brls::Application::windowScale : 1.0f;
     const int surfaceW = std::max(1, static_cast<int>(std::lround(width * uiScale)));
     const int surfaceH = std::max(1, static_cast<int>(std::lround(height * uiScale)));
@@ -1668,7 +1688,7 @@ void LevelUpStreamView::exitStream() {
     }
     logInfo("[StreamView] exitStream: orchestrator stopped, releasing renderer");
 
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+#if (defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)) || defined(USE_D3D11_RENDERER) || defined(USE_GL_RENDERER)
     if (m_renderer) {
         m_renderer->invalidateHardwareResources();
         m_renderer.reset();

@@ -15,6 +15,7 @@
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
 class DKVideoRenderer;
 #endif
+class IVideoRenderer;
 
 namespace levelup::ui {
 
@@ -63,9 +64,7 @@ class LevelUpStreamView : public brls::Box {
     ConfigChangedCallback m_onConfigChanged;
 
     SessionOrchestrator m_orchestrator;
-#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
-    std::unique_ptr<DKVideoRenderer> m_renderer;
-#endif
+    std::unique_ptr<IVideoRenderer> m_renderer;
 
     std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<std::atomic<bool>> m_stopping = std::make_shared<std::atomic<bool>>(false);

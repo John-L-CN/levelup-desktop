@@ -4002,6 +4002,12 @@ void LevelUpLobbyActivity::refreshOnlineDataAsync(bool notifyResult) {
 }
 
 void LevelUpLobbyActivity::checkForUpdatesAsync(bool userInitiated) {
+#ifndef __SWITCH__
+    if (userInitiated) {
+        brls::Application::notify("桌面端暂不支持在线自更新，请前往 GitHub Release 下载新版");
+    }
+    return;
+#endif
     if (m_updateCheckBusy.exchange(true)) {
         if (userInitiated) {
             brls::Application::notify("正在检查更新，请稍候...");

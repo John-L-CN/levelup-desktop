@@ -11,6 +11,12 @@
 
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 #include <switch.h>
+#elif !defined(LEVELUP_HOST_TEST)
+#if defined(__SDL3__)
+#include <SDL3/SDL.h>
+#else
+#include <SDL.h>
+#endif
 #endif
 
 namespace levelup::input {
@@ -1140,8 +1146,183 @@ void SwitchInputBridge::workerLoop() {
     }
     // Note: Do not stop SixAxis handles here because Borealis's SwitchInputManager owns/shares them.
 #else
+#if !defined(LEVELUP_HOST_TEST)
+    // Desktop SDL2/SDL3 Gamepad polling (125Hz, up to 2 players)
+    auto readDesktopGamepad = [&](int playerIdx, GamepadState& outState) -> bool {
+#if defined(__SDL3__)
+        int count = 0;
+        SDL_JoystickID* ids = SDL_GetGamepads(&count);
+        if (!ids || playerIdx >= count) {
+            if (ids) SDL_free(ids);
+            return false;
+        }
+        SDL_Gamepad* pad = SDL_OpenGamepad(ids[playerIdx]);
+        SDL_free(ids);
+        if (!pad) return false;
+
+        uint16_t btns = 0;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP))    btns |= kPadDPadUp;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))  btns |= kPadDPadDown;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))  btns |= kPadDPadLeft;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) btns |= kPadDPadRight;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START))      btns |= kPadStart;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK))       btns |= kPadBack;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) btns |= kPadL3;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))btns |= kPadR3;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))  btns |= kPadLB;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) btns |= kPadRB;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE))      btns |= kPadGuide;
+
+        const bool bA = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
+        const bool bB = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
+        const bool bX = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
+        const bool bY = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH);
+        if (m_swapAbXy.load()) {
+            if (bA) btns |= kPadB;
+            if (bB) btns |= kPadA;
+            if (bX) btns |= kPadY;
+            if (bY) btns |= kPadX;
+        } else {
+            if (bA) btns |= kPadA;
+            if (bB) btns |= kPadB;
+            if (bX) btns |= kPadX;
+            if (bY) btns |= kPadY;
+        }
+
+        const int16_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        const int16_t lyRaw = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        const int16_t rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+        const int16_t ryRaw = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+        const int16_t lt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        const int16_t rt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+        SDL_CloseGamepad(pad);
+
+        const bool invY = m_invertStickY.load();
+        outState.buttons = btns;
+        outState.lx = lx;
+        outState.ly = invY ? lyRaw : invertAxis16(lyRaw);
+        outState.rx = rx;
+        outState.ry = invY ? ryRaw : invertAxis16(ryRaw);
+        outState.leftTrigger = static_cast<uint8_t>(std::clamp<int>(lt >> 7, 0, 255));
+        outState.rightTrigger = static_cast<uint8_t>(std::clamp<int>(rt >> 7, 0, 255));
+        return true;
+#else
+        int found = 0;
+        const int numJoy = SDL_NumJoysticks();
+        SDL_GameController* pad = nullptr;
+        for (int i = 0; i < numJoy; ++i) {
+            if (!SDL_IsGameController(i)) continue;
+            if (found == playerIdx) {
+                pad = SDL_GameControllerOpen(i);
+                break;
+            }
+            ++found;
+        }
+        if (!pad) return false;
+
+        uint16_t btns = 0;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP))    btns |= kPadDPadUp;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN))  btns |= kPadDPadDown;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT))  btns |= kPadDPadLeft;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) btns |= kPadDPadRight;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START))      btns |= kPadStart;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK))       btns |= kPadBack;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSTICK))  btns |= kPadL3;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) btns |= kPadR3;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER))  btns |= kPadLB;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) btns |= kPadRB;
+        if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_GUIDE))      btns |= kPadGuide;
+
+        const bool bA = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A);
+        const bool bB = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B);
+        const bool bX = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X);
+        const bool bY = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y);
+        if (m_swapAbXy.load()) {
+            if (bA) btns |= kPadB;
+            if (bB) btns |= kPadA;
+            if (bX) btns |= kPadY;
+            if (bY) btns |= kPadX;
+        } else {
+            if (bA) btns |= kPadA;
+            if (bB) btns |= kPadB;
+            if (bX) btns |= kPadX;
+            if (bY) btns |= kPadY;
+        }
+
+        const int16_t lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+        const int16_t lyRaw = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+        const int16_t rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+        const int16_t ryRaw = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+        const int16_t lt = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+        const int16_t rt = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        SDL_GameControllerClose(pad);
+
+        const bool invY = m_invertStickY.load();
+        outState.buttons = btns;
+        outState.lx = lx;
+        outState.ly = invY ? lyRaw : invertAxis16(lyRaw);
+        outState.rx = rx;
+        outState.ry = invY ? ryRaw : invertAxis16(ryRaw);
+        outState.leftTrigger = static_cast<uint8_t>(std::clamp<int>(lt >> 7, 0, 255));
+        outState.rightTrigger = static_cast<uint8_t>(std::clamp<int>(rt >> 7, 0, 255));
+        return true;
+#endif
+    };
+
+    GamepadState lastState1{};
+    GamepadState lastState2{};
+    int64_t lastSendMs1 = 0;
+    int64_t lastSendMs2 = 0;
+    bool wasP2Sending = false;
+    auto nextTick = std::chrono::steady_clock::now();
+
+    while (m_running.load()) {
+        const int64_t nowMs = unixMillisNow();
+        if (!m_paused.load()) {
+            GamepadState cur1{};
+            readDesktopGamepad(0, cur1);
+
+            GamepadState cur2{};
+            const bool p2Connected = m_dualPadAuto.load() && readDesktopGamepad(1, cur2);
+            const uint16_t vpad1 = m_vpadId.load();
+            const uint16_t vpad2 = m_vpadId2.load();
+            const bool p2Active = p2Connected && vpad2 > 0;
+            const uint16_t activeCount = p2Active ? 2U : 1U;
+
+            if (cur1 != lastState1 || (nowMs - lastSendMs1) >= 100) {
+                lastState1 = cur1;
+                lastSendMs1 = nowMs;
+                sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur1, activeCount));
+            }
+            if (p2Active) {
+                if (!wasP2Sending || cur2 != lastState2 || (nowMs - lastSendMs2) >= 100) {
+                    lastState2 = cur2;
+                    lastSendMs2 = nowMs;
+                    wasP2Sending = true;
+                    sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeCount));
+                }
+            } else if (wasP2Sending) {
+                wasP2Sending = false;
+                lastState2 = GamepadState{};
+                lastSendMs2 = nowMs;
+                if (vpad2 > 0) {
+                    sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, GamepadState{}, 1));
+                }
+            }
+        }
+
+        nextTick += std::chrono::milliseconds(8);
+        const auto nowSteady = std::chrono::steady_clock::now();
+        if (nextTick + std::chrono::milliseconds(24) < nowSteady) {
+            nextTick = nowSteady + std::chrono::milliseconds(8);
+        }
+        std::unique_lock lock(m_cvMu);
+        m_cv.wait_until(lock, nextTick, [this]() { return !m_running.load(); });
+    }
+#else
     std::unique_lock lock(m_cvMu);
     m_cv.wait(lock, [this]() { return !m_running.load(); });
+#endif
 #endif
 }
 

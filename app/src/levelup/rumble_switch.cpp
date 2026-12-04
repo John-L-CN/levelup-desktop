@@ -10,6 +10,12 @@
 
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 #include <switch.h>
+#elif !defined(LEVELUP_HOST_TEST)
+#if defined(__SDL3__)
+#include <SDL3/SDL.h>
+#else
+#include <SDL.h>
+#endif
 #endif
 
 namespace levelup::input {
@@ -800,6 +806,35 @@ void RumbleSwitch::applyHardwareVibration(size_t playerIdx, float lowAmp, float 
     } else if (!active) {
         hw->activeLogged[playerIdx] = false;
     }
+#elif !defined(LEVELUP_HOST_TEST)
+    const uint16_t low16 = static_cast<uint16_t>(std::clamp(lowAmp, 0.0f, 1.0f) * 65535.0f);
+    const uint16_t high16 = static_cast<uint16_t>(std::clamp(highAmp, 0.0f, 1.0f) * 65535.0f);
+    const uint32_t durationMs = (low16 > 0 || high16 > 0) ? 1500U : 0U;
+#if defined(__SDL3__)
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    if (ids && static_cast<int>(playerIdx) < count) {
+        if (SDL_Gamepad* pad = SDL_OpenGamepad(ids[playerIdx])) {
+            SDL_RumbleGamepad(pad, low16, high16, durationMs);
+            SDL_CloseGamepad(pad);
+        }
+    }
+    if (ids) SDL_free(ids);
+#else
+    int found = 0;
+    const int numJoy = SDL_NumJoysticks();
+    for (int i = 0; i < numJoy; ++i) {
+        if (!SDL_IsGameController(i)) continue;
+        if (found == static_cast<int>(playerIdx)) {
+            if (SDL_GameController* pad = SDL_GameControllerOpen(i)) {
+                SDL_GameControllerRumble(pad, low16, high16, durationMs);
+                SDL_GameControllerClose(pad);
+            }
+            break;
+        }
+        ++found;
+    }
+#endif
 #else
     (void)playerIdx;
     (void)lowAmp;

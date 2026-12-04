@@ -50,7 +50,9 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #include "levelup/exit_guard.hpp"
 #include "levelup/rtc_session.hpp"
 #include "levelup/rumble_switch.hpp"
+#include "levelup/store.hpp"
 #include "levelup/updater.hpp"
+#include <filesystem>
 #include "levelup/ui/lobby_activity.hpp"
 #include "levelup/ui/lobby_theme.hpp"
 #include "levelup/webrtc_probe.hpp"
@@ -205,6 +207,17 @@ int main(int argc, char* argv[]) {
         g_levelupLogFile = log;
         brls::Logger::setLogOutput(log);
     }
+#elif defined(LEVELUP_ENABLE_WEBRTC)
+    {
+        std::error_code ec;
+        const std::string dataDir = levelup::Store::defaultDataDir();
+        std::filesystem::create_directories(dataDir, ec);
+        if (FILE* log = fopen((dataDir + "/levelup.log").c_str(), "w")) {
+            setvbuf(log, nullptr, _IONBF, 0);
+            g_levelupLogFile = log;
+            brls::Logger::setLogOutput(log);
+        }
+    }
 #endif
 
 #ifdef LEVELUP_ENABLE_WEBRTC
@@ -248,7 +261,11 @@ int main(int argc, char* argv[]) {
 
 #ifdef LEVELUP_ENABLE_WEBRTC
     levelup::ui::installLevelUpBorealisThemes();
+#ifdef __SWITCH__
     brls::Application::createWindow("LevelUp-NX");
+#else
+    brls::Application::createWindow("LevelUp");
+#endif
     levelup::ui::syncSystemDarkTheme();
     brls::Logger::info("[BOOT] 5. createWindow ok");
 

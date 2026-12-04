@@ -7,13 +7,17 @@
 #include <chrono>
 #include <cstring>
 
-#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+#if !defined(LEVELUP_HOST_TEST)
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 }
-#ifdef BOREALIS_USE_DEKO3D
 #include "AVFrameHolder.hpp"
+#if !defined(__SWITCH__)
+#include "FFmpegVideoDecoderPlatformHelpers.hpp"
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+#include "FFmpegVideoDecoderLinuxHelpers.hpp"
+#endif
 #endif
 #endif
 
@@ -144,7 +148,7 @@ void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
     m_decodeTimeUs.store(0);
     m_width.store(initialWidth);
 
-#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST) && defined(BOREALIS_USE_DEKO3D)
+#if !defined(LEVELUP_HOST_TEST)
     Settings::instance().set_frames_queue_size(2);
     AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 6);
 #else
@@ -172,7 +176,7 @@ void VideoPipeline::stop() {
         std::lock_guard lock(m_queueMu);
         m_frameQueue.clear();
     }
-#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST) && defined(BOREALIS_USE_DEKO3D)
+#if !defined(LEVELUP_HOST_TEST)
     AVFrameHolder::instance().cleanup();
 #endif
 }
@@ -442,8 +446,8 @@ PipelineStatsSnapshot VideoPipeline::stats() const {
 }
 
 void VideoPipeline::decodeLoop() {
-#if !defined(__SWITCH__) || defined(LEVELUP_HOST_TEST) || !defined(BOREALIS_USE_DEKO3D)
-    // Host test path: drain queue without FFmpeg NVDEC
+#if defined(LEVELUP_HOST_TEST)
+    // Host test path: drain queue without FFmpeg
     uint64_t decodeEmaUs = 0;
     while (m_running.load()) {
         FrameItem item;
@@ -475,10 +479,18 @@ void VideoPipeline::decodeLoop() {
     AVBufferRef* hwDeviceCtx = nullptr;
     AVCodecContext* codecCtx = nullptr;
     AVPacket* pkt = av_packet_alloc();
+    AVFrame* hwTransferScratch = av_frame_alloc();
     std::vector<uint8_t> paddedBuf;
     std::vector<uint8_t> curSps;
     int64_t ptsCounter = 0;
     uint64_t decodeEmaUs = 0;
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+    ffmpeg::decoder::D3D11State d3d11State{};
+    bool zeroCopyActive = false;
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+    ffmpeg::decoder::LinuxHardwareState linuxHwState{};
+    bool linuxHwFailed = false;
+#endif
 
     auto closeCodec = [&]() {
         if (codecCtx) {
@@ -506,22 +518,19 @@ void VideoPipeline::decodeLoop() {
             av_buffer_unref(&hwDeviceCtx);
             hwDeviceCtx = nullptr;
         }
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+        ffmpeg::decoder::resetD3D11State(d3d11State);
+        zeroCopyActive = false;
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+        ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
+#endif
     };
 
     auto openCodec = [&](int w, int h) -> bool {
         closeCodec();
-        if (!hwDeviceCtx) {
-            const int err = av_hwdevice_ctx_create(&hwDeviceCtx, AV_HWDEVICE_TYPE_NVTEGRA, nullptr, nullptr, 0);
-            if (err < 0) {
-                char ebuf[128]{};
-                av_strerror(err, ebuf, sizeof(ebuf));
-                logError(std::string("[NVDEC] av_hwdevice_ctx_create failed: ") + ebuf);
-                return false;
-            }
-        }
         const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) {
-            logError("[NVDEC] AV_CODEC_ID_H264 decoder not found");
+            logError("[Video] AV_CODEC_ID_H264 decoder not found");
             return false;
         }
         codecCtx = avcodec_alloc_context3(codec);
@@ -530,22 +539,85 @@ void VideoPipeline::decodeLoop() {
         }
         codecCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT | AV_CODEC_FLAG_LOW_DELAY;
         codecCtx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL | AV_CODEC_FLAG2_FAST;
-        codecCtx->thread_type = FF_THREAD_FRAME;
-        codecCtx->thread_count = 1;
         codecCtx->width = w;
         codecCtx->height = h;
+
+#if defined(__SWITCH__)
+        if (!hwDeviceCtx) {
+            const int err = av_hwdevice_ctx_create(&hwDeviceCtx, AV_HWDEVICE_TYPE_NVTEGRA, nullptr, nullptr, 0);
+            if (err < 0) {
+                char ebuf[128]{};
+                av_strerror(err, ebuf, sizeof(ebuf));
+                logError(std::string("[NVDEC] av_hwdevice_ctx_create failed: ") + ebuf);
+                closeCodec();
+                return false;
+            }
+        }
+        codecCtx->thread_type = FF_THREAD_FRAME;
+        codecCtx->thread_count = 1;
         codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
         codecCtx->pix_fmt = AV_PIX_FMT_NVTEGRA;
+#elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
+        ffmpeg::decoder::resetD3D11State(d3d11State);
+        ffmpeg::decoder::prepareD3D11Setup(d3d11State, 0);
+        if (!hwDeviceCtx) {
+            const int err = ffmpeg::decoder::initializeD3D11HardwareDevice(d3d11State, hwDeviceCtx);
+            if (err < 0) {
+                logWarn("[Video] D3D11VA hardware device unavailable; falling back to software H.264");
+                hwDeviceCtx = nullptr;
+            }
+        }
+        if (hwDeviceCtx) {
+            codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+            ffmpeg::decoder::configureD3D11DecoderContext(d3d11State, codecCtx);
+            codecCtx->thread_type = FF_THREAD_FRAME;
+            codecCtx->thread_count = 1;
+        } else {
+            codecCtx->thread_type = FF_THREAD_SLICE;
+            codecCtx->thread_count = 4;
+        }
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+        ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
+        if (!hwDeviceCtx && !linuxHwFailed) {
+            const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
+            if (err < 0) {
+                logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
+                hwDeviceCtx = nullptr;
+            }
+        }
+        if (hwDeviceCtx && !linuxHwFailed) {
+            codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+            ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
+            codecCtx->thread_type = FF_THREAD_FRAME;
+            codecCtx->thread_count = 1;
+        } else {
+            codecCtx->thread_type = FF_THREAD_SLICE;
+            codecCtx->thread_count = 4;
+        }
+#else
+        codecCtx->thread_type = FF_THREAD_SLICE;
+        codecCtx->thread_count = 4;
+#endif
 
         const int openErr = avcodec_open2(codecCtx, codec, nullptr);
         if (openErr < 0) {
             char ebuf[128]{};
             av_strerror(openErr, ebuf, sizeof(ebuf));
-            logError(std::string("[NVDEC] avcodec_open2 failed: ") + ebuf);
+            logError(std::string("[Video] avcodec_open2 failed: ") + ebuf);
             closeCodec();
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+            if (hwDeviceCtx && !linuxHwFailed) {
+                linuxHwFailed = true;
+                closeHw();
+                return openCodec(w, h);
+            }
+#endif
             return false;
         }
-        logInfo("[NVDEC] H.264 hardware decoder opened " + std::to_string(w) + "x" + std::to_string(h));
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+        zeroCopyActive = ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+#endif
+        logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
         return true;
     };
 
@@ -627,6 +699,37 @@ void VideoPipeline::decodeLoop() {
                     AVFrameHolder::instance().recycleWriteFrame(frame);
                     return r;
                 }
+#if !defined(__SWITCH__)
+                bool needsCpuTransfer = false;
+                if (frame->hw_frames_ctx != nullptr) {
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+                    needsCpuTransfer = !ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+#else
+                    needsCpuTransfer = true;
+#endif
+                }
+                if (needsCpuTransfer && hwTransferScratch) {
+                    av_frame_unref(hwTransferScratch);
+                    int txErr = 0;
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+                    txErr = ffmpeg::decoder::prepareLinuxHardwareTransfer(
+                        linuxHwState, hwTransferScratch, frame,
+                        [](AVFrame* f) { return f ? f->format : AV_PIX_FMT_NONE; });
+                    if (txErr >= 0) {
+                        txErr = av_hwframe_transfer_data(hwTransferScratch, frame, 0);
+                    }
+#else
+                    txErr = av_hwframe_transfer_data(hwTransferScratch, frame, 0);
+#endif
+                    if (txErr < 0) {
+                        AVFrameHolder::instance().recycleWriteFrame(frame);
+                        return txErr;
+                    }
+                    av_frame_copy_props(hwTransferScratch, frame);
+                    av_frame_unref(frame);
+                    av_frame_move_ref(frame, hwTransferScratch);
+                }
+#endif
                 if (frame->width > 0 && frame->height > 0) {
                     m_width.store(frame->width);
                     m_height.store(frame->height);
@@ -706,6 +809,7 @@ void VideoPipeline::decodeLoop() {
         }
     }
 
+    av_frame_free(&hwTransferScratch);
     av_packet_free(&pkt);
     closeHw();
 #endif

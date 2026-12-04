@@ -24,6 +24,52 @@
         "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
         "MOONLIGHT_DESKTOP_EMBED_RESOURCES": "ON",
         "MOONLIGHT_LINUX_REQUIRE_VAAPI": "ON",
+        "LEVELUP_ENABLE_WEBRTC": "ON",
+        "USE_SDL3": "ON"
+      }
+    },
+    {
+      "name": "linux-arm64-release",
+      "displayName": "ARM64 Linux Release",
+      "description": "ARM64 Linux release build with SDL3, embedded resources, and optional V4L2/software fallback.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-arm64-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "/usr",
+        "PLATFORM_DESKTOP": "ON",
+        "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
+        "MOONLIGHT_DESKTOP_EMBED_RESOURCES": "ON",
+        "MOONLIGHT_LINUX_REQUIRE_VAAPI": "OFF",
+        "LEVELUP_ENABLE_WEBRTC": "ON",
+        "USE_SDL3": "ON"
+      }
+    },
+    {
+      "name": "linux-arm64-gles-release",
+      "displayName": "ARM64 Linux GLES3 Handheld Release",
+      "description": "ARM64 Linux handheld/SBC release build using OpenGL ES 3.0 and SDL3.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-arm64-gles-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "/usr",
+        "PLATFORM_DESKTOP": "ON",
+        "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
+        "MOONLIGHT_DESKTOP_EMBED_RESOURCES": "ON",
+        "MOONLIGHT_LINUX_REQUIRE_VAAPI": "OFF",
+        "LEVELUP_ENABLE_WEBRTC": "ON",
+        "USE_GLES3": "ON",
         "USE_SDL3": "ON"
       }
     },
@@ -41,6 +87,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "PLATFORM_DESKTOP": "ON",
         "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
+        "LEVELUP_ENABLE_WEBRTC": "ON",
         "USE_D3D11": "ON"
       }
     },
@@ -78,6 +125,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "PLATFORM_DESKTOP": "ON",
         "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
+        "LEVELUP_ENABLE_WEBRTC": "ON",
         "USE_D3D11": "ON"
       }
     },

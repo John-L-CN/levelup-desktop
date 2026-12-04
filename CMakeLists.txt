@@ -10,7 +10,7 @@ include(${EXTERN_PATH}/cmake/commonOption.cmake)
 option(USE_SHARED_LIB "Whether to use shared libs provided by system" OFF)
 cmake_dependent_option(USE_SYSTEM_FMT "" OFF "NOT USE_SHARED_LIB" ON)
 cmake_dependent_option(USE_SYSTEM_TINYXML2 "" OFF "NOT USE_SHARED_LIB" ON)
-option(LEVELUP_ENABLE_WEBRTC "Build Switch 1 with LevelUp libdatachannel WebRTC stack" OFF)
+option(LEVELUP_ENABLE_WEBRTC "Build with LevelUp libdatachannel WebRTC stack" ON)
 set(LEVELUP_SWITCH_DEPS_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/build/deps/switch"
     CACHE PATH "Prefix containing cross-compiled Switch 1 MbedTLS 3 + libdatachannel")
 
@@ -798,6 +798,9 @@ if (PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2 AND LEVELUP_ENABLE_WEBRTC)
             "${LEVELUP_SWITCH_DEPS_PREFIX}/lib/libusrsctp.a"
             "${LEVELUP_SWITCH_DEPS_PREFIX}/lib/libjuice.a"
             "${LEVELUP_SWITCH_DEPS_PREFIX}/lib/libsrtp2.a")
+elseif (PLATFORM_DESKTOP AND LEVELUP_ENABLE_WEBRTC)
+    find_package(LibDataChannel CONFIG REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE LibDataChannel::LibDataChannel)
 endif ()
 
 if (USE_MBEDTLS_CRYPTO)

@@ -14,6 +14,14 @@
 #include <malloc.h>
 #include <opus/opus.h>
 #include <switch.h>
+#elif !defined(LEVELUP_HOST_TEST)
+#include <opus/opus.h>
+#if defined(__SDL3__)
+#include <SDL3/SDL.h>
+#else
+#include <SDL.h>
+#include <SDL_audio.h>
+#endif
 #endif
 
 namespace levelup::audio {
@@ -429,6 +437,260 @@ void AudioPlayer::pushOpusPacket(const uint8_t* data, size_t len, uint16_t rtpSe
 
 #else
 
+#if !defined(LEVELUP_HOST_TEST)
+namespace {
+constexpr int kDesktopSampleRate = 48000;
+constexpr int kDesktopChannels = 2;
+constexpr int kDesktopMaxFrameSamples = 2880;
+constexpr size_t kDesktopMaxPayloadBytes = 1500;
+constexpr int kDesktopTargetQueuedMs = 45;
+constexpr int kDesktopMaxQueuedMs = 120;
+
+int64_t desktopSteadyMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void applyDesktopVolume(int16_t* buf, size_t sampleCount, int volPercent) {
+    if (volPercent >= 100) return;
+    const int vol = std::clamp(volPercent, 0, 100);
+    for (size_t i = 0; i < sampleCount; ++i) {
+        const int scaled = (static_cast<int>(buf[i]) * vol) / 100;
+        buf[i] = static_cast<int16_t>(std::clamp<int>(scaled, SHRT_MIN, SHRT_MAX));
+    }
+}
+} // namespace
+
+struct AudioPlayer::Impl {
+    AudioPlayer* owner = nullptr;
+    OpusDecoder* decoder = nullptr;
+#if defined(__SDL3__)
+    SDL_AudioStream* stream = nullptr;
+#else
+    SDL_AudioDeviceID dev = 0;
+#endif
+    std::vector<int16_t> pcmScratch;
+
+    mutable std::mutex qmu;
+    std::condition_variable qcv;
+    JitterBuffer jitter;
+
+    std::atomic<bool> feederRunning{false};
+    std::thread feeder;
+
+    void syncCountersLocked() {
+        if (!owner) return;
+        owner->m_dropped.store(jitter.dropped(), std::memory_order_relaxed);
+        owner->m_concealed.store(jitter.concealed(), std::memory_order_relaxed);
+        owner->m_trimmed.store(jitter.trimmed(), std::memory_order_relaxed);
+    }
+
+    int queuedMs() const {
+        uint32_t queuedBytes = 0;
+#if defined(__SDL3__)
+        if (stream) {
+            const int q = SDL_GetAudioStreamQueued(stream);
+            if (q > 0) queuedBytes = static_cast<uint32_t>(q);
+        }
+#else
+        if (dev != 0) {
+            queuedBytes = SDL_GetQueuedAudioSize(dev);
+        }
+#endif
+        const uint32_t bytesPerSec = kDesktopSampleRate * kDesktopChannels * sizeof(int16_t);
+        return static_cast<int>((static_cast<uint64_t>(queuedBytes) * 1000ULL) / bytesPerSec);
+    }
+
+    void feederLoop() {
+        while (feederRunning.load(std::memory_order_relaxed)) {
+            if (owner && owner->m_paused.load(std::memory_order_relaxed)) {
+                std::unique_lock lk(qmu);
+                qcv.wait_for(lk, std::chrono::milliseconds(25), [&]() {
+                    return !feederRunning.load(std::memory_order_relaxed) ||
+                           !owner->m_paused.load(std::memory_order_relaxed);
+                });
+                continue;
+            }
+
+            if (queuedMs() > kDesktopMaxQueuedMs) {
+#if defined(__SDL3__)
+                if (stream) SDL_ClearAudioStream(stream);
+#else
+                if (dev != 0) SDL_ClearQueuedAudio(dev);
+#endif
+            }
+
+            JitterFrame jf;
+            bool gotFrame = false;
+            {
+                std::unique_lock lk(qmu);
+                if (!jitter.empty() || queuedMs() < kDesktopTargetQueuedMs) {
+                    gotFrame = jitter.pop(desktopSteadyMs(), jf);
+                    syncCountersLocked();
+                }
+                if (!gotFrame) {
+                    qcv.wait_for(lk, std::chrono::milliseconds(8), [&]() {
+                        return !feederRunning.load(std::memory_order_relaxed) || !jitter.empty();
+                    });
+                    continue;
+                }
+            }
+
+            int decodedSamples = 0;
+            if (jf.plc || jf.payload.empty()) {
+                decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
+            } else {
+                decodedSamples = opus_decode(decoder, jf.payload.data(),
+                                             static_cast<opus_int32>(jf.payload.size()),
+                                             pcmScratch.data(), kDesktopMaxFrameSamples, 0);
+            }
+            if (decodedSamples > 0) {
+                const size_t totalSamples = static_cast<size_t>(decodedSamples) * kDesktopChannels;
+                const int vol = owner ? owner->m_volume.load(std::memory_order_relaxed) : 100;
+                applyDesktopVolume(pcmScratch.data(), totalSamples, vol);
+                const int byteLen = static_cast<int>(totalSamples * sizeof(int16_t));
+#if defined(__SDL3__)
+                if (stream) SDL_PutAudioStreamData(stream, pcmScratch.data(), byteLen);
+#else
+                if (dev != 0) SDL_QueueAudio(dev, pcmScratch.data(), static_cast<Uint32>(byteLen));
+#endif
+                if (owner) owner->m_decoded.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+};
+
+AudioPlayer::~AudioPlayer() {
+    stop();
+}
+
+bool AudioPlayer::start() {
+    stop();
+    std::lock_guard lk(m_mu);
+    auto* impl = new Impl();
+    impl->owner = this;
+    impl->pcmScratch.resize(static_cast<size_t>(kDesktopMaxFrameSamples) * kDesktopChannels);
+
+    int err = OPUS_OK;
+    impl->decoder = opus_decoder_create(kDesktopSampleRate, kDesktopChannels, &err);
+    if (!impl->decoder || err != OPUS_OK) {
+        logError("[Audio] opus_decoder_create failed: " + std::to_string(err));
+        delete impl;
+        return false;
+    }
+
+    SDL_InitSubSystem(SDL_INIT_AUDIO);
+    SDL_AudioSpec want{};
+    SDL_zero(want);
+    want.freq = kDesktopSampleRate;
+    want.channels = kDesktopChannels;
+#if defined(__SDL3__)
+    want.format = SDL_AUDIO_S16LE;
+    impl->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
+    if (!impl->stream) {
+        logError(std::string("[Audio] SDL_OpenAudioDeviceStream failed: ") + SDL_GetError());
+        opus_decoder_destroy(impl->decoder);
+        delete impl;
+        return false;
+    }
+    SDL_ResumeAudioStreamDevice(impl->stream);
+#else
+    want.format = AUDIO_S16LSB;
+    want.samples = 480;
+    SDL_AudioSpec have{};
+    impl->dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (impl->dev == 0) {
+        logError(std::string("[Audio] SDL_OpenAudioDevice failed: ") + SDL_GetError());
+        opus_decoder_destroy(impl->decoder);
+        delete impl;
+        return false;
+    }
+    SDL_PauseAudioDevice(impl->dev, 0);
+#endif
+
+    m_decoded.store(0);
+    m_dropped.store(0);
+    m_concealed.store(0);
+    m_trimmed.store(0);
+    m_paused.store(false, std::memory_order_relaxed);
+    m_impl = impl;
+    impl->feederRunning.store(true);
+    m_running.store(true);
+    impl->feeder = std::thread([impl]() { impl->feederLoop(); });
+    logInfo("[Audio] Desktop SDL audio started (48kHz stereo Opus)");
+    return true;
+}
+
+void AudioPlayer::stop() {
+    m_running.store(false);
+    m_paused.store(false, std::memory_order_relaxed);
+    Impl* impl = nullptr;
+    {
+        std::lock_guard lk(m_mu);
+        impl = m_impl;
+        if (impl) {
+            impl->feederRunning.store(false);
+            impl->qcv.notify_all();
+        }
+    }
+    if (impl && impl->feeder.joinable()) {
+        impl->feeder.join();
+    }
+    {
+        std::lock_guard lk(m_mu);
+        m_impl = nullptr;
+    }
+    if (impl) {
+#if defined(__SDL3__)
+        if (impl->stream) SDL_DestroyAudioStream(impl->stream);
+#else
+        if (impl->dev != 0) SDL_CloseAudioDevice(impl->dev);
+#endif
+        if (impl->decoder) opus_decoder_destroy(impl->decoder);
+        delete impl;
+    }
+}
+
+void AudioPlayer::setPaused(bool paused) {
+    m_paused.store(paused, std::memory_order_relaxed);
+    std::lock_guard lk(m_mu);
+    if (m_impl) {
+        if (paused) {
+            std::lock_guard ringLock(m_impl->qmu);
+            m_impl->jitter.reset();
+#if defined(__SDL3__)
+            if (m_impl->stream) SDL_ClearAudioStream(m_impl->stream);
+#else
+            if (m_impl->dev != 0) SDL_ClearQueuedAudio(m_impl->dev);
+#endif
+        }
+        m_impl->qcv.notify_all();
+    }
+}
+
+void AudioPlayer::setVolume(int volumePercent) {
+    m_volume.store(std::clamp(volumePercent, 0, 100));
+}
+
+void AudioPlayer::pushOpusPacket(const uint8_t* data, size_t len, uint16_t rtpSeq, uint32_t) {
+    if (!m_running.load(std::memory_order_relaxed) ||
+        m_paused.load(std::memory_order_relaxed) ||
+        !data || len == 0 || len > kDesktopMaxPayloadBytes) {
+        return;
+    }
+    std::lock_guard lifeLock(m_mu);
+    Impl* impl = m_impl;
+    if (!impl || !impl->feederRunning.load(std::memory_order_relaxed)) {
+        return;
+    }
+    {
+        std::lock_guard ringLock(impl->qmu);
+        impl->jitter.push(rtpSeq, data, len, desktopSteadyMs());
+        impl->syncCountersLocked();
+    }
+    impl->qcv.notify_one();
+}
+#else
 struct AudioPlayer::Impl {};
 
 AudioPlayer::~AudioPlayer() = default;
@@ -457,6 +719,7 @@ void AudioPlayer::pushOpusPacket(const uint8_t* data, size_t len, uint16_t, uint
         m_decoded.fetch_add(1);
     }
 }
+#endif
 
 #endif
 

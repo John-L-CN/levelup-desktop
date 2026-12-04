@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -346,6 +347,42 @@ std::pair<int, int> resolveTargetResolution(bool docked, int handheldResolution)
         return {1920, 1080};
     }
     return {1280, 720};
+}
+
+std::string Store::defaultDataDir() {
+#if defined(__SWITCH__)
+    return "sdmc:/switch/levelup-nx";
+#elif defined(_WIN32)
+    if (const char* appdata = std::getenv("APPDATA"); appdata && appdata[0] != '\0') {
+        std::string dir(appdata);
+        std::replace(dir.begin(), dir.end(), '\\', '/');
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        return dir + "/levelup-desktop";
+    }
+    return "./levelup-data";
+#else
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] != '\0') {
+        std::string dir(xdg);
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        return dir + "/levelup-desktop";
+    }
+    if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+        std::string dir(home);
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        return dir + "/.config/levelup-desktop";
+    }
+    return "./levelup-data";
+#endif
+}
+
+std::string Store::defaultLibraryPath() {
+#if defined(__SWITCH__) || defined(USE_LIBROMFS)
+    return "romfs:/levelup/games_library.json";
+#elif defined(BRLS_RESOURCES_DIR)
+    return std::string(BRLS_RESOURCES_DIR) + "/resources/levelup/games_library.json";
+#else
+    return "resources/levelup/games_library.json";
+#endif
 }
 
 Store::Store(std::string rootDir, std::string romfsLibraryPath)
