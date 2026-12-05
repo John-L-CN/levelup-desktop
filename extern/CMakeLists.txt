@@ -37,6 +37,24 @@ if (PLATFORM_SWITCH)
     else ()
         message(WARNING "borealis audio hook & dpad fix skipped: target files not found")
     endif ()
+elseif (PLATFORM_DESKTOP)
+    set(_levelup_borealis_audio_hpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/borealis/library/include/borealis/core/audio.hpp")
+    if (EXISTS "${_levelup_borealis_audio_hpp}")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        set(_levelup_py_exe "${Python3_EXECUTABLE}")
+        if (NOT _levelup_py_exe)
+            set(_levelup_py_exe "python3")
+        endif ()
+        execute_process(
+            COMMAND "${_levelup_py_exe}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/patch_borealis_desktop_audio.py"
+                    "${_levelup_borealis_audio_hpp}"
+            RESULT_VARIABLE _levelup_desktop_audio_rc
+            OUTPUT_VARIABLE _levelup_desktop_audio_out
+            ERROR_VARIABLE _levelup_desktop_audio_err)
+        string(STRIP "${_levelup_desktop_audio_out}" _levelup_desktop_audio_out)
+        message(STATUS "borealis desktop audio hook: ${_levelup_desktop_audio_out}${_levelup_desktop_audio_err}")
+    endif ()
 endif ()
 
 add_subdirectory(borealis/library)
