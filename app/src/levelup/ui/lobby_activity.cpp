@@ -602,7 +602,11 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     leftGroup->addView(brandIcon);
 
     m_brandLabel = new brls::Label();
+#ifdef __SWITCH__
     m_brandLabel->setText("LevelUp-NX");
+#else
+    m_brandLabel->setText("LevelUP");
+#endif
     m_brandLabel->setFontSize(22.0f);
     m_brandLabel->setMarginRight(10.0f);
     leftGroup->addView(m_brandLabel);
@@ -1029,6 +1033,26 @@ void LevelUpLobbyActivity::onContentAvailable() {
         checkForUpdatesAsync(false);
     }
     startDialPrewarm();
+
+    if (const char* autoLaunch = std::getenv("LEVELUP_AUTO_LAUNCH");
+        autoLaunch && autoLaunch[0] != '\0' && !m_cfg.cred.sessionKey.empty() &&
+        !m_library.games.empty()) {
+        const std::string target(autoLaunch);
+        const GameEntry* found = &m_library.games.front();
+        if (target != "first" && target != "1") {
+            for (const auto& g : m_library.games) {
+                if (g.gameId == target || g.name == target) {
+                    found = &g;
+                    break;
+                }
+            }
+        }
+        GameEntry chosen = *found;
+        brls::sync([this, chosen]() {
+            logInfo("[Lobby] auto-launching game: " + chosen.name + " (" + chosen.gameId + ")");
+            launchGame(chosen);
+        });
+    }
 }
 
 // 大厅预热测速：此时既没有云实例、也没有 flow，探测只打各区域的测速网关，

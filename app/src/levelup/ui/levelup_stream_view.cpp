@@ -812,6 +812,11 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     if (!m_windowFocused || m_exiting) {
         return;
     }
+#ifndef __SWITCH__
+    if (m_uiPhase == SessionPhase::Streaming) {
+        brls::Application::setActiveEvent(true);
+    }
+#endif
 
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
     if (m_invalidateRendererPending) {
@@ -917,9 +922,9 @@ void LevelUpStreamView::draw(NVGcontext* vg,
                     "提示：游戏中长按 - + + (或同时按 L+R+-++) 可呼出串流菜单",
                     nullptr);
         }
-    } else if (m_cfg.showStatsHud) {
+    } else {
         updateHudCache(snap);
-        if (font != brls::FONT_INVALID && !m_hudLine.empty()) {
+        if (m_cfg.showStatsHud && font != brls::FONT_INVALID && !m_hudLine.empty()) {
             nvgFontFaceId(vg, font);
             nvgFontSize(vg, 15.5f);
             nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
@@ -1908,6 +1913,9 @@ void LevelUpStreamView::exitStream() {
 #endif
 
     logInfo("[StreamView] exitStream: popping StreamActivity");
+#ifndef __SWITCH__
+    brls::Application::setActiveEvent(false);
+#endif
     levelup::setBackgroundSuspendAllowed(true);
     brls::Application::popActivity(brls::TransitionAnimation::NONE);
 }
