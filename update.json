@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.4.10",
-  "tag": "v0.4.10",
-  "filename": "LevelUp-NX-v0.4.10.nro",
-  "size": 21140665,
-  "sha256": "c130e453736617d5a41043deb0fd6ffcfa4184340d6a62b1a85c52a5ae22fdb9",
-  "published_at": "2026-12-05T00:47:14Z",
-  "changelog": "- 优化大厅、各级菜单与游戏内菜单视觉效果，卡片选中增加立体抬高动效，设置项支持无极滑动条调节。",
+  "version": "0.4.13",
+  "tag": "v0.4.13",
+  "filename": "LevelUp-NX-v0.4.13.nro",
+  "size": 21193913,
+  "sha256": "b225e0f02b18399c5a2dbdfd62c82f5bb354559a9124b7c5b54ee8b175ce8690",
+  "published_at": "2026-12-05T05:54:52Z",
+  "changelog": "- 接入 Switch 原生界面音效与微震动反馈：\n- 大厅选游戏、确认点击、分类与分页切换、弹窗返回及游戏内菜单操作全面接入 Switch 系统界面音效。\n- 音量、震动强度、灵敏度滑块调节时随进度提供音高变化刻度音、松手提示音与边界提示。\n- 各项界面操作搭配轻微 HD 震动反馈（强度跟随全局震动强度调节），设置中心新增「界面音效」与「界面微震动反馈」独立开关。\n- 修复方向键连按或到达列表边界时偶发误报错误提示音的问题。\n- 修复在「最近游戏」或「我的收藏」中点开游戏详情后直接取消返回时误触发大厅列表刷新的问题。",
   "mirrors": [
     {
       "name": "Cloudflare CDN (主节点 · 压缩)",
-      "url": "https://levelup.niujuyan.de5.net/releases/v0.4.10/LevelUp-NX-v0.4.10.nro.zst",
+      "url": "https://levelup.niujuyan.de5.net/releases/v0.4.13/LevelUp-NX-v0.4.13.nro.zst",
       "encoding": "zstd",
-      "download_size": 8783713
+      "download_size": 8801967
     },
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.10/LevelUp-NX-v0.4.10.nro",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.13/LevelUp-NX-v0.4.13.nro",
       "encoding": "raw",
-      "download_size": 21140665
+      "download_size": 21193913
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.10/LevelUp-NX-v0.4.10.nro",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.13/LevelUp-NX-v0.4.13.nro",
       "encoding": "raw",
-      "download_size": 21140665
+      "download_size": 21193913
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.10/LevelUp-NX-v0.4.10.nro",
+      "url": "https://github.com/John-L-CN/levelup-switch/releases/download/v0.4.13/LevelUp-NX-v0.4.13.nro",
       "encoding": "raw",
-      "download_size": 21140665
+      "download_size": 21193913
     }
   ]
 }

@@ -19,6 +19,24 @@ if (PLATFORM_SWITCH)
     else ()
         message(WARNING "borealis clearVibration rumble fix skipped: switch_input.cpp not found")
     endif ()
+
+    set(_levelup_borealis_audio
+        "${CMAKE_CURRENT_SOURCE_DIR}/borealis/library/lib/platforms/switch/switch_audio.cpp")
+    set(_levelup_borealis_app
+        "${CMAKE_CURRENT_SOURCE_DIR}/borealis/library/lib/core/application.cpp")
+    if (EXISTS "${_levelup_borealis_audio}" AND EXISTS "${_levelup_borealis_app}")
+        execute_process(
+            COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/patch_borealis_audio.py"
+                    "${_levelup_borealis_audio}"
+                    "${_levelup_borealis_app}"
+            RESULT_VARIABLE _levelup_borealis_audio_rc
+            OUTPUT_VARIABLE _levelup_borealis_audio_out
+            ERROR_VARIABLE _levelup_borealis_audio_err)
+        string(STRIP "${_levelup_borealis_audio_out}" _levelup_borealis_audio_out)
+        message(STATUS "borealis audio hook & dpad fix: ${_levelup_borealis_audio_out}${_levelup_borealis_audio_err}")
+    else ()
+        message(WARNING "borealis audio hook & dpad fix skipped: target files not found")
+    endif ()
 endif ()
 
 add_subdirectory(borealis/library)

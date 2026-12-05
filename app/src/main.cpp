@@ -47,10 +47,12 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #ifdef LEVELUP_ENABLE_WEBRTC
 #include <curl/curl.h>
 #include "forwarder_maker.hpp"
+#include "levelup/audren_hub.hpp"
 #include "levelup/exit_guard.hpp"
 #include "levelup/rtc_session.hpp"
 #include "levelup/rumble_switch.hpp"
 #include "levelup/store.hpp"
+#include "levelup/ui_feedback.hpp"
 #include "levelup/updater.hpp"
 #include <filesystem>
 #include "levelup/ui/lobby_activity.hpp"
@@ -274,6 +276,8 @@ int main(int argc, char* argv[]) {
     levelup::installBackgroundFrameLimiter();
     // 空闲震动看门狗：大厅里把震动维持在 0（borealis clearVibration 在 style 变化时误发满幅）。
     levelup::input::startIdleVibrationGuard();
+    // 预加载 Switch 官方 UI 音效（qlaunch.bfsar）与微震动反馈，共享同一 SwitchAudrenHub。
+    levelup::feedback::init();
 #else
     brls::Application::createWindow("title"_i18n);
 #endif
@@ -362,6 +366,8 @@ int main(int argc, char* argv[]) {
     brls::Logger::info("[EXIT] main loop returned, tearing down");
     levelup::net::silenceRtcLoggingForExit();
     levelup::input::stopIdleVibrationGuard();
+    levelup::feedback::shutdown();
+    levelup::audio::SwitchAudrenHub::instance().shutdown();
     levelup::finishExitGuard();
 #endif
 
@@ -374,6 +380,8 @@ int main(int argc, char* argv[]) {
         }
         levelup::net::silenceRtcLoggingForExit();
         levelup::input::stopIdleVibrationGuard();
+        levelup::feedback::shutdown();
+        levelup::audio::SwitchAudrenHub::instance().shutdown();
         levelup::finishExitGuard();
         closeLevelupLogFile();
         std::fflush(nullptr);
@@ -393,6 +401,8 @@ int main(int argc, char* argv[]) {
         }
         levelup::net::silenceRtcLoggingForExit();
         levelup::input::stopIdleVibrationGuard();
+        levelup::feedback::shutdown();
+        levelup::audio::SwitchAudrenHub::instance().shutdown();
         levelup::finishExitGuard();
         closeLevelupLogFile();
         std::fflush(nullptr);

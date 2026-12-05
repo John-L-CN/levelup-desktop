@@ -28,6 +28,7 @@ struct CategoryEntry {
 struct RecentEntry {
     std::string gameId;
     int64_t playedAtUnix = 0;
+    bool operator==(const RecentEntry&) const = default;
 };
 
 struct GamesLibrary {
@@ -65,6 +66,8 @@ struct AppConfig {
     bool vqFirst = true;         // default true (VQ_FIRST)
     bool rumbleEnabled = true;   // default true
     int rumbleStrength = 100;    // 0..100
+    bool uiSoundEnabled = true;  // default true (Switch 系统界面音效)
+    bool uiHapticEnabled = true; // default true (界面微震动反馈)
     bool invertStickY = false;   // default false (libnx +Y is up)
     int abxyLayoutMode = kAbxySwitch; // 0=NS, 1=Game Xbox / UI NS, 2=Both Xbox
     bool showStatsHud = false;   // default false

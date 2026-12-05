@@ -1,5 +1,6 @@
 #include "levelup/audio_player.hpp"
 
+#include "levelup/audren_hub.hpp"
 #include "levelup/audio_jitter.hpp"
 #include "levelup/log.hpp"
 
@@ -48,17 +49,6 @@ constexpr size_t kMaxPayloadBytes = 1500;
 constexpr int kFeederQueueFullWaitMs = 6;
 constexpr int kFeederEmptyWaitMs = 10;
 
-constexpr uint8_t kSinkChannels[2] = {0, 1};
-
-const AudioRendererConfig kAudioConfig = {
-    .output_rate = AudioRendererOutputRate_48kHz,
-    .num_voices = 24,
-    .num_effects = 0,
-    .num_sinks = 1,
-    .num_mix_objs = 1,
-    .num_mix_buffers = 2,
-};
-
 int64_t steadyMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -79,13 +69,11 @@ struct AudioPlayer::Impl {
     AudioPlayer* owner = nullptr;
 
     OpusDecoder* decoder = nullptr;
-    AudioDriver driver{};
     AudioDriverWaveBuf wavebufs[kBufferCount]{};
     void* mempool = nullptr;
     size_t slotBytes = static_cast<size_t>(kMaxFrameSamples) * kChannels * sizeof(s16);
     std::vector<s16> pcmScratch;
     bool driverOpen = false;
-    bool audrenInited = false;
 
     // Jitter buffer: network thread pushes, feeder thread pulls (see audio_jitter.hpp).
     mutable std::mutex qmu;
@@ -141,7 +129,16 @@ struct AudioPlayer::Impl {
             samples = kMaxFrameSamples;
         }
 
-        audrvUpdate(&driver);
+        applyVolume(pcm, static_cast<size_t>(samples) * kChannels, owner ? owner->m_volume.load() : 100);
+
+        auto& hub = SwitchAudrenHub::instance();
+        std::lock_guard hubLock(hub.mutex());
+        AudioDriver* drv = hub.driverLocked();
+        if (!drv) {
+            return;
+        }
+
+        audrvUpdate(drv);
         const int idx = findFreeWavebuf();
         if (idx < 0) {
             std::lock_guard lock(qmu);
@@ -149,8 +146,6 @@ struct AudioPlayer::Impl {
             syncCountersLocked();
             return;
         }
-
-        applyVolume(pcm, static_cast<size_t>(samples) * kChannels, owner ? owner->m_volume.load() : 100);
 
         const size_t bytes = static_cast<size_t>(samples) * kChannels * sizeof(s16);
         void* dst = static_cast<uint8_t*>(mempool) + static_cast<size_t>(idx) * slotBytes;
@@ -160,11 +155,11 @@ struct AudioPlayer::Impl {
         AudioDriverWaveBuf* wb = &wavebufs[idx];
         wb->end_sample_offset = wb->start_sample_offset + samples;
 
-        audrvVoiceAddWaveBuf(&driver, 0, wb);
-        if (!audrvVoiceIsPlaying(&driver, 0) && queuedMs() >= kPrebufferMs) {
-            audrvVoiceStart(&driver, 0);
+        audrvVoiceAddWaveBuf(drv, SwitchAudrenHub::kStreamVoiceId, wb);
+        if (!audrvVoiceIsPlaying(drv, SwitchAudrenHub::kStreamVoiceId) && queuedMs() >= kPrebufferMs) {
+            audrvVoiceStart(drv, SwitchAudrenHub::kStreamVoiceId);
         }
-        audrvUpdate(&driver);
+        audrvUpdate(drv);
 
         if (owner) owner->m_latencyMs.store(queuedMs(), std::memory_order_relaxed);
     }
@@ -183,7 +178,15 @@ struct AudioPlayer::Impl {
                 continue;
             }
 
-            audrvUpdate(&driver);
+            int curQueuedMs = 0;
+            {
+                auto& hub = SwitchAudrenHub::instance();
+                std::lock_guard hubLock(hub.mutex());
+                if (AudioDriver* drv = hub.driverLocked()) {
+                    audrvUpdate(drv);
+                    curQueuedMs = queuedMs();
+                }
+            }
 
             // Opportunistic counter mirror for the HUD/perf line.
             {
@@ -191,7 +194,7 @@ struct AudioPlayer::Impl {
                 syncCountersLocked();
             }
 
-            if (queuedMs() >= kTargetQueuedMs) {
+            if (curQueuedMs >= kTargetQueuedMs) {
                 std::unique_lock lock(qmu);
                 qcv.wait_for(lock, std::chrono::milliseconds(kFeederQueueFullWaitMs), [this]() {
                     return !feederRunning.load(std::memory_order_relaxed);
@@ -247,22 +250,20 @@ struct AudioPlayer::Impl {
             jitter.reset();
         }
         if (driverOpen) {
-            audrvVoiceStop(&driver, 0);
-            audrvClose(&driver);
+            auto& hub = SwitchAudrenHub::instance();
+            std::lock_guard hubLock(hub.mutex());
+            if (AudioDriver* drv = hub.driverLocked()) {
+                audrvVoiceStop(drv, SwitchAudrenHub::kStreamVoiceId);
+                audrvVoiceDrop(drv, SwitchAudrenHub::kStreamVoiceId);
+                audrvUpdate(drv);
+            }
             driverOpen = false;
-        }
-        if (audrenInited) {
-            audrenExit();
-            audrenInited = false;
         }
         if (decoder) {
             opus_decoder_destroy(decoder);
             decoder = nullptr;
         }
-        if (mempool) {
-            std::free(mempool);
-            mempool = nullptr;
-        }
+        mempool = nullptr;
     }
 };
 
@@ -291,65 +292,64 @@ bool AudioPlayer::start() {
         return false;
     }
 
+    auto& hub = SwitchAudrenHub::instance();
+    if (!hub.ensureInitialized()) {
+        logError("[Audio] SwitchAudrenHub initialization failed");
+        impl->teardown();
+        delete impl;
+        return false;
+    }
+
     const size_t rawPoolBytes = impl->slotBytes * kBufferCount;
     const size_t poolBytes =
         (rawPoolBytes + (AUDREN_MEMPOOL_ALIGNMENT - 1)) & ~(AUDREN_MEMPOOL_ALIGNMENT - 1);
-    impl->mempool = memalign(AUDREN_MEMPOOL_ALIGNMENT, poolBytes);
-    if (!impl->mempool) {
-        logError("[Audio] audren mempool allocation failed");
-        impl->teardown();
-        delete impl;
-        return false;
-    }
-    std::memset(impl->mempool, 0, poolBytes);
 
-    Result rc = audrenInitialize(&kAudioConfig);
-    if (R_FAILED(rc)) {
-        logError("[Audio] audrenInitialize failed: " + std::to_string(rc));
-        impl->teardown();
-        delete impl;
-        return false;
-    }
-    impl->audrenInited = true;
-
-    rc = audrvCreate(&impl->driver, &kAudioConfig, kChannels);
-    if (R_FAILED(rc)) {
-        logError("[Audio] audrvCreate failed: " + std::to_string(rc));
-        impl->teardown();
-        delete impl;
-        return false;
-    }
-    impl->driverOpen = true;
-
-    for (int i = 0; i < kBufferCount; ++i) {
-        impl->wavebufs[i].data_raw = impl->mempool;
-        impl->wavebufs[i].size = poolBytes;
-        impl->wavebufs[i].start_sample_offset = i * kMaxFrameSamples;
-        impl->wavebufs[i].end_sample_offset = impl->wavebufs[i].start_sample_offset;
-    }
-
-    const int mpid = audrvMemPoolAdd(&impl->driver, impl->mempool, poolBytes);
-    audrvMemPoolAttach(&impl->driver, mpid);
-    audrvDeviceSinkAdd(&impl->driver, AUDREN_DEFAULT_DEVICE_NAME, kChannels, kSinkChannels);
-
-    rc = audrenStartAudioRenderer();
-    if (R_FAILED(rc)) {
-        logError("[Audio] audrenStartAudioRenderer failed: " + std::to_string(rc));
-        impl->teardown();
-        delete impl;
-        return false;
-    }
-
-    audrvVoiceInit(&impl->driver, 0, kChannels, PcmFormat_Int16, kSampleRate);
-    audrvVoiceSetDestinationMix(&impl->driver, 0, AUDREN_FINAL_MIX_ID);
-    for (int i = 0; i < kChannels; ++i) {
-        for (int j = 0; j < kChannels; ++j) {
-            audrvVoiceSetMixFactor(&impl->driver, 0, i == j ? 1.0f : 0.0f, i, j);
+    {
+        std::lock_guard hubLock(hub.mutex());
+        AudioDriver* drv = hub.driverLocked();
+        if (!drv) {
+            logError("[Audio] SwitchAudrenHub driver unavailable");
+            impl->teardown();
+            delete impl;
+            return false;
         }
+
+        impl->mempool = hub.acquireStreamMempoolLocked(poolBytes);
+        if (!impl->mempool) {
+            logError("[Audio] audren stream mempool acquire failed");
+            impl->teardown();
+            delete impl;
+            return false;
+        }
+
+        for (int i = 0; i < kBufferCount; ++i) {
+            impl->wavebufs[i].data_raw = impl->mempool;
+            impl->wavebufs[i].size = poolBytes;
+            impl->wavebufs[i].start_sample_offset = i * kMaxFrameSamples;
+            impl->wavebufs[i].end_sample_offset = impl->wavebufs[i].start_sample_offset;
+            impl->wavebufs[i].state = AudioDriverWaveBufState_Free;
+        }
+
+        if (drv->in_voices && drv->in_voices[SwitchAudrenHub::kStreamVoiceId].is_used) {
+            audrvVoiceStop(drv, SwitchAudrenHub::kStreamVoiceId);
+            audrvVoiceDrop(drv, SwitchAudrenHub::kStreamVoiceId);
+            audrvUpdate(drv);
+        }
+
+        audrvVoiceInit(drv, SwitchAudrenHub::kStreamVoiceId, kChannels, PcmFormat_Int16, kSampleRate);
+        audrvVoiceSetDestinationMix(drv, SwitchAudrenHub::kStreamVoiceId, AUDREN_FINAL_MIX_ID);
+        for (int i = 0; i < kChannels; ++i) {
+            for (int j = 0; j < kChannels; ++j) {
+                audrvVoiceSetMixFactor(
+                    drv, SwitchAudrenHub::kStreamVoiceId, i == j ? 1.0f : 0.0f, i, j);
+            }
+        }
+        // 先起 voice（与 Moonlight-Switch 的 AudrenAudioRenderer 一致），缓冲区由 feeder
+        // 线程按队列深度陆续补上；抽干后再靠 kPrebufferMs 控制重启。
+        audrvVoiceStart(drv, SwitchAudrenHub::kStreamVoiceId);
+        audrvUpdate(drv);
+        impl->driverOpen = true;
     }
-    // 先起 voice（与 Moonlight-Switch 的 AudrenAudioRenderer 一致），缓冲区由 feeder
-    // 线程按队列深度陆续补上；抽干后再靠 kPrebufferMs 控制重启。
-    audrvVoiceStart(&impl->driver, 0);
 
     m_dropped.store(0);
     m_decoded.store(0);
@@ -396,8 +396,12 @@ void AudioPlayer::setPaused(bool paused) {
             impl->syncCountersLocked();
         }
         if (impl->driverOpen) {
-            audrvVoiceStop(&impl->driver, 0);
-            audrvUpdate(&impl->driver);
+            auto& hub = SwitchAudrenHub::instance();
+            std::lock_guard hubLock(hub.mutex());
+            if (AudioDriver* drv = hub.driverLocked()) {
+                audrvVoiceStop(drv, SwitchAudrenHub::kStreamVoiceId);
+                audrvUpdate(drv);
+            }
         }
         m_latencyMs.store(0, std::memory_order_relaxed);
         logInfo("[Audio] background power-save: audio paused");

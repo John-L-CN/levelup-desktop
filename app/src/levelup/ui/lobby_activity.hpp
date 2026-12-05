@@ -111,7 +111,7 @@ class LevelUpLobbyActivity : public brls::Activity {
 
     // Owned by Borealis View tree (valid while this Activity is alive)
     AmbientRootBox* m_root = nullptr;
-    brls::Box* m_creditBar = nullptr;
+    StyledSurfaceBox* m_creditBar = nullptr;
     brls::Label* m_creditPrefix = nullptr;
     brls::Label* m_creditName = nullptr;
     brls::Label* m_creditSuffix = nullptr;
@@ -132,7 +132,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     VectorIconView* m_menuIcon = nullptr;
     brls::Label* m_menuLabel = nullptr;
     brls::Box* m_categoryStrip = nullptr;
-    brls::ScrollingFrame* m_scrollFrame = nullptr;
+    AppleScrollingFrame* m_scrollFrame = nullptr;
     brls::Box* m_footer = nullptr;
     brls::Box* m_hintRow = nullptr;
     brls::Label* m_accountHintLabel = nullptr;

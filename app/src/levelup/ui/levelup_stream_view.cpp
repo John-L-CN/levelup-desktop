@@ -4,6 +4,7 @@
 #include "levelup/log.hpp"
 #include "levelup/rumble_switch.hpp"
 #include "levelup/ui/lobby_theme.hpp"
+#include "levelup/ui_feedback.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -264,7 +265,9 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
             }
             return false;
         },
-        true);
+        true,
+        false,
+        brls::SOUND_BACK);
 
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
     std::shared_ptr<std::atomic<bool>> stopping = m_stopping;
@@ -891,7 +894,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     if (!snap.firstFrameDecoded || m_uiPhase != SessionPhase::Streaming) {
         nvgBeginPath(vg);
         nvgRect(vg, x, y, width, height);
-        nvgFillColor(vg, nvgRGBA(12, 16, 24, 232));
+        nvgFillColor(vg, nvgRGBA(20, 21, 26, 240));
         nvgFill(vg);
 
         if (font != brls::FONT_INVALID) {
@@ -899,11 +902,11 @@ void LevelUpStreamView::draw(NVGcontext* vg,
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 
             nvgFontSize(vg, 34.0f);
-            nvgFillColor(vg, nvgRGB(248, 250, 252));
+            nvgFillColor(vg, nvgRGB(245, 245, 247));
             nvgText(vg, x + width * 0.5f, y + height * 0.40f, m_game.name.c_str(), nullptr);
 
             nvgFontSize(vg, 22.0f);
-            nvgFillColor(vg, nvgRGB(56, 189, 248));
+            nvgFillColor(vg, nvgRGB(96, 182, 255));
             nvgText(vg, x + width * 0.5f, y + height * 0.50f, m_uiStageText.c_str(), nullptr);
 
             char infoBuf[128];
@@ -913,9 +916,10 @@ void LevelUpStreamView::draw(NVGcontext* vg,
                           m_targetWidth,
                           m_targetHeight);
             nvgFontSize(vg, 18.0f);
-            nvgFillColor(vg, nvgRGB(148, 163, 184));
+            nvgFillColor(vg, nvgRGB(165, 170, 182));
             nvgText(vg, x + width * 0.5f, y + height * 0.58f, infoBuf, nullptr);
 
+            nvgFillColor(vg, nvgRGB(116, 122, 135));
             nvgText(vg,
                     x + width * 0.5f,
                     y + height * 0.66f,
@@ -938,12 +942,15 @@ void LevelUpStreamView::draw(NVGcontext* vg,
             const float boxH = 34.0f;
 
             nvgBeginPath(vg);
-            nvgRoundedRect(vg, boxX, boxY, boxW, boxH, 8.0f);
-            nvgFillColor(vg, nvgRGBA(10, 14, 22, 185));
+            nvgRoundedRect(vg, boxX, boxY, boxW, boxH, 10.0f);
+            nvgFillColor(vg, nvgRGBA(24, 26, 32, 198));
             nvgFill(vg);
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 28));
+            nvgStroke(vg);
 
             nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGB(226, 232, 240));
+            nvgFillColor(vg, nvgRGB(245, 245, 247));
             nvgText(vg, boxX + 12.0f, boxY + boxH * 0.5f, m_hudLine.c_str(), nullptr);
         }
     }
@@ -1094,10 +1101,10 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
         const bool pressed = (m_pressedOverlayBtn == 1);
         nvgBeginPath(vg);
         nvgRoundedRect(vg, r.x, r.y, r.w, r.h, 12.0f);
-        nvgFillColor(vg, nvgRGBA(15, 23, 42, scaleAlpha(pressed ? 215 : 160)));
+        nvgFillColor(vg, nvgRGBA(28, 30, 36, scaleAlpha(pressed ? 225 : 185)));
         nvgFill(vg);
-        nvgStrokeWidth(vg, 1.5f);
-        nvgStrokeColor(vg, nvgRGBA(148, 163, 184, scaleAlpha(pressed ? 200 : 120)));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, scaleAlpha(pressed ? 96 : 44)));
         nvgStroke(vg);
 
         // 矢量键盘图标
@@ -1108,10 +1115,10 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
         nvgBeginPath(vg);
         nvgRoundedRect(vg, ix, iy, iw, ih, 3.0f);
         nvgStrokeWidth(vg, 1.6f);
-        nvgStrokeColor(vg, nvgRGBA(226, 232, 240, scaleAlpha(235)));
+        nvgStrokeColor(vg, nvgRGBA(245, 245, 247, scaleAlpha(235)));
         nvgStroke(vg);
 
-        nvgFillColor(vg, nvgRGBA(226, 232, 240, scaleAlpha(235)));
+        nvgFillColor(vg, nvgRGBA(245, 245, 247, scaleAlpha(235)));
         for (int col = 0; col < 4; ++col) {
             nvgBeginPath(vg);
             nvgRect(vg, ix + 4.0f + col * 5.0f, iy + 4.5f, 3.2f, 3.2f);
@@ -1126,7 +1133,7 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
             nvgFontFaceId(vg, font);
             nvgFontSize(vg, 16.0f);
             nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(248, 250, 252, scaleAlpha(240)));
+            nvgFillColor(vg, nvgRGBA(245, 245, 247, scaleAlpha(245)));
             nvgText(vg, r.x + 48.0f, r.y + r.h * 0.5f, "虚拟键盘", nullptr);
         }
     }
@@ -1137,14 +1144,14 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
         const bool pressed = (m_pressedOverlayBtn == 2);
         nvgBeginPath(vg);
         nvgRoundedRect(vg, r.x, r.y, r.w, r.h, 12.0f);
-        nvgFillColor(vg, nvgRGBA(15, 23, 42, scaleAlpha(pressed ? 215 : 160)));
+        nvgFillColor(vg, nvgRGBA(28, 30, 36, scaleAlpha(pressed ? 225 : 185)));
         nvgFill(vg);
-        nvgStrokeWidth(vg, 1.5f);
-        NVGcolor borderCol = nvgRGBA(148, 163, 184, scaleAlpha(pressed ? 200 : 120));
+        nvgStrokeWidth(vg, 1.0f);
+        NVGcolor borderCol = nvgRGBA(255, 255, 255, scaleAlpha(pressed ? 96 : 44));
         if (lockedMode) {
-            borderCol = nvgRGBA(245, 158, 11, scaleAlpha(pressed ? 235 : 175));
+            borderCol = nvgRGBA(255, 159, 10, scaleAlpha(pressed ? 235 : 175));
         } else if (trackpadMode) {
-            borderCol = nvgRGBA(56, 189, 248, scaleAlpha(pressed ? 230 : 165));
+            borderCol = nvgRGBA(10, 132, 255, scaleAlpha(pressed ? 235 : 175));
         }
         nvgStrokeColor(vg, borderCol);
         nvgStroke(vg);
@@ -1154,7 +1161,7 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
         nvgStrokeWidth(vg, 1.6f);
         if (lockedMode) {
             // 挂锁图标：U 形锁梁 + 圆角锁体 + 锁孔点
-            const NVGcolor lockCol = nvgRGBA(251, 191, 36, scaleAlpha(240));
+            const NVGcolor lockCol = nvgRGBA(255, 214, 10, scaleAlpha(245));
             nvgBeginPath(vg);
             nvgMoveTo(vg, ix + 7.0f, iy + 11.0f);
             nvgLineTo(vg, ix + 7.0f, iy + 7.5f);
@@ -1180,7 +1187,7 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
             nvgLineTo(vg, ix + 24.0f, iy + 15.0f);
             nvgMoveTo(vg, ix + 12.0f, iy + 15.0f);
             nvgLineTo(vg, ix + 12.0f, iy + 22.0f);
-            nvgStrokeColor(vg, nvgRGBA(125, 211, 252, scaleAlpha(240)));
+            nvgStrokeColor(vg, nvgRGBA(96, 182, 255, scaleAlpha(245)));
             nvgStroke(vg);
         } else {
             // 点击模式图标：准心圆环 + 中心点
@@ -1188,12 +1195,12 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
             const float cy = iy + 11.0f;
             nvgBeginPath(vg);
             nvgCircle(vg, cx, cy, 8.5f);
-            nvgStrokeColor(vg, nvgRGBA(226, 232, 240, scaleAlpha(235)));
+            nvgStrokeColor(vg, nvgRGBA(245, 245, 247, scaleAlpha(235)));
             nvgStroke(vg);
 
             nvgBeginPath(vg);
             nvgCircle(vg, cx, cy, 3.0f);
-            nvgFillColor(vg, nvgRGBA(226, 232, 240, scaleAlpha(235)));
+            nvgFillColor(vg, nvgRGBA(245, 245, 247, scaleAlpha(235)));
             nvgFill(vg);
         }
 
@@ -1201,11 +1208,11 @@ void LevelUpStreamView::drawTouchOverlayControls(NVGcontext* vg, float alphaFact
             nvgFontFaceId(vg, font);
             nvgFontSize(vg, 16.0f);
             nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-            NVGcolor textCol = nvgRGBA(248, 250, 252, scaleAlpha(240));
+            NVGcolor textCol = nvgRGBA(245, 245, 247, scaleAlpha(245));
             if (lockedMode) {
-                textCol = nvgRGBA(253, 224, 71, scaleAlpha(245));
+                textCol = nvgRGBA(255, 214, 10, scaleAlpha(245));
             } else if (trackpadMode) {
-                textCol = nvgRGBA(125, 211, 252, scaleAlpha(245));
+                textCol = nvgRGBA(96, 182, 255, scaleAlpha(245));
             }
             nvgFillColor(vg, textCol);
             nvgText(vg,
@@ -1315,21 +1322,21 @@ void LevelUpStreamView::drawModeToast(
     const float pillY = y + height - 58.0f;
 
     const int mouseMode = normalizeTouchMouseMode(m_cfg.touchMouseMode);
-    NVGcolor borderCol = nvgRGBA(148, 163, 184, scaleAlpha(160));
-    NVGcolor textCol = nvgRGBA(248, 250, 252, scaleAlpha(245));
+    NVGcolor borderCol = nvgRGBA(255, 255, 255, scaleAlpha(48));
+    NVGcolor textCol = nvgRGBA(245, 245, 247, scaleAlpha(245));
     if (mouseMode == AppConfig::kTouchMouseLocked) {
-        borderCol = nvgRGBA(245, 158, 11, scaleAlpha(190));
-        textCol = nvgRGBA(253, 224, 71, scaleAlpha(245));
+        borderCol = nvgRGBA(255, 159, 10, scaleAlpha(185));
+        textCol = nvgRGBA(255, 214, 10, scaleAlpha(245));
     } else if (mouseMode == AppConfig::kTouchMouseTrackpad) {
-        borderCol = nvgRGBA(56, 189, 248, scaleAlpha(185));
-        textCol = nvgRGBA(125, 211, 252, scaleAlpha(245));
+        borderCol = nvgRGBA(10, 132, 255, scaleAlpha(185));
+        textCol = nvgRGBA(96, 182, 255, scaleAlpha(245));
     }
 
     nvgBeginPath(vg);
     nvgRoundedRect(vg, pillX, pillY, pillW, pillH, 19.0f);
-    nvgFillColor(vg, nvgRGBA(15, 23, 42, scaleAlpha(210)));
+    nvgFillColor(vg, nvgRGBA(28, 30, 36, scaleAlpha(218)));
     nvgFill(vg);
-    nvgStrokeWidth(vg, 1.5f);
+    nvgStrokeWidth(vg, 1.0f);
     nvgStrokeColor(vg, borderCol);
     nvgStroke(vg);
 
@@ -1377,6 +1384,7 @@ void LevelUpStreamView::openPauseOverlay() {
     m_overlayOpen = true;
     setBorealisInputsBlocked(false);
     m_orchestrator.setPausedForOverlay(true);
+    brls::Application::getAudioPlayer()->play(brls::SOUND_CLICK_SIDEBAR);
 
     const bool isDark = syncSystemDarkTheme();
     const LobbyPalette& pal = currentLobbyPalette(isDark);
@@ -1462,12 +1470,13 @@ void LevelUpStreamView::openPauseOverlay() {
     });
     panel->addView(resumeBtn);
 
-    auto* scroll = new brls::ScrollingFrame();
+    auto* scroll = new AppleScrollingFrame(isDark);
     scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
 
     auto* list = new brls::Box(brls::Axis::COLUMN);
     list->setHeight(brls::View::AUTO);
+    list->setPadding(6.0f, 12.0f, 6.0f, 12.0f);
     list->setAlignItems(brls::AlignItems::STRETCH);
 
     auto* quickRow = new brls::Box(brls::Axis::ROW);
@@ -1531,6 +1540,11 @@ void LevelUpStreamView::openPauseOverlay() {
             }
             self->m_cfg.rumbleEnabled = on;
             self->m_orchestrator.setRumbleEnabled(on);
+            levelup::feedback::applyConfig(
+                self->m_cfg.uiSoundEnabled,
+                self->m_cfg.uiHapticEnabled,
+                self->m_cfg.rumbleEnabled,
+                self->m_cfg.rumbleStrength);
             self->m_store.saveConfig(self->m_cfg);
             if (self->m_onConfigChanged) {
                 self->m_onConfigChanged(self->m_cfg);
@@ -1554,6 +1568,11 @@ void LevelUpStreamView::openPauseOverlay() {
             const int clamped = std::clamp(val, 0, 100);
             self->m_cfg.rumbleStrength = clamped;
             self->m_orchestrator.setRumbleStrengthPercent(clamped);
+            levelup::feedback::applyConfig(
+                self->m_cfg.uiSoundEnabled,
+                self->m_cfg.uiHapticEnabled,
+                self->m_cfg.rumbleEnabled,
+                self->m_cfg.rumbleStrength);
             self->m_store.saveConfig(self->m_cfg);
             if (self->m_onConfigChanged) {
                 self->m_onConfigChanged(self->m_cfg);
@@ -1716,14 +1735,20 @@ void LevelUpStreamView::openPauseOverlay() {
     panel->addView(exitBtn);
 
     backdrop->addView(panel);
-    backdrop->registerAction("返回游戏", brls::BUTTON_B, [self, alive](brls::View*) {
-        brls::sync([self, alive]() {
-            if (alive->load()) {
-                self->dismissPauseOverlay(false, false);
-            }
-        });
-        return true;
-    });
+    backdrop->registerAction(
+        "返回游戏",
+        brls::BUTTON_B,
+        [self, alive](brls::View*) {
+            brls::sync([self, alive]() {
+                if (alive->load()) {
+                    self->dismissPauseOverlay(false, false);
+                }
+            });
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
 
     brls::Application::pushActivity(new TranslucentOverlayActivity(backdrop),
                                     brls::TransitionAnimation::NONE);
@@ -1858,18 +1883,24 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     panel->addView(backBtn);
 
     backdrop->addView(panel);
-    backdrop->registerAction("返回大厅", brls::BUTTON_B, [self, alive, closeFailureOverlay](brls::View*) {
-        self->m_exiting = true;
-        self->m_stopping->store(true);
-        closeFailureOverlay([self, alive]() {
-            if (!alive->load()) {
-                return;
-            }
-            self->m_errorDialogOpen = false;
-            self->exitStream();
-        });
-        return true;
-    });
+    backdrop->registerAction(
+        "返回大厅",
+        brls::BUTTON_B,
+        [self, alive, closeFailureOverlay](brls::View*) {
+            self->m_exiting = true;
+            self->m_stopping->store(true);
+            closeFailureOverlay([self, alive]() {
+                if (!alive->load()) {
+                    return;
+                }
+                self->m_errorDialogOpen = false;
+                self->exitStream();
+            });
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
 
     brls::Application::pushActivity(new TranslucentOverlayActivity(backdrop),
                                     brls::TransitionAnimation::NONE);

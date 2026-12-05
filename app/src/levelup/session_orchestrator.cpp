@@ -1291,9 +1291,7 @@ void SessionOrchestrator::requestKeyFrame() {
 
 void SessionOrchestrator::setPausedForOverlay(bool paused) {
     m_input.setPaused(paused);
-    if (paused) {
-        m_rumble.forceZero();
-    }
+    m_rumble.setOverlayPaused(paused);
 }
 
 void SessionOrchestrator::setBackgroundPowerSave(bool enabled) {

@@ -498,6 +498,8 @@ AppConfig Store::loadConfig() const {
                 cfg.vqFirst = j.value("vqFirst", true);
                 cfg.rumbleEnabled = j.value("rumbleEnabled", true);
                 cfg.rumbleStrength = std::clamp(j.value("rumbleStrength", 100), 0, 100);
+                cfg.uiSoundEnabled = j.value("uiSoundEnabled", true);
+                cfg.uiHapticEnabled = j.value("uiHapticEnabled", true);
                 cfg.invertStickY = j.value("invertStickY", false);
                 if (j.contains("abxyLayoutMode") && j["abxyLayoutMode"].is_number_integer()) {
                     cfg.abxyLayoutMode = normalizeAbxyLayoutMode(j["abxyLayoutMode"].get<int>());
@@ -553,6 +555,8 @@ bool Store::saveConfig(const AppConfig& cfg) const {
         {"vqFirst", cfg.vqFirst},
         {"rumbleEnabled", cfg.rumbleEnabled},
         {"rumbleStrength", std::clamp(cfg.rumbleStrength, 0, 100)},
+        {"uiSoundEnabled", cfg.uiSoundEnabled},
+        {"uiHapticEnabled", cfg.uiHapticEnabled},
         {"invertStickY", cfg.invertStickY},
         {"abxyLayoutMode", normalizeAbxyLayoutMode(cfg.abxyLayoutMode)},
         {"swapAbXy", isGameXboxAbxy(cfg.abxyLayoutMode)},

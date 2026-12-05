@@ -144,6 +144,93 @@ int64_t RumbleCoalescer::nextWakeDelayMs(int64_t nowMs) const {
     return 1000;
 }
 
+// ---------------- UiHapticScheduler ----------------
+
+void UiHapticScheduler::reset() {
+    m_active = {};
+    m_expireMs = 0;
+    m_lastTriggerMs = 0;
+    m_activePreempt = false;
+    m_dirty = false;
+    m_driving = false;
+}
+
+bool UiHapticScheduler::trigger(const UiHapticPulse& pulse, int64_t nowMs) {
+    if (pulse.durationMs <= 0 ||
+        (pulse.ampLow <= 0.0005f && pulse.ampHigh <= 0.0005f)) {
+        return false;
+    }
+    if (!pulse.preempt) {
+        if (m_driving && m_activePreempt && nowMs < m_expireMs) {
+            return false;
+        }
+        if (pulse.cooldownMs > 0 && m_lastTriggerMs > 0 &&
+            (nowMs - m_lastTriggerMs) < pulse.cooldownMs) {
+            return false;
+        }
+    }
+
+    m_active = pulse;
+    m_active.ampLow = std::clamp(pulse.ampLow, 0.0f, 1.0f);
+    m_active.ampHigh = std::clamp(pulse.ampHigh, 0.0f, 1.0f);
+    m_active.freqLow = std::clamp(pulse.freqLow, 40.0f, 1280.0f);
+    m_active.freqHigh = std::clamp(pulse.freqHigh, 40.0f, 1280.0f);
+    m_expireMs = nowMs + m_active.durationMs;
+    m_lastTriggerMs = nowMs;
+    m_activePreempt = m_active.preempt;
+    m_dirty = true;
+    return true;
+}
+
+void UiHapticScheduler::cancel() {
+    m_active = {};
+    m_expireMs = 0;
+    m_activePreempt = false;
+    m_dirty = m_driving;
+}
+
+UiHapticScheduler::Action UiHapticScheduler::evaluate(int64_t nowMs, UiHapticPulse& outPulse) {
+    if (m_dirty) {
+        m_dirty = false;
+        if (m_active.durationMs > 0 && nowMs < m_expireMs) {
+            m_driving = true;
+            outPulse = m_active;
+            return Action::Drive;
+        }
+        if (m_driving) {
+            m_driving = false;
+            m_active = {};
+            m_expireMs = 0;
+            m_activePreempt = false;
+            return Action::Stop;
+        }
+        m_active = {};
+        m_expireMs = 0;
+        m_activePreempt = false;
+        return Action::None;
+    }
+
+    if (m_driving && nowMs >= m_expireMs) {
+        m_driving = false;
+        m_active = {};
+        m_expireMs = 0;
+        m_activePreempt = false;
+        return Action::Stop;
+    }
+
+    return Action::None;
+}
+
+int64_t UiHapticScheduler::remainingMs(int64_t nowMs) const {
+    if (m_dirty) {
+        return 1;
+    }
+    if (m_driving) {
+        return std::max<int64_t>(1, m_expireMs - nowMs);
+    }
+    return -1;
+}
+
 // ---------------- Switch HID vibration primitives ----------------
 
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
@@ -442,6 +529,7 @@ void zeroAllVibrationDevices(const char* reason) {
 namespace {
 
 std::atomic<int> g_sessionRumbleActive{0};
+std::atomic<int> g_sessionOverlayOpen{0};
 
 } // namespace
 
@@ -452,6 +540,18 @@ void setSessionRumbleActive(bool active) {
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 namespace {
 
+int64_t steadyMillisNow() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+struct ActiveUiPadsCache {
+    u32 handheldTag = 0;
+    HidVibrationDeviceHandle handheldHandles[2]{};
+    u32 wirelessTags[4]{};
+    HidVibrationDeviceHandle wirelessHandles[4][2]{};
+};
+
 struct IdleGuardState {
     SweepSlot slots[kSweepSlotCount];
     u32 fingerprint = 0;
@@ -459,6 +559,7 @@ struct IdleGuardState {
     int64_t burstUntilMs = 0; // 该时刻之前按 ~60Hz 补零
     int64_t nextReadbackMs = 0;
     int64_t startMs = 0;
+    ActiveUiPadsCache uiPads;
 };
 
 std::mutex g_guardMu;
@@ -467,11 +568,71 @@ bool g_guardRunning = false;
 bool g_guardStop = false;
 std::thread g_guardThread;
 IdleGuardState g_guardState;
+UiHapticScheduler g_uiHaptic;
 
 constexpr int kStartupBurstMs = 3000;
 constexpr int kStyleChangeBurstMs = 1000;
 constexpr int kBurstIntervalMs = 16;  // ~60Hz
 constexpr int kSteadyIntervalMs = 250; // 4Hz
+
+u32 resolveWirelessUiStyleTag(u32 styleSet) {
+    if (styleSet & HidNpadStyleTag_NpadFullKey) {
+        return HidNpadStyleTag_NpadFullKey;
+    }
+    if (styleSet & HidNpadStyleTag_NpadJoyDual) {
+        return HidNpadStyleTag_NpadJoyDual;
+    }
+    if (styleSet & HidNpadStyleTag_NpadJoyLeft) {
+        return HidNpadStyleTag_NpadJoyLeft;
+    }
+    if (styleSet & HidNpadStyleTag_NpadJoyRight) {
+        return HidNpadStyleTag_NpadJoyRight;
+    }
+    return 0;
+}
+
+void sendToActiveUiControllers(const HidVibrationValue& val) {
+    auto& cache = g_guardState.uiPads;
+    const HidVibrationValue vals[2] = {val, val};
+
+    const u32 hhStyle = hidGetNpadStyleSet(HidNpadIdType_Handheld);
+    const u32 desiredHhTag = (hhStyle & HidNpadStyleTag_NpadHandheld) ? HidNpadStyleTag_NpadHandheld : 0;
+    if (desiredHhTag != cache.handheldTag) {
+        if (desiredHhTag != 0) {
+            hidInitializeVibrationDevices(
+                cache.handheldHandles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+        }
+        cache.handheldTag = desiredHhTag;
+    }
+    if (cache.handheldTag != 0) {
+        hidSendVibrationValues(cache.handheldHandles, vals, 2);
+    }
+
+    static constexpr HidNpadIdType kWirelessIds[4] = {
+        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4
+    };
+    for (int i = 0; i < 4; ++i) {
+        const u32 desiredTag = resolveWirelessUiStyleTag(hidGetNpadStyleSet(kWirelessIds[i]));
+        if (desiredTag != cache.wirelessTags[i]) {
+            if (desiredTag != 0) {
+                const s32 count = (desiredTag == HidNpadStyleTag_NpadJoyLeft ||
+                                   desiredTag == HidNpadStyleTag_NpadJoyRight)
+                                      ? 1
+                                      : 2;
+                hidInitializeVibrationDevices(
+                    cache.wirelessHandles[i], count, kWirelessIds[i], static_cast<HidNpadStyleTag>(desiredTag));
+            }
+            cache.wirelessTags[i] = desiredTag;
+        }
+        if (cache.wirelessTags[i] != 0) {
+            const s32 count = (cache.wirelessTags[i] == HidNpadStyleTag_NpadJoyLeft ||
+                               cache.wirelessTags[i] == HidNpadStyleTag_NpadJoyRight)
+                                  ? 1
+                                  : 2;
+            hidSendVibrationValues(cache.wirelessHandles[i], vals, count);
+        }
+    }
+}
 
 void idleGuardTick(int64_t nowMs) {
     auto& st = g_guardState;
@@ -519,13 +680,37 @@ void idleGuardLoop() {
         if (g_guardStop) {
             return;
         }
-        const int64_t nowMs = unixMillisNow();
+        const int64_t wallMs = unixMillisNow();
+        const int64_t steadyMs = steadyMillisNow();
         int waitMs = kSteadyIntervalMs;
-        // 有串流会话时让路（会话自己按云端包驱动震动），但要继续跟踪 style 变化。
-        if (g_sessionRumbleActive.load() == 0) {
-            idleGuardTick(nowMs);
-            waitMs = (nowMs < g_guardState.burstUntilMs) ? kBurstIntervalMs : kSteadyIntervalMs;
+
+        const bool sessionActive = (g_sessionRumbleActive.load() != 0);
+        const bool uiAllowed = !sessionActive || (g_sessionOverlayOpen.load() != 0);
+
+        if (uiAllowed) {
+            UiHapticPulse pulse{};
+            const auto action = g_uiHaptic.evaluate(steadyMs, pulse);
+            if (action == UiHapticScheduler::Action::Drive) {
+                const HidVibrationValue val{
+                    pulse.ampLow, pulse.freqLow, pulse.ampHigh, pulse.freqHigh};
+                sendToActiveUiControllers(val);
+            } else if (action == UiHapticScheduler::Action::Stop) {
+                sendToActiveUiControllers(zeroVibrationValue());
+                g_guardState.nextReadbackMs = wallMs + 500;
+            }
+
+            if (g_uiHaptic.isDriving()) {
+                const int64_t rem = g_uiHaptic.remainingMs(steadyMs);
+                waitMs = static_cast<int>(std::max<int64_t>(1, rem));
+            } else if (!sessionActive) {
+                idleGuardTick(wallMs);
+                waitMs = (wallMs < g_guardState.burstUntilMs) ? kBurstIntervalMs : kSteadyIntervalMs;
+            }
         } else {
+            // 串流游戏中（无暂停浮层）：释放硬件给 RumbleSwitch，不往控制器写零。
+            if (g_uiHaptic.isDriving()) {
+                g_uiHaptic.reset();
+            }
             g_guardState.fingerprintKnown = false; // 会话结束后重新建一遍句柄
         }
         g_guardCv.wait_for(lock, std::chrono::milliseconds(waitMs));
@@ -534,6 +719,48 @@ void idleGuardLoop() {
 
 } // namespace
 #endif
+
+void setSessionOverlayOpen(bool open) {
+    const int next = open ? 1 : 0;
+    const int prev = g_sessionOverlayOpen.exchange(next);
+#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+    if (!open && prev != 0) {
+        std::lock_guard lock(g_guardMu);
+        const bool wasDriving = g_uiHaptic.isDriving();
+        g_uiHaptic.cancel();
+        if (wasDriving) {
+            sendToActiveUiControllers(zeroVibrationValue());
+        }
+        g_uiHaptic.reset();
+        g_guardCv.notify_all();
+    } else if (open && prev == 0) {
+        std::lock_guard lock(g_guardMu);
+        g_guardState.fingerprintKnown = false;
+        g_guardCv.notify_all();
+    }
+#else
+    (void)prev;
+#endif
+}
+
+void triggerUiHaptic(const UiHapticPulse& pulse) {
+#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+    std::lock_guard lock(g_guardMu);
+    if (!g_guardRunning) {
+        return;
+    }
+    const bool uiAllowed =
+        (g_sessionRumbleActive.load() == 0) || (g_sessionOverlayOpen.load() != 0);
+    if (!uiAllowed) {
+        return;
+    }
+    if (g_uiHaptic.trigger(pulse, steadyMillisNow())) {
+        g_guardCv.notify_all();
+    }
+#else
+    (void)pulse;
+#endif
+}
 
 void startIdleVibrationGuard() {
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
@@ -545,6 +772,8 @@ void startIdleVibrationGuard() {
     g_guardRunning = true;
 
     auto& st = g_guardState;
+    st.uiPads = {};
+    g_uiHaptic.reset();
     buildSweepSlots(st.slots);
     st.fingerprintKnown = false;
     st.startMs = unixMillisNow();
@@ -567,6 +796,7 @@ void stopIdleVibrationGuard() {
         if (!g_guardRunning) {
             return;
         }
+        g_uiHaptic.reset();
         g_guardStop = true;
         g_guardCv.notify_all();
         toJoin = std::move(g_guardThread);
@@ -599,15 +829,19 @@ void RumbleSwitch::start() {
     m_lastHighSent[0] = m_lastHighSent[1] = 0.0f;
     m_lastResendMs[0] = m_lastResendMs[1] = 0;
     m_active.store(false);
+    m_overlayPaused.store(false);
     m_running.store(true);
     // 会话开始：让空闲看门狗停止补零，交给云端震动包驱动。
+    setSessionOverlayOpen(false);
     setSessionRumbleActive(true);
     m_thread = std::thread([this]() { workerLoop(); });
 }
 
 void RumbleSwitch::stop() {
     m_running.store(false);
-    // 会话结束：恢复空闲看门狗（borealis 的 clearVibration 会在 style 变化时误发满幅）。
+    m_overlayPaused.store(false);
+    // 会话结束：先关闭浮层态并恢复空闲看门狗（borealis 的 clearVibration 会在 style 变化时误发满幅）。
+    setSessionOverlayOpen(false);
     setSessionRumbleActive(false);
     m_cv.notify_all();
     if (m_thread.joinable()) {
@@ -631,7 +865,7 @@ void RumbleSwitch::stop() {
 }
 
 void RumbleSwitch::submit(const RumbleEvent& ev) {
-    if (!m_running.load()) return;
+    if (!m_running.load() || m_overlayPaused.load()) return;
     const uint16_t v2 = m_vpadId2.load();
     const size_t slot = (v2 > 0 && ev.controller == v2) ? 1 : 0;
     bool urgent = false;
@@ -655,6 +889,20 @@ void RumbleSwitch::forceZero() {
     applyHardwareVibration(0, 0.0f, 0.0f);
     applyHardwareVibration(1, 0.0f, 0.0f);
     m_active.store(false);
+}
+
+void RumbleSwitch::setOverlayPaused(bool paused) {
+    if (paused) {
+        if (!m_overlayPaused.exchange(true)) {
+            forceZero();
+        }
+        setSessionOverlayOpen(true);
+    } else {
+        setSessionOverlayOpen(false);
+        if (m_overlayPaused.exchange(false)) {
+            m_cv.notify_all();
+        }
+    }
 }
 
 void RumbleSwitch::setEnabled(bool enabled) {
@@ -690,7 +938,23 @@ void RumbleSwitch::setPadRouting(bool p1HasHandheld, int p1WirelessSlot, int p2W
 }
 
 void RumbleSwitch::workerLoop() {
+    bool wasOverlayPaused = false;
     while (m_running.load()) {
+        const bool overlayPaused = m_overlayPaused.load();
+        if (overlayPaused) {
+            wasOverlayPaused = true;
+            std::unique_lock lock(m_mu);
+            if (!m_running.load()) break;
+            m_cv.wait_for(lock, std::chrono::milliseconds(50));
+            continue;
+        }
+        if (wasOverlayPaused) {
+            wasOverlayPaused = false;
+            m_lastLowSent[0] = m_lastLowSent[1] = 0.0f;
+            m_lastHighSent[0] = m_lastHighSent[1] = 0.0f;
+            m_lastResendMs[0] = m_lastResendMs[1] = 0;
+        }
+
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
         // 入坞/出坞会重新枚举震动设备，旧句柄残留的非零幅值会变成「一直在震」。检测到模式
         // 切换立刻清零并作废句柄，同时重置合批器基线，让下一帧以 0 幅值重新建连。

@@ -83,6 +83,44 @@ void stopIdleVibrationGuard();
 /// 串流会话是否在用震动（有会话时看门狗自动让路，避免打断游戏震动）。
 void setSessionRumbleActive(bool active);
 
+/// 串流期间暂停菜单/浮层是否打开（打开时允许界面微震动反馈，游戏震动暂停）。
+void setSessionOverlayOpen(bool open);
+
+/// 界面交互微震动脉冲描述（超短时低幅值 LRA 脉冲）。
+struct UiHapticPulse {
+    float ampLow = 0.0f;
+    float freqLow = 160.0f;
+    float ampHigh = 0.0f;
+    float freqHigh = 320.0f;
+    int durationMs = 0;
+    int cooldownMs = 0;
+    bool preempt = false;
+};
+
+/// Pure testable state machine for subtle UI HD rumble pulses with expiration & cooldowns.
+class UiHapticScheduler {
+  public:
+    enum class Action { None, Drive, Stop };
+
+    void reset();
+    bool trigger(const UiHapticPulse& pulse, int64_t nowMs);
+    void cancel();
+    Action evaluate(int64_t nowMs, UiHapticPulse& outPulse);
+    int64_t remainingMs(int64_t nowMs) const;
+    bool isDriving() const { return m_driving; }
+
+  private:
+    UiHapticPulse m_active{};
+    int64_t m_expireMs = 0;
+    int64_t m_lastTriggerMs = 0;
+    bool m_activePreempt = false;
+    bool m_dirty = false;
+    bool m_driving = false;
+};
+
+/// 向当前已连接的 Switch 手柄触发一次短促界面微震动脉冲。
+void triggerUiHaptic(const UiHapticPulse& pulse);
+
 /// Direct libnx HD Rumble bridge (bypasses Borealis SwitchInputManager amp=320.0f binary bug).
 class RumbleSwitch {
   public:
@@ -97,6 +135,7 @@ class RumbleSwitch {
 
     void submit(const RumbleEvent& ev);
     void forceZero();
+    void setOverlayPaused(bool paused);
 
     void setEnabled(bool enabled);
     void setStrengthPercent(int percent); // 0..100
@@ -113,6 +152,7 @@ class RumbleSwitch {
     RumbleCoalescer m_coalescers[2];
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_active{false};
+    std::atomic<bool> m_overlayPaused{false};
     std::atomic<uint16_t> m_vpadId1{1};
     std::atomic<uint16_t> m_vpadId2{0};
     std::atomic<bool> m_p1HasHandheld{true};

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "levelup/ui_feedback.hpp"
+
 #include <borealis.hpp>
 
 #include <algorithm>
@@ -118,7 +120,7 @@ inline const LobbyPalette& lightLobbyPalette() {
         /*modalBg*/ nvgRGB(255, 255, 255),
         /*modalSurface*/ nvgRGB(244, 245, 248),
         /*modalBorder*/ nvgRGBA(15, 23, 42, 28),
-        /*modalShadowInner*/ nvgRGBA(15, 23, 42, 68),
+        /*modalShadowInner*/ nvgRGBA(15, 23, 42, 48),
         /*dangerText*/ nvgRGB(220, 38, 38),
         /*warnText*/ nvgRGB(202, 104, 12),
         /*successText*/ nvgRGB(21, 128, 61),
@@ -166,7 +168,7 @@ inline const LobbyPalette& darkLobbyPalette() {
         /*modalBg*/ nvgRGB(34, 36, 43),
         /*modalSurface*/ nvgRGB(44, 47, 56),
         /*modalBorder*/ nvgRGBA(255, 255, 255, 34),
-        /*modalShadowInner*/ nvgRGBA(0, 0, 0, 165),
+        /*modalShadowInner*/ nvgRGBA(0, 0, 0, 145),
         /*dangerText*/ nvgRGB(255, 96, 96),
         /*warnText*/ nvgRGB(255, 198, 66),
         /*successText*/ nvgRGB(74, 222, 128),
@@ -581,6 +583,11 @@ class StyledSurfaceBox : public brls::Box {
         m_useVerticalGradient = false;
     }
 
+    void setFocusBackgroundColor(NVGcolor focusedFill) {
+        m_focusedFillColor = focusedFill;
+        m_hasFocusedFillColor = true;
+    }
+
     void setVerticalGradient(NVGcolor topColor, NVGcolor bottomColor) {
         m_gradTopColor = topColor;
         m_gradBottomColor = bottomColor;
@@ -602,6 +609,10 @@ class StyledSurfaceBox : public brls::Box {
     }
     void setSurfaceBorderWidth(float width) { m_borderWidth = width; }
     void setDrawBorderAfterChildren(bool after) { m_drawBorderAfterChildren = after; }
+    void setInnerFocusRing(bool enabled, NVGcolor color = nvgRGBA(255, 255, 255, 165)) {
+        m_innerFocusRing = enabled;
+        m_innerFocusRingColor = color;
+    }
 
     void setFocusElevation(bool enabled,
                            float liftY = 8.0f,
@@ -767,14 +778,14 @@ class StyledSurfaceBox : public brls::Box {
                     } else {
                         // 未聚焦卡片使用轻量双层偏移投影，保持立体感同时避免 12~16 张卡片每帧跑 BoxGradient
                         NVGcolor soft = shCol;
-                        soft.a *= 0.40f;
+                        soft.a *= 0.28f;
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, x - 1.0f, y + 2.0f, width + 2.0f, height + 2.0f, r + 1.0f);
                         nvgFillColor(vg, soft);
                         nvgFill(vg);
 
                         NVGcolor inner = shCol;
-                        inner.a *= 0.60f;
+                        inner.a *= 0.42f;
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, x, y + 1.0f, width, height + 1.0f, r);
                         nvgFillColor(vg, inner);
@@ -793,7 +804,18 @@ class StyledSurfaceBox : public brls::Box {
         }
 
         // 不透明/半透明填充卡片底色（位于阴影之上）
-        const NVGcolor fill = a(m_fillColor);
+        NVGcolor activeFill = m_fillColor;
+        if (m_hasFocusedFillColor && !m_useVerticalGradient) {
+            const float tintT = m_focusElevationEnabled ? elev : (focusedNow ? 1.0f : 0.0f);
+            if (tintT > 0.001f) {
+                activeFill = nvgRGBAf(
+                    m_fillColor.r + (m_focusedFillColor.r - m_fillColor.r) * tintT,
+                    m_fillColor.g + (m_focusedFillColor.g - m_fillColor.g) * tintT,
+                    m_fillColor.b + (m_focusedFillColor.b - m_fillColor.b) * tintT,
+                    m_fillColor.a + (m_focusedFillColor.a - m_fillColor.a) * tintT);
+            }
+        }
+        const NVGcolor fill = a(activeFill);
         if (m_useVerticalGradient || fill.a > 0.001f) {
             nvgBeginPath(vg);
             if (m_useCustomRadii) {
@@ -832,9 +854,26 @@ class StyledSurfaceBox : public brls::Box {
             if (br.a <= 0.001f) {
                 return;
             }
-            if (m_focusElevationEnabled && elev > 0.01f) {
+            const float ringT = m_focusElevationEnabled ? elev : (focusedNow ? 1.0f : 0.0f);
+            if (m_innerFocusRing && ringT > 0.01f) {
+                NVGcolor ringCol = a(m_innerFocusRingColor);
+                ringCol.a *= ringT;
+                if (ringCol.a > 0.001f) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg,
+                                   x + 2.2f,
+                                   y + 2.2f,
+                                   width - 4.4f,
+                                   height - 4.4f,
+                                   std::max(0.0f, r - 2.2f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStrokeColor(vg, ringCol);
+                    nvgStroke(vg);
+                }
+            } else if (m_focusElevationEnabled && elev > 0.01f &&
+                       (m_focusLiftY > 0.5f || m_focusScale > 1.001f)) {
                 // 抬高卡片边缘的极细微高光倒角，增强立体质感
-                NVGcolor sheen = a(nvgRGBA(255, 255, 255, 42));
+                NVGcolor sheen = a(nvgRGBA(255, 255, 255, 36));
                 sheen.a *= elev;
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, x + 1.2f, y + 1.2f, width - 2.4f, height - 2.4f, std::max(0.0f, r - 1.2f));
@@ -867,6 +906,8 @@ class StyledSurfaceBox : public brls::Box {
 
   private:
     NVGcolor m_fillColor = nvgRGBA(0, 0, 0, 0);
+    NVGcolor m_focusedFillColor = nvgRGBA(0, 0, 0, 0);
+    bool m_hasFocusedFillColor = false;
     NVGcolor m_gradTopColor = nvgRGBA(0, 0, 0, 0);
     NVGcolor m_gradBottomColor = nvgRGBA(0, 0, 0, 0);
     bool m_useVerticalGradient = false;
@@ -893,6 +934,8 @@ class StyledSurfaceBox : public brls::Box {
     float m_focusLiftY = 8.0f;
     float m_focusScale = 1.045f;
     float m_focusedBorderWidth = 1.35f;
+    bool m_innerFocusRing = false;
+    NVGcolor m_innerFocusRingColor = nvgRGBA(255, 255, 255, 165);
     float m_focusAnim = 0.0f;
     bool m_hasAnimTick = false;
     std::chrono::steady_clock::time_point m_lastAnimTick{};
@@ -1038,35 +1081,55 @@ class ApplePillButton : public StyledSurfaceBox {
         }
     }
 
+    void setTextColor(NVGcolor color) {
+        if (m_label) {
+            m_label->setTextColor(color);
+        }
+    }
+
+    void setEnabled(bool enabled) {
+        m_enabled = enabled;
+        setFocusable(enabled);
+        setAlpha(enabled ? 1.0f : 0.45f);
+    }
+
+    bool isEnabled() const { return m_enabled; }
+
     void applyTone(AppleButtonTone tone, const LobbyPalette& pal) {
-        const NVGcolor elevSh =
-            pal.isDark ? nvgRGBA(0, 0, 0, 175) : nvgRGBA(15, 23, 42, 70);
+        setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
         if (tone == AppleButtonTone::Primary) {
-            setSurfaceColors(pal.accent,
-                             nvgRGBA(255, 255, 255, 36),
-                             pal.isDark ? nvgRGBA(130, 196, 255, 235) : nvgRGBA(0, 82, 204, 220));
-            setSurfaceShadow(true, pal.cardShadowFocused, nvgRGBA(0, 0, 0, 0), 2.0f, 10.0f, 0.5f);
-            setFocusElevation(true, 2.5f, 1.02f, 1.4f, elevSh);
+            setSurfaceColors(
+                pal.accent,
+                nvgRGBA(0, 0, 0, 0),
+                pal.isDark ? nvgRGBA(135, 206, 255, 245) : nvgRGBA(0, 74, 185, 235));
+            setFocusBackgroundColor(pal.isDark ? nvgRGB(28, 146, 255) : nvgRGB(0, 108, 235));
+            setInnerFocusRing(
+                true, pal.isDark ? nvgRGBA(255, 255, 255, 120) : nvgRGBA(255, 255, 255, 165));
+            setFocusElevation(true, 0.0f, 1.0f, 1.8f, nvgRGBA(0, 0, 0, 0));
             if (m_label) {
                 m_label->setTextColor(nvgRGB(255, 255, 255));
             }
         } else if (tone == AppleButtonTone::Destructive) {
             const NVGcolor bg =
                 pal.isDark ? nvgRGBA(255, 69, 58, 34) : nvgRGBA(220, 38, 38, 20);
+            const NVGcolor focusBg =
+                pal.isDark ? nvgRGBA(255, 69, 58, 56) : nvgRGBA(220, 38, 38, 34);
             const NVGcolor br =
                 pal.isDark ? nvgRGBA(255, 69, 58, 82) : nvgRGBA(220, 38, 38, 56);
             const NVGcolor focBr =
                 pal.isDark ? nvgRGBA(255, 96, 96, 230) : nvgRGBA(220, 38, 38, 210);
             setSurfaceColors(bg, br, focBr);
-            setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
-            setFocusElevation(true, 2.0f, 1.02f, 1.35f, elevSh);
+            setFocusBackgroundColor(focusBg);
+            setInnerFocusRing(false);
+            setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
             if (m_label) {
                 m_label->setTextColor(pal.dangerText);
             }
         } else {
             setSurfaceColors(pal.surfacePill, pal.surfacePillBorder, pal.cardBorderFocused);
-            setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
-            setFocusElevation(true, 2.0f, 1.02f, 1.35f, elevSh);
+            setFocusBackgroundColor(pal.isDark ? nvgRGB(60, 65, 78) : nvgRGB(255, 255, 255));
+            setInnerFocusRing(false);
+            setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
             if (m_label) {
                 m_label->setTextColor(pal.inkPrimary);
             }
@@ -1075,6 +1138,7 @@ class ApplePillButton : public StyledSurfaceBox {
 
   private:
     brls::Label* m_label = nullptr;
+    bool m_enabled = true;
 };
 
 /// iOS / macOS 风格胶囊开关绘制控件（44x26，绿色开启态 + 白色圆钮阴影平滑过渡）。
@@ -1175,11 +1239,11 @@ class AppleToggleRow : public StyledSurfaceBox {
         setAlignItems(brls::AlignItems::CENTER);
         setSurfaceRadius(12.0f);
         setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
         setSurfaceBorderWidth(1.0f);
         setHideHighlight(true);
         setFocusable(true);
-        setFocusElevation(
-            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+        setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
 
         auto* lbl = new brls::Label();
         lbl->setText(title);
@@ -1234,33 +1298,50 @@ class AppleSliderView : public brls::View {
         setGrow(1.0f);
 
         addGestureRecognizer(new brls::PanGestureRecognizer(
-            [this](brls::PanGestureStatus status, brls::Sound*) {
-                if (status.state == brls::GestureState::START ||
-                    status.state == brls::GestureState::STAY ||
-                    status.state == brls::GestureState::END) {
+            [this](brls::PanGestureStatus status, brls::Sound* soundToPlay) {
+                if (status.state == brls::GestureState::UNSURE) {
+                    if (soundToPlay) *soundToPlay = brls::SOUND_NONE;
+                } else if (status.state == brls::GestureState::START ||
+                           status.state == brls::GestureState::STAY) {
+                    if (soundToPlay) *soundToPlay = brls::SOUND_NONE;
                     applyTouchX(status.position.x);
+                } else if (status.state == brls::GestureState::END) {
+                    applyTouchX(status.position.x);
+                    if (soundToPlay) *soundToPlay = brls::SOUND_SLIDER_RELEASE;
                 }
             },
             brls::PanAxis::HORIZONTAL));
 
         addGestureRecognizer(new brls::TapGestureRecognizer(
-            [this](brls::TapGestureStatus status, brls::Sound*) {
-                if (status.state == brls::GestureState::END) {
+            [this](brls::TapGestureStatus status, brls::Sound* soundToPlay) {
+                if (status.state == brls::GestureState::UNSURE ||
+                    status.state == brls::GestureState::START) {
+                    if (soundToPlay) *soundToPlay = brls::SOUND_NONE;
+                } else if (status.state == brls::GestureState::END) {
                     applyTouchX(status.position.x);
+                    if (soundToPlay) *soundToPlay = brls::SOUND_SLIDER_RELEASE;
                 }
             }));
     }
 
     int value() const { return m_value; }
+    int minVal() const { return m_min; }
+    int maxVal() const { return m_max; }
 
     void setValue(int val, bool notify) {
         const int clamped = std::clamp(val, m_min, m_max);
         if (clamped == m_value && notify) {
             return;
         }
+        const int prev = m_value;
         m_value = clamped;
         if (notify && m_onChanged) {
             m_onChanged(m_value);
+        }
+        if (notify && clamped != prev) {
+            brls::Application::getAudioPlayer()->play(
+                brls::SOUND_SLIDER_TICK,
+                levelup::feedback::resolveSliderPitch(clamped, m_min, m_max));
         }
     }
 
@@ -1362,11 +1443,11 @@ class AppleSliderRow : public StyledSurfaceBox {
         setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
         setSurfaceRadius(12.0f);
         setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
         setSurfaceBorderWidth(1.0f);
         setHideHighlight(true);
         setFocusable(true);
-        setFocusElevation(
-            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+        setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
 
         auto* topRow = new brls::Box(brls::Axis::ROW);
         topRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
@@ -1402,27 +1483,53 @@ class AppleSliderRow : public StyledSurfaceBox {
 
         registerAction(
             "减小",
-            brls::BUTTON_LEFT,
+            brls::BUTTON_NAV_LEFT,
             [this](brls::View*) {
                 if (m_slider) {
-                    m_slider->setValue(m_slider->value() - m_step, true);
+                    const int before = m_slider->value();
+                    m_slider->setValue(before - m_step, true);
+                    if (m_slider->value() == before) {
+                        playBoundaryErrorIfDue();
+                    }
                 }
                 return true;
             },
             true,
-            true);
+            true,
+            brls::SOUND_NONE);
 
         registerAction(
             "增大",
-            brls::BUTTON_RIGHT,
+            brls::BUTTON_NAV_RIGHT,
             [this](brls::View*) {
                 if (m_slider) {
-                    m_slider->setValue(m_slider->value() + m_step, true);
+                    const int before = m_slider->value();
+                    m_slider->setValue(before + m_step, true);
+                    if (m_slider->value() == before) {
+                        playBoundaryErrorIfDue();
+                    }
                 }
                 return true;
             },
             true,
-            true);
+            true,
+            brls::SOUND_NONE);
+
+        registerAction(
+            "减小十字键拦截",
+            brls::BUTTON_LEFT,
+            [](brls::View*) { return true; },
+            true,
+            true,
+            brls::SOUND_NONE);
+
+        registerAction(
+            "增大十字键拦截",
+            brls::BUTTON_RIGHT,
+            [](brls::View*) { return true; },
+            true,
+            true,
+            brls::SOUND_NONE);
     }
 
   private:
@@ -1432,11 +1539,21 @@ class AppleSliderRow : public StyledSurfaceBox {
         }
     }
 
+    void playBoundaryErrorIfDue() {
+        const auto now = std::chrono::steady_clock::now();
+        if (m_lastBoundaryError.time_since_epoch().count() == 0 ||
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastBoundaryError).count() >= 120) {
+            m_lastBoundaryError = now;
+            brls::Application::getAudioPlayer()->play(brls::SOUND_FOCUS_ERROR);
+        }
+    }
+
     int m_step = 5;
     std::string m_unitSuffix;
     brls::Label* m_valueLbl = nullptr;
     AppleSliderView* m_slider = nullptr;
     std::function<void(int)> m_onChanged;
+    std::chrono::steady_clock::time_point m_lastBoundaryError{};
 };
 
 /// Apple 风格单项选择行（右侧当前值 + 轻箭头，点击弹出优雅选项卡，或左右键快速切换）。
@@ -1465,11 +1582,11 @@ class AppleSelectorRow : public StyledSurfaceBox {
         setAlignItems(brls::AlignItems::CENTER);
         setSurfaceRadius(12.0f);
         setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
         setSurfaceBorderWidth(1.0f);
         setHideHighlight(true);
         setFocusable(true);
-        setFocusElevation(
-            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+        setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(title);
@@ -1503,23 +1620,43 @@ class AppleSelectorRow : public StyledSurfaceBox {
 
         registerAction(
             "上一项",
-            brls::BUTTON_LEFT,
+            brls::BUTTON_NAV_LEFT,
             [this](brls::View*) {
                 const int n = static_cast<int>(m_options.size());
                 setIndex((m_index - 1 + n) % n, true);
                 return true;
             },
-            true);
+            true,
+            false,
+            brls::SOUND_FOCUS_CHANGE);
 
         registerAction(
             "下一项",
-            brls::BUTTON_RIGHT,
+            brls::BUTTON_NAV_RIGHT,
             [this](brls::View*) {
                 const int n = static_cast<int>(m_options.size());
                 setIndex((m_index + 1) % n, true);
                 return true;
             },
-            true);
+            true,
+            false,
+            brls::SOUND_FOCUS_CHANGE);
+
+        registerAction(
+            "上一项十字键拦截",
+            brls::BUTTON_LEFT,
+            [](brls::View*) { return true; },
+            true,
+            false,
+            brls::SOUND_NONE);
+
+        registerAction(
+            "下一项十字键拦截",
+            brls::BUTTON_RIGHT,
+            [](brls::View*) { return true; },
+            true,
+            false,
+            brls::SOUND_NONE);
     }
 
     void setIndex(int idx, bool notify) {
@@ -1592,15 +1729,13 @@ class AppleSelectorRow : public StyledSurfaceBox {
                 selected ? m_pal.accentSoftBg : m_pal.modalSurface,
                 selected ? m_pal.cardBorderFocused : m_pal.hairline,
                 m_pal.cardBorderFocused);
+            row->setFocusBackgroundColor(
+                selected ? m_pal.accentSoftBg
+                         : (m_pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255)));
             row->setSurfaceBorderWidth(1.0f);
             row->setHideHighlight(true);
             row->setFocusable(true);
-            row->setFocusElevation(
-                true,
-                1.5f,
-                1.015f,
-                1.35f,
-                m_pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+            row->setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
 
             auto* lbl = new brls::Label();
             lbl->setText(m_options[static_cast<size_t>(i)]);
@@ -1631,10 +1766,16 @@ class AppleSelectorRow : public StyledSurfaceBox {
         }
 
         backdrop->addView(panel);
-        backdrop->registerAction("返回", brls::BUTTON_B, [closePicker](brls::View*) {
-            closePicker();
-            return true;
-        });
+        backdrop->registerAction(
+            "返回",
+            brls::BUTTON_B,
+            [closePicker](brls::View*) {
+                closePicker();
+                return true;
+            },
+            false,
+            false,
+            brls::SOUND_BACK);
 
         brls::Application::pushActivity(
             new PickerActivity(backdrop), brls::TransitionAnimation::NONE);
@@ -1649,6 +1790,52 @@ class AppleSelectorRow : public StyledSurfaceBox {
     LobbyPalette m_pal{};
     brls::Label* m_valLbl = nullptr;
     std::function<void(int)> m_onChanged;
+};
+
+/// Apple 风格极简滚动容器：隐藏 Borealis 默认压住内容的粗滚动条，
+/// 仅在内容超出可视区时于最右侧边距内绘制 3px 半透明胶囊指示器。
+class AppleScrollingFrame : public brls::ScrollingFrame {
+  public:
+    explicit AppleScrollingFrame(bool isDark = false) : m_isDark(isDark) {
+        setScrollingIndicatorVisible(false);
+    }
+
+    void setDarkTheme(bool isDark) { m_isDark = isDark; }
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style style,
+              brls::FrameContext* ctx) override {
+        brls::ScrollingFrame::draw(vg, x, y, width, height, style, ctx);
+
+        const float contentH = getContentHeight();
+        if (contentH <= height + 1.0f || height <= 1.0f) {
+            return;
+        }
+        const float thumbH = std::clamp((height / contentH) * height, 24.0f, height * 0.85f);
+        const float maxScroll = std::max(1.0f, contentH - height);
+        const float frac = std::clamp(getContentOffsetY() / maxScroll, 0.0f, 1.0f);
+        const float trackPadY = 4.0f;
+        const float trackH = std::max(1.0f, height - trackPadY * 2.0f - thumbH);
+        const float thumbY = y + trackPadY + trackH * frac;
+        const float thumbW = 3.0f;
+        const float thumbX = x + width - thumbW - 2.0f;
+
+        nvgSave(vg);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, thumbX, thumbY, thumbW, thumbH, thumbW * 0.5f);
+        nvgFillColor(
+            vg,
+            a(m_isDark ? nvgRGBA(255, 255, 255, 72) : nvgRGBA(15, 23, 42, 58)));
+        nvgFill(vg);
+        nvgRestore(vg);
+    }
+
+  private:
+    bool m_isDark = false;
 };
 
 } // namespace levelup::ui

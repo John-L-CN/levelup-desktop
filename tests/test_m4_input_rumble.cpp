@@ -544,6 +544,51 @@ int main() {
         assert(hhDual.p1HasHandheld && hhDual.p1WirelessSlot == 0 && hhDual.p2WirelessSlot == 1);
     }
 
+    // 11. UiHapticScheduler: expiration, cooldown coalescing, preempt, cancel
+    {
+        UiHapticScheduler sched;
+        UiHapticPulse out{};
+
+        // Zero duration or zero amplitude rejected
+        assert(!sched.trigger({0.0f, 160.0f, 0.0f, 320.0f, 16, 0, false}, 100));
+        assert(!sched.trigger({0.1f, 160.0f, 0.1f, 320.0f, 0, 0, false}, 100));
+        assert(sched.evaluate(100, out) == UiHapticScheduler::Action::None);
+
+        // Focus tick: drive at t=100, active for 12ms, stops at t=112
+        const UiHapticPulse focus{0.04f, 150.0f, 0.08f, 280.0f, 12, 28, false};
+        assert(sched.trigger(focus, 100));
+        assert(sched.evaluate(100, out) == UiHapticScheduler::Action::Drive);
+        assert(sched.isDriving());
+        assert(std::fabs(out.ampHigh - 0.08f) < 1e-5f);
+        assert(sched.remainingMs(105) == 7);
+        assert(sched.evaluate(105, out) == UiHapticScheduler::Action::None);
+        assert(sched.evaluate(112, out) == UiHapticScheduler::Action::Stop);
+        assert(!sched.isDriving());
+        assert(sched.evaluate(120, out) == UiHapticScheduler::Action::None);
+
+        // Cooldown: another focus pulse within 28ms of t=100 (at t=120) is rejected, at t=128 accepted
+        assert(!sched.trigger(focus, 120));
+        assert(sched.trigger(focus, 128));
+        assert(sched.evaluate(128, out) == UiHapticScheduler::Action::Drive);
+
+        // Preempt pulse overrides active focus immediately & blocks lower-priority pulse until expiry
+        const UiHapticPulse click{0.07f, 165.0f, 0.14f, 330.0f, 16, 25, true};
+        assert(sched.trigger(click, 130));
+        assert(sched.evaluate(130, out) == UiHapticScheduler::Action::Drive);
+        assert(std::fabs(out.ampHigh - 0.14f) < 1e-5f);
+        assert(!sched.trigger(focus, 135));
+        assert(sched.evaluate(146, out) == UiHapticScheduler::Action::Stop);
+
+        // Cancel while driving emits Stop; cancel while idle emits None
+        assert(sched.trigger(click, 200));
+        assert(sched.evaluate(200, out) == UiHapticScheduler::Action::Drive);
+        sched.cancel();
+        assert(sched.evaluate(204, out) == UiHapticScheduler::Action::Stop);
+        assert(!sched.isDriving());
+        sched.cancel();
+        assert(sched.evaluate(205, out) == UiHapticScheduler::Action::None);
+    }
+
     std::cout << "test_m4_input_rumble: ALL PASSED\n";
     return 0;
 }
