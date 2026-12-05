@@ -15,4 +15,8 @@ if [ -d "${APPDIR}/usr/lib" ]; then
     export LD_LIBRARY_PATH
 fi
 
+if [ -d "${APPDIR}/usr/share/LevelUP/resources" ]; then
+    cd "${APPDIR}/usr/share/LevelUP"
+fi
+
 exec "${APPDIR}/usr/bin/LevelUP" "$@"
