@@ -3,7 +3,11 @@
 #include <borealis.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <functional>
+#include <string>
+#include <vector>
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -263,6 +267,7 @@ enum class VectorIconKind {
     HomeIcon,
     ChevronRight,
     Download,
+    Star,
 };
 
 /// NanoVG 矢量图标控件（抗锯齿、高分屏锐利、主题色可控）。
@@ -532,6 +537,28 @@ class VectorIconView : public brls::View {
             nvgStroke(vg);
             break;
         }
+        case VectorIconKind::Star: {
+            // 五角星矢量图标（收藏角标）
+            const float outerR = s * 0.45f;
+            const float innerR = outerR * 0.42f;
+            constexpr float kPi = 3.14159265f;
+            nvgBeginPath(vg);
+            for (int i = 0; i < 10; ++i) {
+                const float angle = -kPi * 0.5f + static_cast<float>(i) * (kPi / 5.0f);
+                const float rad = (i % 2 == 0) ? outerR : innerR;
+                const float px = cx + std::cos(angle) * rad;
+                const float py = cy + std::sin(angle) * rad;
+                if (i == 0) {
+                    nvgMoveTo(vg, px, py);
+                } else {
+                    nvgLineTo(vg, px, py);
+                }
+            }
+            nvgClosePath(vg);
+            nvgFillColor(vg, col);
+            nvgFill(vg);
+            break;
+        }
         }
         nvgRestore(vg);
     }
@@ -551,6 +578,13 @@ class StyledSurfaceBox : public brls::Box {
         m_fillColor = fill;
         m_borderColor = border;
         m_focusedBorderColor = focusedBorder;
+        m_useVerticalGradient = false;
+    }
+
+    void setVerticalGradient(NVGcolor topColor, NVGcolor bottomColor) {
+        m_gradTopColor = topColor;
+        m_gradBottomColor = bottomColor;
+        m_useVerticalGradient = true;
     }
 
     void setSurfaceRadius(float radius) {
@@ -568,6 +602,18 @@ class StyledSurfaceBox : public brls::Box {
     }
     void setSurfaceBorderWidth(float width) { m_borderWidth = width; }
     void setDrawBorderAfterChildren(bool after) { m_drawBorderAfterChildren = after; }
+
+    void setFocusElevation(bool enabled,
+                           float liftY = 8.0f,
+                           float scale = 1.045f,
+                           float focusedBorderWidth = 1.35f,
+                           NVGcolor elevationShadowColor = nvgRGBA(15, 23, 42, 105)) {
+        m_focusElevationEnabled = enabled;
+        m_focusLiftY = std::max(0.0f, liftY);
+        m_focusScale = std::max(1.0f, scale);
+        m_focusedBorderWidth = std::max(0.5f, focusedBorderWidth);
+        m_elevationShadowColor = elevationShadowColor;
+    }
 
     void setSurfaceShadow(bool enabled,
                           NVGcolor shadowColor,
@@ -621,58 +667,134 @@ class StyledSurfaceBox : public brls::Box {
         const bool focusedNow = isFocused();
         const float r = std::clamp(m_radius, 0.0f, std::min(width, height) * 0.5f);
 
+        float elev = 0.0f;
+        if (m_focusElevationEnabled) {
+            const float target = focusedNow ? 1.0f : 0.0f;
+            const auto now = std::chrono::steady_clock::now();
+            if (m_hasAnimTick) {
+                const float dt = std::clamp(
+                    std::chrono::duration<float>(now - m_lastAnimTick).count(), 0.0f, 0.05f);
+                constexpr float kAnimDurationSec = 0.11f;
+                const float step = dt / kAnimDurationSec;
+                if (m_focusAnim < target) {
+                    m_focusAnim = std::min(target, m_focusAnim + step);
+                } else if (m_focusAnim > target) {
+                    m_focusAnim = std::max(target, m_focusAnim - step);
+                }
+            } else {
+                m_focusAnim = target;
+                m_hasAnimTick = true;
+            }
+            m_lastAnimTick = now;
+            // Ease-out cubic for natural physical lift
+            const float inv = 1.0f - m_focusAnim;
+            elev = 1.0f - inv * inv * inv;
+        }
+
+        const float liftY = m_focusElevationEnabled ? (m_focusLiftY * elev) : 0.0f;
+        const float scale = m_focusElevationEnabled ? (1.0f + (m_focusScale - 1.0f) * elev) : 1.0f;
+
         nvgSave(vg);
         if (m_drawShadow) {
-            const NVGcolor rawSh =
-                (focusedNow && m_focusedShadowColor.a > 0.001f) ? m_focusedShadowColor : m_shadowColor;
-            const NVGcolor shCol = a(rawSh);
-            if (shCol.a > 0.001f) {
-                if (focusedNow || m_shadowFeather > 18.0f) {
-                    const float spread = focusedNow ? (m_shadowSpread + 1.5f) : m_shadowSpread;
-                    const float feather = focusedNow ? (m_shadowFeather + 3.0f) : m_shadowFeather;
-                    const float offY = focusedNow ? (m_shadowOffsetY + 1.5f) : m_shadowOffsetY;
-                    const float pad = spread + feather * 0.65f;
+            if (m_focusElevationEnabled && elev > 0.01f) {
+                // 3D 抬高投影：卡片向上抬起的同时阴影留在下方桌面，产生明显的立体悬浮高度差
+                const float cx = x + width * 0.5f;
+                const float cy = y + height * 0.5f;
+                const float sw = width * scale;
+                const float sh = height * scale;
+                const float sx = cx - sw * 0.5f;
+                const float sy = cy - liftY - sh * 0.5f;
+                const float sr = r * scale;
+
+                const float spread = 1.0f + 4.5f * elev;
+                const float feather = 14.0f + 16.0f * elev;
+                const float offY = 2.0f + 12.0f * elev;
+                const float pad = spread + feather * 0.65f;
+
+                NVGcolor shCol = m_elevationShadowColor;
+                shCol.a *= elev;
+                shCol = a(shCol);
+                if (shCol.a > 0.001f) {
                     const NVGpaint shPaint = nvgBoxGradient(
                         vg,
-                        x - spread,
-                        y - spread + offY,
-                        width + spread * 2.0f,
-                        height + spread * 2.0f,
-                        r + spread,
+                        sx - spread,
+                        sy - spread + offY,
+                        sw + spread * 2.0f,
+                        sh + spread * 2.0f,
+                        sr + spread,
                         feather,
                         shCol,
                         nvgRGBA(0, 0, 0, 0));
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg,
-                                   x - pad,
-                                   y - pad + offY,
-                                   width + pad * 2.0f,
-                                   height + pad * 2.0f,
-                                   r + pad * 0.5f);
+                                   sx - pad,
+                                   sy - pad + offY,
+                                   sw + pad * 2.0f,
+                                   sh + pad * 2.0f,
+                                   sr + pad * 0.5f);
                     nvgFillPaint(vg, shPaint);
                     nvgFill(vg);
-                } else {
-                    // 未聚焦卡片使用轻量双层偏移投影，保持立体感同时避免 12~16 张卡片每帧跑 BoxGradient
-                    NVGcolor soft = shCol;
-                    soft.a *= 0.40f;
-                    nvgBeginPath(vg);
-                    nvgRoundedRect(vg, x - 1.0f, y + 2.0f, width + 2.0f, height + 2.0f, r + 1.0f);
-                    nvgFillColor(vg, soft);
-                    nvgFill(vg);
+                }
+            } else {
+                const NVGcolor rawSh =
+                    (focusedNow && m_focusedShadowColor.a > 0.001f) ? m_focusedShadowColor : m_shadowColor;
+                const NVGcolor shCol = a(rawSh);
+                if (shCol.a > 0.001f) {
+                    if (focusedNow || m_shadowFeather > 18.0f) {
+                        const float spread = focusedNow ? (m_shadowSpread + 1.5f) : m_shadowSpread;
+                        const float feather = focusedNow ? (m_shadowFeather + 3.0f) : m_shadowFeather;
+                        const float offY = focusedNow ? (m_shadowOffsetY + 1.5f) : m_shadowOffsetY;
+                        const float pad = spread + feather * 0.65f;
+                        const NVGpaint shPaint = nvgBoxGradient(
+                            vg,
+                            x - spread,
+                            y - spread + offY,
+                            width + spread * 2.0f,
+                            height + spread * 2.0f,
+                            r + spread,
+                            feather,
+                            shCol,
+                            nvgRGBA(0, 0, 0, 0));
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg,
+                                       x - pad,
+                                       y - pad + offY,
+                                       width + pad * 2.0f,
+                                       height + pad * 2.0f,
+                                       r + pad * 0.5f);
+                        nvgFillPaint(vg, shPaint);
+                        nvgFill(vg);
+                    } else {
+                        // 未聚焦卡片使用轻量双层偏移投影，保持立体感同时避免 12~16 张卡片每帧跑 BoxGradient
+                        NVGcolor soft = shCol;
+                        soft.a *= 0.40f;
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, x - 1.0f, y + 2.0f, width + 2.0f, height + 2.0f, r + 1.0f);
+                        nvgFillColor(vg, soft);
+                        nvgFill(vg);
 
-                    NVGcolor inner = shCol;
-                    inner.a *= 0.60f;
-                    nvgBeginPath(vg);
-                    nvgRoundedRect(vg, x, y + 1.0f, width, height + 1.0f, r);
-                    nvgFillColor(vg, inner);
-                    nvgFill(vg);
+                        NVGcolor inner = shCol;
+                        inner.a *= 0.60f;
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, x, y + 1.0f, width, height + 1.0f, r);
+                        nvgFillColor(vg, inner);
+                        nvgFill(vg);
+                    }
                 }
             }
         }
 
+        if (m_focusElevationEnabled && elev > 0.001f) {
+            const float cx = x + width * 0.5f;
+            const float cy = y + height * 0.5f;
+            nvgTranslate(vg, cx, cy - liftY);
+            nvgScale(vg, scale, scale);
+            nvgTranslate(vg, -cx, -cy);
+        }
+
         // 不透明/半透明填充卡片底色（位于阴影之上）
         const NVGcolor fill = a(m_fillColor);
-        if (fill.a > 0.001f) {
+        if (m_useVerticalGradient || fill.a > 0.001f) {
             nvgBeginPath(vg);
             if (m_useCustomRadii) {
                 const float maxR = std::min(width, height) * 0.5f;
@@ -688,7 +810,13 @@ class StyledSurfaceBox : public brls::Box {
             } else {
                 nvgRoundedRect(vg, x, y, width, height, r);
             }
-            nvgFillColor(vg, fill);
+            if (m_useVerticalGradient) {
+                const NVGpaint grad = nvgLinearGradient(
+                    vg, x, y, x, y + height, a(m_gradTopColor), a(m_gradBottomColor));
+                nvgFillPaint(vg, grad);
+            } else {
+                nvgFillColor(vg, fill);
+            }
             nvgFill(vg);
         }
 
@@ -696,14 +824,27 @@ class StyledSurfaceBox : public brls::Box {
             if (m_borderWidth <= 0.0f) {
                 return;
             }
-            const NVGcolor rawBr =
-                (focusedNow && m_focusedBorderColor.a > 0.001f) ? m_focusedBorderColor : m_borderColor;
+            const bool useFocusedStyle =
+                (m_focusElevationEnabled ? (elev > 0.05f) : focusedNow) &&
+                m_focusedBorderColor.a > 0.001f;
+            const NVGcolor rawBr = useFocusedStyle ? m_focusedBorderColor : m_borderColor;
             const NVGcolor br = a(rawBr);
             if (br.a <= 0.001f) {
                 return;
             }
-            const float bw = (focusedNow && m_focusedBorderColor.a > 0.001f)
-                                 ? std::max(m_borderWidth, 1.5f)
+            if (m_focusElevationEnabled && elev > 0.01f) {
+                // 抬高卡片边缘的极细微高光倒角，增强立体质感
+                NVGcolor sheen = a(nvgRGBA(255, 255, 255, 42));
+                sheen.a *= elev;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, x + 1.2f, y + 1.2f, width - 2.4f, height - 2.4f, std::max(0.0f, r - 1.2f));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStrokeColor(vg, sheen);
+                nvgStroke(vg);
+            }
+            const float bw = useFocusedStyle
+                                 ? (m_focusElevationEnabled ? m_focusedBorderWidth
+                                                            : std::max(m_borderWidth, 1.5f))
                                  : m_borderWidth;
             nvgBeginPath(vg);
             nvgRoundedRect(vg, x + 0.5f, y + 0.5f, width - 1.0f, height - 1.0f, std::max(0.0f, r - 0.5f));
@@ -715,23 +856,25 @@ class StyledSurfaceBox : public brls::Box {
         if (!m_drawBorderAfterChildren) {
             drawStroke();
         }
-        nvgRestore(vg);
 
         brls::Box::draw(vg, x, y, width, height, style, ctx);
 
         if (m_drawBorderAfterChildren && m_borderWidth > 0.0f) {
-            nvgSave(vg);
             drawStroke();
-            nvgRestore(vg);
         }
+        nvgRestore(vg);
     }
 
   private:
     NVGcolor m_fillColor = nvgRGBA(0, 0, 0, 0);
+    NVGcolor m_gradTopColor = nvgRGBA(0, 0, 0, 0);
+    NVGcolor m_gradBottomColor = nvgRGBA(0, 0, 0, 0);
+    bool m_useVerticalGradient = false;
     NVGcolor m_borderColor = nvgRGBA(0, 0, 0, 0);
     NVGcolor m_focusedBorderColor = nvgRGBA(0, 0, 0, 0);
     NVGcolor m_shadowColor = nvgRGBA(0, 0, 0, 0);
     NVGcolor m_focusedShadowColor = nvgRGBA(0, 0, 0, 0);
+    NVGcolor m_elevationShadowColor = nvgRGBA(15, 23, 42, 105);
 
     float m_radius = 14.0f;
     float m_rTL = 0.0f;
@@ -745,6 +888,14 @@ class StyledSurfaceBox : public brls::Box {
     float m_shadowOffsetY = 4.0f;
     float m_shadowFeather = 14.0f;
     float m_shadowSpread = 1.0f;
+
+    bool m_focusElevationEnabled = false;
+    float m_focusLiftY = 8.0f;
+    float m_focusScale = 1.045f;
+    float m_focusedBorderWidth = 1.35f;
+    float m_focusAnim = 0.0f;
+    bool m_hasAnimTick = false;
+    std::chrono::steady_clock::time_point m_lastAnimTick{};
 
     brls::Label* m_accentLabel = nullptr;
     NVGcolor m_normalLabelColor{};
@@ -799,6 +950,705 @@ class UpdateProgressBar : public brls::View {
     float m_progress = 0.0f;
     NVGcolor m_trackColor = nvgRGB(220, 224, 232);
     NVGcolor m_fillColor = nvgRGB(0, 122, 255);
+};
+
+/// 带顶部柔和氛围光晕的大厅根容器（Apple tvOS / macOS 展台质感）。
+class AmbientRootBox : public brls::Box {
+  public:
+    explicit AmbientRootBox(brls::Axis axis = brls::Axis::COLUMN) : brls::Box(axis) {}
+
+    void setAmbientColors(NVGcolor baseBg, NVGcolor glowColor) {
+        m_baseBg = baseBg;
+        m_glowColor = glowColor;
+        setBackgroundColor(baseBg);
+    }
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style style,
+              brls::FrameContext* ctx) override {
+        if (width > 1.0f && height > 1.0f && m_glowColor.a > 0.001f) {
+            nvgSave(vg);
+            const float cx = x + width * 0.5f;
+            const float cy = y + 90.0f;
+            const float innerR = width * 0.08f;
+            const float outerR = width * 0.62f;
+            const NVGpaint glow = nvgRadialGradient(
+                vg, cx, cy, innerR, outerR, a(m_glowColor), nvgRGBA(0, 0, 0, 0));
+            nvgBeginPath(vg);
+            nvgRect(vg, x, y, width, height);
+            nvgFillPaint(vg, glow);
+            nvgFill(vg);
+            nvgRestore(vg);
+        }
+        brls::Box::draw(vg, x, y, width, height, style, ctx);
+    }
+
+  private:
+    NVGcolor m_baseBg = nvgRGB(245, 245, 247);
+    NVGcolor m_glowColor = nvgRGBA(0, 122, 255, 16);
+};
+
+/// Apple 风格圆角胶囊/卡片按钮（细聚焦框 + 轻微抬高，无粗大默认焦点框）。
+enum class AppleButtonTone {
+    Primary,
+    Secondary,
+    Destructive,
+};
+
+class ApplePillButton : public StyledSurfaceBox {
+  public:
+    ApplePillButton(const std::string& text,
+                    AppleButtonTone tone,
+                    const LobbyPalette& pal,
+                    float height = 46.0f,
+                    float radius = 13.0f)
+        : StyledSurfaceBox(brls::Axis::ROW) {
+        setHeight(height);
+        setPadding(0.0f, 18.0f, 0.0f, 18.0f);
+        setAlignItems(brls::AlignItems::CENTER);
+        setJustifyContent(brls::JustifyContent::CENTER);
+        setSurfaceRadius(radius);
+        setSurfaceBorderWidth(1.0f);
+        setHideHighlight(true);
+        setFocusable(true);
+
+        m_label = new brls::Label();
+        m_label->setText(text);
+        m_label->setFontSize(15.0f);
+        m_label->setSingleLine(true);
+        addView(m_label);
+
+        applyTone(tone, pal);
+        addGestureRecognizer(new brls::TapGestureRecognizer(this));
+    }
+
+    void setText(const std::string& text) {
+        if (m_label) {
+            m_label->setText(text);
+        }
+    }
+
+    void setFontSize(float sz) {
+        if (m_label) {
+            m_label->setFontSize(sz);
+        }
+    }
+
+    void applyTone(AppleButtonTone tone, const LobbyPalette& pal) {
+        const NVGcolor elevSh =
+            pal.isDark ? nvgRGBA(0, 0, 0, 175) : nvgRGBA(15, 23, 42, 70);
+        if (tone == AppleButtonTone::Primary) {
+            setSurfaceColors(pal.accent,
+                             nvgRGBA(255, 255, 255, 36),
+                             pal.isDark ? nvgRGBA(130, 196, 255, 235) : nvgRGBA(0, 82, 204, 220));
+            setSurfaceShadow(true, pal.cardShadowFocused, nvgRGBA(0, 0, 0, 0), 2.0f, 10.0f, 0.5f);
+            setFocusElevation(true, 2.5f, 1.02f, 1.4f, elevSh);
+            if (m_label) {
+                m_label->setTextColor(nvgRGB(255, 255, 255));
+            }
+        } else if (tone == AppleButtonTone::Destructive) {
+            const NVGcolor bg =
+                pal.isDark ? nvgRGBA(255, 69, 58, 34) : nvgRGBA(220, 38, 38, 20);
+            const NVGcolor br =
+                pal.isDark ? nvgRGBA(255, 69, 58, 82) : nvgRGBA(220, 38, 38, 56);
+            const NVGcolor focBr =
+                pal.isDark ? nvgRGBA(255, 96, 96, 230) : nvgRGBA(220, 38, 38, 210);
+            setSurfaceColors(bg, br, focBr);
+            setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
+            setFocusElevation(true, 2.0f, 1.02f, 1.35f, elevSh);
+            if (m_label) {
+                m_label->setTextColor(pal.dangerText);
+            }
+        } else {
+            setSurfaceColors(pal.surfacePill, pal.surfacePillBorder, pal.cardBorderFocused);
+            setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
+            setFocusElevation(true, 2.0f, 1.02f, 1.35f, elevSh);
+            if (m_label) {
+                m_label->setTextColor(pal.inkPrimary);
+            }
+        }
+    }
+
+  private:
+    brls::Label* m_label = nullptr;
+};
+
+/// iOS / macOS 风格胶囊开关绘制控件（44x26，绿色开启态 + 白色圆钮阴影平滑过渡）。
+class AppleSwitchView : public brls::View {
+  public:
+    AppleSwitchView(bool initialOn, bool isDark)
+        : m_on(initialOn), m_isDark(isDark), m_anim(initialOn ? 1.0f : 0.0f) {
+        setDimensions(44.0f, 26.0f);
+    }
+
+    void setOn(bool on) { m_on = on; }
+    bool isOn() const { return m_on; }
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style,
+              brls::FrameContext*) override {
+        const float target = m_on ? 1.0f : 0.0f;
+        const auto now = std::chrono::steady_clock::now();
+        if (m_hasTick) {
+            const float dt = std::clamp(
+                std::chrono::duration<float>(now - m_lastTick).count(), 0.0f, 0.05f);
+            const float step = dt / 0.12f;
+            if (m_anim < target) {
+                m_anim = std::min(target, m_anim + step);
+            } else if (m_anim > target) {
+                m_anim = std::max(target, m_anim - step);
+            }
+        } else {
+            m_anim = target;
+            m_hasTick = true;
+        }
+        m_lastTick = now;
+
+        const float inv = 1.0f - m_anim;
+        const float t = 1.0f - inv * inv * inv;
+
+        const NVGcolor offCol =
+            m_isDark ? nvgRGBA(120, 120, 128, 92) : nvgRGBA(120, 120, 128, 56);
+        const NVGcolor onCol = nvgRGB(52, 199, 89); // Apple System Green
+        const NVGcolor trackCol = nvgRGBAf(
+            offCol.r + (onCol.r - offCol.r) * t,
+            offCol.g + (onCol.g - offCol.g) * t,
+            offCol.b + (onCol.b - offCol.b) * t,
+            offCol.a + (onCol.a - offCol.a) * t);
+
+        const float r = height * 0.5f;
+        nvgSave(vg);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, width, height, r);
+        nvgFillColor(vg, a(trackCol));
+        nvgFill(vg);
+
+        const float pad = 2.0f;
+        const float knobD = height - pad * 2.0f;
+        const float knobR = knobD * 0.5f;
+        const float travel = width - pad * 2.0f - knobD;
+        const float kx = x + pad + travel * t + knobR;
+        const float ky = y + height * 0.5f;
+
+        // 旋钮柔和投影
+        nvgBeginPath(vg);
+        nvgCircle(vg, kx, ky + 1.2f, knobR + 0.5f);
+        nvgFillColor(vg, a(nvgRGBA(0, 0, 0, m_isDark ? 90 : 42)));
+        nvgFill(vg);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, kx, ky, knobR);
+        nvgFillColor(vg, a(nvgRGB(255, 255, 255)));
+        nvgFill(vg);
+        nvgRestore(vg);
+    }
+
+  private:
+    bool m_on = false;
+    bool m_isDark = false;
+    float m_anim = 0.0f;
+    bool m_hasTick = false;
+    std::chrono::steady_clock::time_point m_lastTick{};
+};
+
+/// Apple 设置开关行（无粗蓝框，右侧 iOS 开关）。
+class AppleToggleRow : public StyledSurfaceBox {
+  public:
+    AppleToggleRow(const std::string& title,
+                   bool initialOn,
+                   const LobbyPalette& pal,
+                   std::function<void(bool)> onChanged,
+                   float height = 50.0f)
+        : StyledSurfaceBox(brls::Axis::ROW), m_on(initialOn), m_onChanged(std::move(onChanged)) {
+        setHeight(height);
+        setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+        setMarginBottom(6.0f);
+        setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        setAlignItems(brls::AlignItems::CENTER);
+        setSurfaceRadius(12.0f);
+        setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setSurfaceBorderWidth(1.0f);
+        setHideHighlight(true);
+        setFocusable(true);
+        setFocusElevation(
+            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+
+        auto* lbl = new brls::Label();
+        lbl->setText(title);
+        lbl->setFontSize(14.5f);
+        lbl->setSingleLine(true);
+        lbl->setTextColor(pal.inkPrimary);
+        lbl->setMarginRight(12.0f);
+        addView(lbl);
+
+        m_switch = new AppleSwitchView(initialOn, pal.isDark);
+        addView(m_switch);
+
+        registerClickAction([this](brls::View*) {
+            setValue(!m_on, true);
+            return true;
+        });
+        addGestureRecognizer(new brls::TapGestureRecognizer(this));
+    }
+
+    void setValue(bool on, bool notify = false) {
+        m_on = on;
+        if (m_switch) {
+            m_switch->setOn(on);
+        }
+        if (notify && m_onChanged) {
+            m_onChanged(m_on);
+        }
+    }
+
+  private:
+    bool m_on = false;
+    AppleSwitchView* m_switch = nullptr;
+    std::function<void(bool)> m_onChanged;
+};
+
+/// Apple 风格无极滑动条轨道控件（支持触屏连续拖动/点击 + 手柄方向键微调）。
+class AppleSliderView : public brls::View {
+  public:
+    AppleSliderView(int minVal,
+                    int maxVal,
+                    int initialVal,
+                    const LobbyPalette& pal,
+                    std::function<void(int)> onChanged)
+        : m_min(minVal),
+          m_max(std::max(minVal + 1, maxVal)),
+          m_value(std::clamp(initialVal, minVal, std::max(minVal + 1, maxVal))),
+          m_isDark(pal.isDark),
+          m_trackColor(pal.isDark ? nvgRGBA(255, 255, 255, 36) : nvgRGBA(15, 23, 42, 28)),
+          m_fillColor(pal.accent),
+          m_onChanged(std::move(onChanged)) {
+        setHeight(26.0f);
+        setGrow(1.0f);
+
+        addGestureRecognizer(new brls::PanGestureRecognizer(
+            [this](brls::PanGestureStatus status, brls::Sound*) {
+                if (status.state == brls::GestureState::START ||
+                    status.state == brls::GestureState::STAY ||
+                    status.state == brls::GestureState::END) {
+                    applyTouchX(status.position.x);
+                }
+            },
+            brls::PanAxis::HORIZONTAL));
+
+        addGestureRecognizer(new brls::TapGestureRecognizer(
+            [this](brls::TapGestureStatus status, brls::Sound*) {
+                if (status.state == brls::GestureState::END) {
+                    applyTouchX(status.position.x);
+                }
+            }));
+    }
+
+    int value() const { return m_value; }
+
+    void setValue(int val, bool notify) {
+        const int clamped = std::clamp(val, m_min, m_max);
+        if (clamped == m_value && notify) {
+            return;
+        }
+        m_value = clamped;
+        if (notify && m_onChanged) {
+            m_onChanged(m_value);
+        }
+    }
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style,
+              brls::FrameContext*) override {
+        if (width <= 20.0f || height <= 4.0f) {
+            return;
+        }
+        const float knobR = 9.0f;
+        const float trackX = x + knobR;
+        const float trackW = std::max(1.0f, width - knobR * 2.0f);
+        const float trackH = 5.0f;
+        const float trackY = y + (height - trackH) * 0.5f;
+        const float trackR = trackH * 0.5f;
+
+        const float frac = static_cast<float>(m_value - m_min) / static_cast<float>(m_max - m_min);
+        const float knobX = trackX + trackW * std::clamp(frac, 0.0f, 1.0f);
+        const float knobY = y + height * 0.5f;
+
+        nvgSave(vg);
+        // 轨道底色
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, trackX, trackY, trackW, trackH, trackR);
+        nvgFillColor(vg, a(m_trackColor));
+        nvgFill(vg);
+
+        // 蓝色进度填充
+        const float fillW = std::max(0.0f, knobX - trackX);
+        if (fillW > 1.0f) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, trackX, trackY, fillW, trackH, trackR);
+            nvgFillColor(vg, a(m_fillColor));
+            nvgFill(vg);
+        }
+
+        // 白色滑块柔和投影 + 圆钮
+        nvgBeginPath(vg);
+        nvgCircle(vg, knobX, knobY + 1.5f, knobR + 0.8f);
+        nvgFillColor(vg, a(nvgRGBA(0, 0, 0, m_isDark ? 120 : 52)));
+        nvgFill(vg);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, knobX, knobY, knobR);
+        nvgFillColor(vg, a(nvgRGB(255, 255, 255)));
+        nvgFill(vg);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, knobX, knobY, knobR - 0.5f);
+        nvgStrokeWidth(vg, 0.8f);
+        nvgStrokeColor(vg, a(nvgRGBA(15, 23, 42, m_isDark ? 40 : 28)));
+        nvgStroke(vg);
+        nvgRestore(vg);
+    }
+
+  private:
+    void applyTouchX(float touchX) {
+        const float knobR = 9.0f;
+        const float trackX = getX() + knobR;
+        const float trackW = std::max(1.0f, getWidth() - knobR * 2.0f);
+        const float frac = std::clamp((touchX - trackX) / trackW, 0.0f, 1.0f);
+        const int nextVal =
+            m_min + static_cast<int>(std::lround(frac * static_cast<float>(m_max - m_min)));
+        setValue(nextVal, true);
+    }
+
+    int m_min = 0;
+    int m_max = 100;
+    int m_value = 50;
+    bool m_isDark = false;
+    NVGcolor m_trackColor{};
+    NVGcolor m_fillColor{};
+    std::function<void(int)> m_onChanged;
+};
+
+/// Apple 风格无极滑动条设置行（支持左/右方向键连续调节与触屏直接滑动）。
+class AppleSliderRow : public StyledSurfaceBox {
+  public:
+    AppleSliderRow(const std::string& title,
+                   int minVal,
+                   int maxVal,
+                   int step,
+                   int initialVal,
+                   const std::string& unitSuffix,
+                   const LobbyPalette& pal,
+                   std::function<void(int)> onChanged,
+                   float height = 66.0f)
+        : StyledSurfaceBox(brls::Axis::COLUMN),
+          m_step(std::max(1, step)),
+          m_unitSuffix(unitSuffix),
+          m_onChanged(std::move(onChanged)) {
+        setHeight(height);
+        setPadding(9.0f, 16.0f, 8.0f, 16.0f);
+        setMarginBottom(6.0f);
+        setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        setSurfaceRadius(12.0f);
+        setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setSurfaceBorderWidth(1.0f);
+        setHideHighlight(true);
+        setFocusable(true);
+        setFocusElevation(
+            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+
+        auto* topRow = new brls::Box(brls::Axis::ROW);
+        topRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        topRow->setAlignItems(brls::AlignItems::CENTER);
+
+        auto* titleLbl = new brls::Label();
+        titleLbl->setText(title);
+        titleLbl->setFontSize(14.5f);
+        titleLbl->setSingleLine(true);
+        titleLbl->setTextColor(pal.inkPrimary);
+        topRow->addView(titleLbl);
+
+        m_valueLbl = new brls::Label();
+        m_valueLbl->setFontSize(13.5f);
+        m_valueLbl->setSingleLine(true);
+        m_valueLbl->setTextColor(pal.accentText);
+        topRow->addView(m_valueLbl);
+        addView(topRow);
+
+        m_slider = new AppleSliderView(
+            minVal,
+            maxVal,
+            initialVal,
+            pal,
+            [this](int v) {
+                updateLabel(v);
+                if (m_onChanged) {
+                    m_onChanged(v);
+                }
+            });
+        addView(m_slider);
+        updateLabel(m_slider->value());
+
+        registerAction(
+            "减小",
+            brls::BUTTON_LEFT,
+            [this](brls::View*) {
+                if (m_slider) {
+                    m_slider->setValue(m_slider->value() - m_step, true);
+                }
+                return true;
+            },
+            true,
+            true);
+
+        registerAction(
+            "增大",
+            brls::BUTTON_RIGHT,
+            [this](brls::View*) {
+                if (m_slider) {
+                    m_slider->setValue(m_slider->value() + m_step, true);
+                }
+                return true;
+            },
+            true,
+            true);
+    }
+
+  private:
+    void updateLabel(int v) {
+        if (m_valueLbl) {
+            m_valueLbl->setText(std::to_string(v) + m_unitSuffix);
+        }
+    }
+
+    int m_step = 5;
+    std::string m_unitSuffix;
+    brls::Label* m_valueLbl = nullptr;
+    AppleSliderView* m_slider = nullptr;
+    std::function<void(int)> m_onChanged;
+};
+
+/// Apple 风格单项选择行（右侧当前值 + 轻箭头，点击弹出优雅选项卡，或左右键快速切换）。
+class AppleSelectorRow : public StyledSurfaceBox {
+  public:
+    AppleSelectorRow(const std::string& title,
+                     std::vector<std::string> options,
+                     int initialIndex,
+                     const LobbyPalette& pal,
+                     std::function<void(int)> onChanged,
+                     float height = 50.0f)
+        : StyledSurfaceBox(brls::Axis::ROW),
+          m_title(title),
+          m_options(std::move(options)),
+          m_pal(pal),
+          m_onChanged(std::move(onChanged)) {
+        if (m_options.empty()) {
+            m_options.push_back("-");
+        }
+        m_index = std::clamp(initialIndex, 0, static_cast<int>(m_options.size()) - 1);
+
+        setHeight(height);
+        setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+        setMarginBottom(6.0f);
+        setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        setAlignItems(brls::AlignItems::CENTER);
+        setSurfaceRadius(12.0f);
+        setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        setSurfaceBorderWidth(1.0f);
+        setHideHighlight(true);
+        setFocusable(true);
+        setFocusElevation(
+            true, 1.5f, 1.012f, 1.35f, pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+
+        auto* titleLbl = new brls::Label();
+        titleLbl->setText(title);
+        titleLbl->setFontSize(14.5f);
+        titleLbl->setSingleLine(true);
+        titleLbl->setTextColor(pal.inkPrimary);
+        titleLbl->setMarginRight(12.0f);
+        addView(titleLbl);
+
+        auto* rightBox = new brls::Box(brls::Axis::ROW);
+        rightBox->setAlignItems(brls::AlignItems::CENTER);
+
+        m_valLbl = new brls::Label();
+        m_valLbl->setText(m_options[static_cast<size_t>(m_index)]);
+        m_valLbl->setFontSize(13.5f);
+        m_valLbl->setSingleLine(true);
+        m_valLbl->setMaxWidth(280.0f);
+        m_valLbl->setTextColor(pal.inkSecondary);
+        m_valLbl->setMarginRight(8.0f);
+        rightBox->addView(m_valLbl);
+
+        auto* chev = new VectorIconView(VectorIconKind::ChevronRight, 13.0f, pal.inkTertiary);
+        rightBox->addView(chev);
+        addView(rightBox);
+
+        registerClickAction([this](brls::View*) {
+            openPicker();
+            return true;
+        });
+        addGestureRecognizer(new brls::TapGestureRecognizer(this));
+
+        registerAction(
+            "上一项",
+            brls::BUTTON_LEFT,
+            [this](brls::View*) {
+                const int n = static_cast<int>(m_options.size());
+                setIndex((m_index - 1 + n) % n, true);
+                return true;
+            },
+            true);
+
+        registerAction(
+            "下一项",
+            brls::BUTTON_RIGHT,
+            [this](brls::View*) {
+                const int n = static_cast<int>(m_options.size());
+                setIndex((m_index + 1) % n, true);
+                return true;
+            },
+            true);
+    }
+
+    void setIndex(int idx, bool notify) {
+        const int clamped = std::clamp(idx, 0, static_cast<int>(m_options.size()) - 1);
+        m_index = clamped;
+        if (m_valLbl) {
+            m_valLbl->setText(m_options[static_cast<size_t>(m_index)]);
+        }
+        if (notify && m_onChanged) {
+            m_onChanged(m_index);
+        }
+    }
+
+  private:
+    class PickerActivity : public brls::Activity {
+      public:
+        explicit PickerActivity(brls::View* content) : m_content(content) {}
+        brls::View* createContentView() override { return m_content; }
+        bool isTranslucent() override { return true; }
+
+      private:
+        brls::View* m_content = nullptr;
+    };
+
+    void openPicker() {
+        auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+        backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+        backdrop->setAlignItems(brls::AlignItems::CENTER);
+        backdrop->setBackgroundColor(m_pal.modalBackdrop);
+
+        auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+        panel->setWidth(480.0f);
+        panel->setHeight(brls::View::AUTO);
+        panel->setPadding(22.0f);
+        panel->setSurfaceRadius(20.0f);
+        panel->setSurfaceColors(m_pal.modalBg, m_pal.modalBorder);
+        panel->setSurfaceBorderWidth(1.0f);
+        panel->setSurfaceShadow(
+            true, m_pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+        panel->setAlignItems(brls::AlignItems::STRETCH);
+
+        auto* hdr = new brls::Label();
+        hdr->setText(m_title);
+        hdr->setFontSize(18.0f);
+        hdr->setTextColor(m_pal.inkPrimary);
+        hdr->setMarginBottom(14.0f);
+        panel->addView(hdr);
+
+        auto closed = std::make_shared<bool>(false);
+        auto closePicker = [closed]() {
+            if (!*closed) {
+                *closed = true;
+                brls::sync([]() {
+                    brls::Application::popActivity(brls::TransitionAnimation::NONE);
+                });
+            }
+        };
+
+        brls::View* firstFocus = nullptr;
+        for (int i = 0; i < static_cast<int>(m_options.size()); ++i) {
+            const bool selected = (i == m_index);
+            auto* row = new StyledSurfaceBox(brls::Axis::ROW);
+            row->setHeight(46.0f);
+            row->setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+            row->setMarginBottom(6.0f);
+            row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+            row->setAlignItems(brls::AlignItems::CENTER);
+            row->setSurfaceRadius(11.0f);
+            row->setSurfaceColors(
+                selected ? m_pal.accentSoftBg : m_pal.modalSurface,
+                selected ? m_pal.cardBorderFocused : m_pal.hairline,
+                m_pal.cardBorderFocused);
+            row->setSurfaceBorderWidth(1.0f);
+            row->setHideHighlight(true);
+            row->setFocusable(true);
+            row->setFocusElevation(
+                true,
+                1.5f,
+                1.015f,
+                1.35f,
+                m_pal.isDark ? nvgRGBA(0, 0, 0, 140) : nvgRGBA(15, 23, 42, 48));
+
+            auto* lbl = new brls::Label();
+            lbl->setText(m_options[static_cast<size_t>(i)]);
+            lbl->setFontSize(14.5f);
+            lbl->setSingleLine(true);
+            lbl->setTextColor(selected ? m_pal.accentText : m_pal.inkPrimary);
+            row->addView(lbl);
+
+            if (selected) {
+                auto* dot = new StyledSurfaceBox(brls::Axis::ROW);
+                dot->setDimensions(8.0f, 8.0f);
+                dot->setSurfaceRadius(4.0f);
+                dot->setSurfaceColors(m_pal.accent, nvgRGBA(0, 0, 0, 0));
+                dot->setSurfaceBorderWidth(0.0f);
+                row->addView(dot);
+                firstFocus = row;
+            } else if (!firstFocus) {
+                firstFocus = row;
+            }
+
+            row->registerClickAction([this, i, closePicker](brls::View*) {
+                setIndex(i, true);
+                closePicker();
+                return true;
+            });
+            row->addGestureRecognizer(new brls::TapGestureRecognizer(row));
+            panel->addView(row);
+        }
+
+        backdrop->addView(panel);
+        backdrop->registerAction("返回", brls::BUTTON_B, [closePicker](brls::View*) {
+            closePicker();
+            return true;
+        });
+
+        brls::Application::pushActivity(
+            new PickerActivity(backdrop), brls::TransitionAnimation::NONE);
+        if (firstFocus) {
+            brls::Application::giveFocus(firstFocus);
+        }
+    }
+
+    std::string m_title;
+    std::vector<std::string> m_options;
+    int m_index = 0;
+    LobbyPalette m_pal{};
+    brls::Label* m_valLbl = nullptr;
+    std::function<void(int)> m_onChanged;
 };
 
 } // namespace levelup::ui

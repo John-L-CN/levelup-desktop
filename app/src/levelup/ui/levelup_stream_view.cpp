@@ -1387,12 +1387,13 @@ void LevelUpStreamView::openPauseOverlay() {
     backdrop->setBackgroundColor(pal.modalBackdrop);
 
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(560.0f);
-    panel->setPadding(24.0f, 26.0f, 22.0f, 26.0f);
-    panel->setSurfaceRadius(20.0f);
+    panel->setWidth(580.0f);
+    panel->setHeight(620.0f);
+    panel->setPadding(22.0f, 24.0f, 20.0f, 24.0f);
+    panel->setSurfaceRadius(22.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
     panel->setSurfaceBorderWidth(1.0f);
-    panel->setSurfaceShadow(true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 10.0f, 28.0f, 2.0f);
+    panel->setSurfaceShadow(true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 32.0f, 2.0f);
     panel->setAlignItems(brls::AlignItems::STRETCH);
 
     auto* titleRow = new brls::Box(brls::Axis::ROW);
@@ -1449,16 +1450,8 @@ void LevelUpStreamView::openPauseOverlay() {
     LevelUpStreamView* self = this;
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
 
-    auto makeButton = [](const std::string& label, const brls::ButtonStyle* style) {
-        auto* btn = new brls::Button();
-        btn->setStyle(style);
-        btn->setText(label);
-        btn->setHeight(44.0f);
-        btn->setMargins(4.0f, 0.0f, 4.0f, 0.0f);
-        return btn;
-    };
-
-    auto* resumeBtn = makeButton("继续游戏", &brls::BUTTONSTYLE_PRIMARY);
+    auto* resumeBtn = new ApplePillButton("继续游戏", AppleButtonTone::Primary, pal, 44.0f, 13.0f);
+    resumeBtn->setMarginBottom(10.0f);
     resumeBtn->registerClickAction([self, alive](brls::View*) {
         brls::sync([self, alive]() {
             if (alive->load()) {
@@ -1469,24 +1462,20 @@ void LevelUpStreamView::openPauseOverlay() {
     });
     panel->addView(resumeBtn);
 
-    auto* hudBtn = makeButton(
-        std::string("性能 HUD：") + (m_cfg.showStatsHud ? "开" : "关"),
-        &brls::BUTTONSTYLE_DEFAULT);
-    hudBtn->registerClickAction([self, alive, hudBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        self->m_cfg.showStatsHud = !self->m_cfg.showStatsHud;
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        hudBtn->setText(std::string("性能 HUD：") + (self->m_cfg.showStatsHud ? "开" : "关"));
-        return true;
-    });
-    panel->addView(hudBtn);
+    auto* scroll = new brls::ScrollingFrame();
+    scroll->setGrow(1.0f);
+    scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
 
-    auto* idrBtn = makeButton("强制刷新关键帧 (PLI+FIR)", &brls::BUTTONSTYLE_DEFAULT);
+    auto* list = new brls::Box(brls::Axis::COLUMN);
+    list->setHeight(brls::View::AUTO);
+    list->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* quickRow = new brls::Box(brls::Axis::ROW);
+    quickRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+    quickRow->setMarginBottom(8.0f);
+
+    auto* idrBtn = new ApplePillButton("刷新关键帧", AppleButtonTone::Secondary, pal, 42.0f, 12.0f);
+    idrBtn->setWidthPercentage(48.8f);
     idrBtn->registerClickAction([self, alive](brls::View*) {
         brls::sync([self, alive]() {
             if (alive->load()) {
@@ -1495,9 +1484,10 @@ void LevelUpStreamView::openPauseOverlay() {
         });
         return true;
     });
-    panel->addView(idrBtn);
+    quickRow->addView(idrBtn);
 
-    auto* kbBtn = makeButton("打开虚拟键盘", &brls::BUTTONSTYLE_DEFAULT);
+    auto* kbBtn = new ApplePillButton("虚拟键盘", AppleButtonTone::Secondary, pal, 42.0f, 12.0f);
+    kbBtn->setWidthPercentage(48.8f);
     kbBtn->registerClickAction([self, alive](brls::View*) {
         brls::sync([self, alive]() {
             if (alive->load()) {
@@ -1511,203 +1501,210 @@ void LevelUpStreamView::openPauseOverlay() {
         });
         return true;
     });
-    panel->addView(kbBtn);
+    quickRow->addView(kbBtn);
+    list->addView(quickRow);
 
-    auto makeHalfButton = [](const std::string& label) {
-        auto* btn = new brls::Button();
-        btn->setStyle(&brls::BUTTONSTYLE_DEFAULT);
-        btn->setText(label);
-        btn->setHeight(42.0f);
-        btn->setWidthPercentage(49.0f);
-        return btn;
-    };
+    auto* hudRow = new AppleToggleRow(
+        "性能 HUD",
+        m_cfg.showStatsHud,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.showStatsHud = on;
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(hudRow);
 
-    auto* rumbleRow = new brls::Box(brls::Axis::ROW);
-    rumbleRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-    rumbleRow->setMargins(4.0f, 0.0f, 4.0f, 0.0f);
+    auto* rumbleRow = new AppleToggleRow(
+        "HD 手柄震动",
+        m_cfg.rumbleEnabled,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.rumbleEnabled = on;
+            self->m_orchestrator.setRumbleEnabled(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(rumbleRow);
 
-    auto* rumbleBtn = makeHalfButton(
-        std::string("HD 震动：") + (m_cfg.rumbleEnabled ? "开" : "关"));
-    rumbleBtn->registerClickAction([self, alive, rumbleBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        self->m_cfg.rumbleEnabled = !self->m_cfg.rumbleEnabled;
-        self->m_orchestrator.setRumbleEnabled(self->m_cfg.rumbleEnabled);
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        rumbleBtn->setText(std::string("HD 震动：") + (self->m_cfg.rumbleEnabled ? "开" : "关"));
-        return true;
-    });
-    rumbleRow->addView(rumbleBtn);
+    auto* rumbleStrengthRow = new AppleSliderRow(
+        "HD 震动强度",
+        0,
+        100,
+        5,
+        std::clamp(m_cfg.rumbleStrength, 0, 100),
+        "%",
+        pal,
+        [self, alive](int val) {
+            if (!alive->load()) {
+                return;
+            }
+            const int clamped = std::clamp(val, 0, 100);
+            self->m_cfg.rumbleStrength = clamped;
+            self->m_orchestrator.setRumbleStrengthPercent(clamped);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        62.0f);
+    list->addView(rumbleStrengthRow);
 
-    auto* rumbleStrengthBtn = makeHalfButton(
-        "震动强度：" + std::to_string(std::clamp(m_cfg.rumbleStrength, 0, 100)) + "%");
-    rumbleStrengthBtn->registerClickAction([self, alive, rumbleStrengthBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        constexpr int kSteps[5] = {0, 25, 50, 75, 100};
-        const int cur = std::clamp(self->m_cfg.rumbleStrength, 0, 100);
-        const int curIdx = std::clamp((cur + 12) / 25, 0, 4);
-        const int nextStrength = kSteps[(curIdx + 1) % 5];
-        self->m_cfg.rumbleStrength = nextStrength;
-        self->m_orchestrator.setRumbleStrengthPercent(nextStrength);
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        rumbleStrengthBtn->setText("震动强度：" + std::to_string(nextStrength) + "%");
-        return true;
-    });
-    rumbleRow->addView(rumbleStrengthBtn);
-    panel->addView(rumbleRow);
+    auto* layoutRow = new AppleSelectorRow(
+        "按键布局",
+        {"NS 原生", "游戏 Xbox / 软件 NS", "全 Xbox"},
+        normalizeAbxyLayoutMode(m_cfg.abxyLayoutMode),
+        pal,
+        [self, alive](int idx) {
+            if (!alive->load()) {
+                return;
+            }
+            const int nextMode = normalizeAbxyLayoutMode(idx);
+            self->m_cfg.abxyLayoutMode = nextMode;
+            self->m_orchestrator.setSwapAbXy(isGameXboxAbxy(nextMode));
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+            const bool swapUi = isUiXboxAbxy(nextMode);
+            brls::delay(250, [swapUi]() {
+                brls::Application::setSwapInputKeys(swapUi);
+            });
+        },
+        46.0f);
+    list->addView(layoutRow);
 
-    auto* layoutBtn = makeButton(
-        std::string("按键布局：") + abxyLayoutShortLabel(m_cfg.abxyLayoutMode),
-        &brls::BUTTONSTYLE_DEFAULT);
-    layoutBtn->registerClickAction([self, alive, layoutBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        const int nextMode = (normalizeAbxyLayoutMode(self->m_cfg.abxyLayoutMode) + 1) % 3;
-        self->m_cfg.abxyLayoutMode = nextMode;
-        self->m_orchestrator.setSwapAbXy(isGameXboxAbxy(nextMode));
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        const bool swapUi = isUiXboxAbxy(nextMode);
-        // 延迟 250ms 再切换 Borealis 的 A/B 键映射，避免当前按 A 切换的那一帧/抬起阶段
-        // 被立即映射为 B 键而误触发暂停菜单的「返回」关闭动作。
-        brls::delay(250, [swapUi]() {
-            brls::Application::setSwapInputKeys(swapUi);
-        });
-        layoutBtn->setText(std::string("按键布局：") + abxyLayoutShortLabel(nextMode));
-        return true;
-    });
-    panel->addView(layoutBtn);
+    auto* dualPadRow = new AppleToggleRow(
+        "双手柄自动模式（支持双人）",
+        m_cfg.dualPadAuto,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.dualPadAuto = on;
+            self->m_orchestrator.setDualPadAuto(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(dualPadRow);
 
-    auto* dualPadBtn = makeButton(
-        std::string("双手柄模式：") +
-            (m_cfg.dualPadAuto ? "自动（支持双人）" : "单人（合并为 1P）"),
-        &brls::BUTTONSTYLE_DEFAULT);
-    dualPadBtn->registerClickAction([self, alive, dualPadBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        self->m_cfg.dualPadAuto = !self->m_cfg.dualPadAuto;
-        self->m_orchestrator.setDualPadAuto(self->m_cfg.dualPadAuto);
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        dualPadBtn->setText(
-            std::string("双手柄模式：") +
-            (self->m_cfg.dualPadAuto ? "自动（支持双人）" : "单人（合并为 1P）"));
-        return true;
-    });
-    panel->addView(dualPadBtn);
+    auto* mouseModeRow = new AppleSelectorRow(
+        "触屏鼠标",
+        {"点击模式", "触控板模式", "鼠标锁定"},
+        normalizeTouchMouseMode(m_cfg.touchMouseMode),
+        pal,
+        [self, alive](int idx) {
+            if (!alive->load()) {
+                return;
+            }
+            self->applyTouchMouseMode(normalizeTouchMouseMode(idx), false);
+        },
+        46.0f);
+    list->addView(mouseModeRow);
 
-    auto* mouseModeBtn = makeButton(
-        std::string("触屏鼠标：") + touchMouseModeShortLabel(m_cfg.touchMouseMode),
-        &brls::BUTTONSTYLE_DEFAULT);
-    mouseModeBtn->registerClickAction([self, alive, mouseModeBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        const int nextMode = (normalizeTouchMouseMode(self->m_cfg.touchMouseMode) + 1) % 3;
-        self->applyTouchMouseMode(nextMode, false);
-        mouseModeBtn->setText(std::string("触屏鼠标：") + touchMouseModeShortLabel(nextMode));
-        return true;
-    });
-    panel->addView(mouseModeBtn);
+    auto* gyroModeRow = new AppleSelectorRow(
+        "陀螺仪辅助瞄准",
+        {"关闭", "仅按住 ZL 开启", "常开"},
+        normalizeGyroMode(m_cfg.gyroMode),
+        pal,
+        [self, alive](int idx) {
+            if (!alive->load()) {
+                return;
+            }
+            const int nextMode = normalizeGyroMode(idx);
+            self->m_cfg.gyroMode = nextMode;
+            self->m_orchestrator.setGyroMode(toInputGyroMode(nextMode));
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(gyroModeRow);
 
-    auto* gyroRow1 = new brls::Box(brls::Axis::ROW);
-    gyroRow1->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-    gyroRow1->setMargins(4.0f, 0.0f, 4.0f, 0.0f);
+    auto* gyroTargetRow = new AppleSelectorRow(
+        "陀螺仪映射",
+        {"右摇杆", "相对鼠标"},
+        normalizeGyroTarget(m_cfg.gyroTarget),
+        pal,
+        [self, alive](int idx) {
+            if (!alive->load()) {
+                return;
+            }
+            const int nextTarget = normalizeGyroTarget(idx);
+            self->m_cfg.gyroTarget = nextTarget;
+            self->m_orchestrator.setGyroTarget(toInputGyroTarget(nextTarget));
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(gyroTargetRow);
 
-    auto* gyroModeBtn = makeHalfButton(
-        std::string("陀螺仪：") + gyroModeShortLabel(m_cfg.gyroMode));
-    gyroModeBtn->registerClickAction([self, alive, gyroModeBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        const int nextMode = (normalizeGyroMode(self->m_cfg.gyroMode) + 1) % 3;
-        self->m_cfg.gyroMode = nextMode;
-        self->m_orchestrator.setGyroMode(toInputGyroMode(nextMode));
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        gyroModeBtn->setText(std::string("陀螺仪：") + gyroModeShortLabel(nextMode));
-        return true;
-    });
-    gyroRow1->addView(gyroModeBtn);
+    auto* gyroSensRow = new AppleSliderRow(
+        "陀螺仪灵敏度",
+        50,
+        300,
+        10,
+        normalizeGyroSensitivity(m_cfg.gyroSensitivity),
+        "%",
+        pal,
+        [self, alive](int val) {
+            if (!alive->load()) {
+                return;
+            }
+            const int clamped = std::clamp(val, 50, 300);
+            self->m_cfg.gyroSensitivity = clamped;
+            self->m_orchestrator.setGyroSensitivityPercent(clamped);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        62.0f);
+    list->addView(gyroSensRow);
 
-    auto* gyroTargetBtn = makeHalfButton(
-        std::string("映射：") + gyroTargetShortLabel(m_cfg.gyroTarget));
-    gyroTargetBtn->registerClickAction([self, alive, gyroTargetBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        const int nextTarget = (normalizeGyroTarget(self->m_cfg.gyroTarget) + 1) % 2;
-        self->m_cfg.gyroTarget = nextTarget;
-        self->m_orchestrator.setGyroTarget(toInputGyroTarget(nextTarget));
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        gyroTargetBtn->setText(std::string("映射：") + gyroTargetShortLabel(nextTarget));
-        return true;
-    });
-    gyroRow1->addView(gyroTargetBtn);
-    panel->addView(gyroRow1);
+    auto* gyroInvertRow = new AppleToggleRow(
+        "陀螺仪 Y 轴反转",
+        m_cfg.gyroInvertY,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.gyroInvertY = on;
+            self->m_orchestrator.setGyroInvertY(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(gyroInvertRow);
 
-    auto* gyroRow2 = new brls::Box(brls::Axis::ROW);
-    gyroRow2->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-    gyroRow2->setMargins(4.0f, 0.0f, 4.0f, 0.0f);
+    scroll->setContentView(list);
+    panel->addView(scroll);
 
-    auto* gyroSensBtn = makeHalfButton(
-        std::string("灵敏度：") + std::to_string(normalizeGyroSensitivity(m_cfg.gyroSensitivity)) + "%");
-    gyroSensBtn->registerClickAction([self, alive, gyroSensBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        const int nextSens = nextGyroSensitivityPreset(normalizeGyroSensitivity(self->m_cfg.gyroSensitivity));
-        self->m_cfg.gyroSensitivity = nextSens;
-        self->m_orchestrator.setGyroSensitivityPercent(nextSens);
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        gyroSensBtn->setText(std::string("灵敏度：") + std::to_string(nextSens) + "%");
-        return true;
-    });
-    gyroRow2->addView(gyroSensBtn);
-
-    auto* gyroInvertBtn = makeHalfButton(
-        std::string("Y轴反转：") + (m_cfg.gyroInvertY ? "开" : "关"));
-    gyroInvertBtn->registerClickAction([self, alive, gyroInvertBtn](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        self->m_cfg.gyroInvertY = !self->m_cfg.gyroInvertY;
-        self->m_orchestrator.setGyroInvertY(self->m_cfg.gyroInvertY);
-        self->m_store.saveConfig(self->m_cfg);
-        if (self->m_onConfigChanged) {
-            self->m_onConfigChanged(self->m_cfg);
-        }
-        gyroInvertBtn->setText(std::string("Y轴反转：") + (self->m_cfg.gyroInvertY ? "开" : "关"));
-        return true;
-    });
-    gyroRow2->addView(gyroInvertBtn);
-    panel->addView(gyroRow2);
-
-    auto* exitBtn = makeButton("退出云游戏（安全释放实例）", &brls::BUTTONSTYLE_DEFAULT);
-    exitBtn->setTextColor(pal.dangerText);
+    auto* exitBtn = new ApplePillButton(
+        "退出云游戏（安全释放实例）", AppleButtonTone::Destructive, pal, 44.0f, 13.0f);
+    exitBtn->setMarginTop(10.0f);
     exitBtn->registerClickAction([self, alive](brls::View*) {
         brls::sync([self, alive]() {
             if (alive->load()) {
@@ -1831,10 +1828,7 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
         }
     };
 
-    auto* retryBtn = new brls::Button();
-    retryBtn->setStyle(&brls::BUTTONSTYLE_PRIMARY);
-    retryBtn->setText("重试");
-    retryBtn->setHeight(48.0f);
+    auto* retryBtn = new ApplePillButton("重试", AppleButtonTone::Primary, pal, 46.0f, 13.0f);
     retryBtn->setMarginBottom(8.0f);
     retryBtn->registerClickAction([self, alive, closeFailureOverlay](brls::View*) {
         closeFailureOverlay([self, alive]() {
@@ -1848,10 +1842,7 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     });
     panel->addView(retryBtn);
 
-    auto* backBtn = new brls::Button();
-    backBtn->setStyle(&brls::BUTTONSTYLE_DEFAULT);
-    backBtn->setText("返回大厅");
-    backBtn->setHeight(48.0f);
+    auto* backBtn = new ApplePillButton("返回大厅", AppleButtonTone::Secondary, pal, 46.0f, 13.0f);
     backBtn->registerClickAction([self, alive, closeFailureOverlay](brls::View*) {
         self->m_exiting = true;
         self->m_stopping->store(true);

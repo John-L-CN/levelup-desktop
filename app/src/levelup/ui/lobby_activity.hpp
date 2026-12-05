@@ -110,7 +110,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     bool m_qMenuUnlocked = false;
 
     // Owned by Borealis View tree (valid while this Activity is alive)
-    brls::Box* m_root = nullptr;
+    AmbientRootBox* m_root = nullptr;
     brls::Box* m_creditBar = nullptr;
     brls::Label* m_creditPrefix = nullptr;
     brls::Label* m_creditName = nullptr;
@@ -134,7 +134,11 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::Box* m_categoryStrip = nullptr;
     brls::ScrollingFrame* m_scrollFrame = nullptr;
     brls::Box* m_footer = nullptr;
-    brls::Label* m_hintLabel = nullptr;
+    brls::Box* m_hintRow = nullptr;
+    brls::Label* m_accountHintLabel = nullptr;
+    std::vector<StyledSurfaceBox*> m_footerKeycaps;
+    std::vector<brls::Label*> m_footerKeycapTexts;
+    std::vector<brls::Label*> m_footerActionTexts;
     brls::Label* m_countLabel = nullptr;
 
     // Joinable CoverLoader worker (NO detached threads)
