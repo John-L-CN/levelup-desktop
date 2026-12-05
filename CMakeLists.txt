@@ -606,6 +606,9 @@ if(PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2)
     endif ()
 endif ()
 
+if (PLATFORM_DESKTOP AND LEVELUP_ENABLE_WEBRTC)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "LevelUP")
+endif ()
 if (LEVELUP_ENABLE_WEBRTC)
     target_compile_definitions(${PROJECT_NAME} PRIVATE LEVELUP_ENABLE_WEBRTC=1 LEVELUP_USE_BRLS_LOG=1)
     target_include_directories(${PROJECT_NAME} PRIVATE

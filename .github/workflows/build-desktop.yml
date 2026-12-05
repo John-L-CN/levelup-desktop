@@ -126,7 +126,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: levelup-desktop-linux-x64
-          path: build-linux-x64/Moonlight*
+          path: build-linux-x64/LevelUP*
 
   linux-arm64:
     runs-on: ubuntu-24.04
@@ -178,4 +178,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: levelup-desktop-linux-arm64
-          path: build-linux-arm64/Moonlight*
+          path: build-linux-arm64/LevelUP*

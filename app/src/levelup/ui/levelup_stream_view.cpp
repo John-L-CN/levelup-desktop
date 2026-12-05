@@ -791,6 +791,15 @@ void LevelUpStreamView::updateHudCache(const SessionStatsSnapshot& snap) {
     const int h = snap.video.height > 0 ? snap.video.height : m_targetHeight;
     m_hudLine = formatCompactHud(
         snap, w, h, m_fpsEstimate, m_bitrateKbps, m_recentPacketsLost, m_recentPacketsRecv);
+
+    if (m_uiPhase == SessionPhase::Streaming && snap.firstFrameDecoded) {
+        static auto s_lastPerfLog = std::chrono::steady_clock::time_point{};
+        if (s_lastPerfLog.time_since_epoch().count() == 0 ||
+            now - s_lastPerfLog >= std::chrono::seconds(2)) {
+            s_lastPerfLog = now;
+            logInfo("[Perf] stream: " + m_hudLine);
+        }
+    }
 }
 
 void LevelUpStreamView::draw(NVGcontext* vg,
