@@ -122,11 +122,39 @@ jobs:
             -DLEVELUP_ENABLE_WEBRTC=ON
           cmake --build build-linux-x64 -j$(nproc)
 
-      - name: Upload Linux x64 artifact
+      - name: Package AppImage (x86_64)
+        run: |
+          mkdir -p AppDir/usr/bin dist-linux-x64
+          cp build-linux-x64/LevelUP AppDir/usr/bin/LevelUP
+          chmod +x AppDir/usr/bin/LevelUP app/platforms/linux/LevelUP.AppRun
+          curl -fsSL -o /tmp/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          (
+            cd dist-linux-x64
+            APPIMAGE_EXTRACT_AND_RUN=1 /tmp/linuxdeploy-x86_64.AppImage \
+              --appdir ../AppDir \
+              --desktop-file ../app/platforms/linux/LevelUP.desktop \
+              --icon-file ../resources/img/levelup_96.png \
+              --icon-filename LevelUP \
+              --custom-apprun ../app/platforms/linux/LevelUP.AppRun \
+              --exclude-library "libGL.so*" \
+              --exclude-library "libEGL.so*" \
+              --exclude-library "libGLES*.so*" \
+              --exclude-library "libGLX*.so*" \
+              --exclude-library "libOpenGL.so*" \
+              --exclude-library "libgbm.so*" \
+              --exclude-library "libdrm*.so*" \
+              --exclude-library "libva*.so*" \
+              --exclude-library "libvdpau.so*" \
+              --output appimage
+          )
+
+      - name: Upload Linux x64 AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: levelup-desktop-linux-x64
-          path: build-linux-x64/LevelUP*
+          name: levelup-desktop-linux-x64-appimage
+          path: dist-linux-x64/*.AppImage
 
   linux-arm64:
     runs-on: ubuntu-24.04
@@ -172,10 +200,33 @@ jobs:
               -DUSE_SDL2=ON \
               -DLEVELUP_ENABLE_WEBRTC=ON
             cmake --build build-linux-arm64 -j$(nproc)
+            mkdir -p AppDir-arm64/usr/bin dist-linux-arm64
+            cp build-linux-arm64/LevelUP AppDir-arm64/usr/bin/LevelUP
+            chmod +x AppDir-arm64/usr/bin/LevelUP app/platforms/linux/LevelUP.AppRun
+            curl -fsSL -o /tmp/linuxdeploy-aarch64.AppImage \
+              https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-aarch64.AppImage
+            chmod +x /tmp/linuxdeploy-aarch64.AppImage
+            cd dist-linux-arm64
+            APPIMAGE_EXTRACT_AND_RUN=1 /tmp/linuxdeploy-aarch64.AppImage \
+              --appdir ../AppDir-arm64 \
+              --desktop-file ../app/platforms/linux/LevelUP.desktop \
+              --icon-file ../resources/img/levelup_96.png \
+              --icon-filename LevelUP \
+              --custom-apprun ../app/platforms/linux/LevelUP.AppRun \
+              --exclude-library "libGL.so*" \
+              --exclude-library "libEGL.so*" \
+              --exclude-library "libGLES*.so*" \
+              --exclude-library "libGLX*.so*" \
+              --exclude-library "libOpenGL.so*" \
+              --exclude-library "libgbm.so*" \
+              --exclude-library "libdrm*.so*" \
+              --exclude-library "libva*.so*" \
+              --exclude-library "libvdpau.so*" \
+              --output appimage
           '
 
-      - name: Upload Linux ARM64 artifact
+      - name: Upload Linux ARM64 AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: levelup-desktop-linux-arm64
-          path: build-linux-arm64/LevelUP*
+          name: levelup-desktop-linux-arm64-appimage
+          path: dist-linux-arm64/*.AppImage

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=LevelUP
+GenericName=Cloud Gaming Client
+Comment=LevelUP Cloud Gaming Client
+Exec=LevelUP
+Icon=LevelUP
+Terminal=false
+Categories=Game;
+Keywords=LevelUP;Cloud;Gaming;Streaming;
+StartupNotify=true
+StartupWMClass=LevelUP
