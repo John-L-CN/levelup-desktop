@@ -416,25 +416,39 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
 
         rtc::RtcpReceivingSession::incoming(binaryMsgs, send);
 
-        const uint32_t ssrc = mSsrc;
-        if (ssrc != 0) {
-            m_videoSsrc.store(ssrc);
-        }
-
         const int64_t nowMs = unixMillisNow();
+        const bool filterPts = m_hasAllowedPts.load(std::memory_order_acquire);
+        rtc::message_vector filteredMsgs;
+        filteredMsgs.reserve(binaryMsgs.size());
+        uint32_t validSsrc = 0;
         {
             std::lock_guard seqLock(m_seqMu);
-            for (const auto& m : binaryMsgs) {
+            for (auto& m : binaryMsgs) {
                 if (!m || m->type != rtc::Message::Binary || m->size() < sizeof(rtc::RtpHeader)) {
                     continue;
                 }
-                m_bytesRecv.fetch_add(m->size());
                 const auto* rtp = reinterpret_cast<const rtc::RtpHeader*>(m->data());
+                const uint8_t pt = rtp->payloadType() & 0x7FU;
+                if (filterPts && !isAllowedPtLocked(pt)) {
+                    // Drop un-unwrapped RTX or stray non-H.264 packets so their separate
+                    // SSRC/sequence space cannot hijack REMB/RR or reset RtpReorderBuffer.
+                    continue;
+                }
+                validSsrc = rtp->ssrc();
+                m_bytesRecv.fetch_add(m->size());
                 recordSeqAndJitterLocked(rtp->seqNumber(), rtp->timestamp(), nowMs);
+                filteredMsgs.push_back(std::move(m));
             }
         }
 
-        messages.swap(binaryMsgs);
+        if (validSsrc != 0) {
+            mSsrc = validSsrc;
+            m_videoSsrc.store(validSsrc);
+        } else if (!filterPts && mSsrc != 0) {
+            m_videoSsrc.store(mSsrc);
+        }
+
+        messages.swap(filteredMsgs);
 
         for (const auto& m : controlMsgs) {
             if (!m || m->size() < sizeof(rtc::RtcpHeader)) {
@@ -458,6 +472,7 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         }
     }
 
+#if defined(LEVELUP_RTC_HAS_FIR)
     bool requestKeyframe(const std::vector<rtc::SSRC>& targetSSRCs,
                          bool retransmit,
                          const rtc::message_callback& send) override {
@@ -471,6 +486,19 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         m_firSent.fetch_add(1);
         return true;
     }
+#else
+    // libdatachannel >= 0.24 exposes a single-argument requestKeyframe() and no
+    // pushFIR(); a PLI is enough for the cloud encoder to emit a keyframe.
+    bool requestKeyframe(const rtc::message_callback& send) override {
+        const rtc::message_callback activeSend = send ? send : copySendCb();
+        if (!activeSend || mSsrc == 0) {
+            return false;
+        }
+        pushPLI(activeSend);
+        m_pliSent.fetch_add(1);
+        return true;
+    }
+#endif
 
     void sendPliAndFir() {
         auto send = copySendCb();
@@ -481,12 +509,14 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         uint64_t pli = 0;
         uint64_t fir = 0;
         try {
-            std::lock_guard lock(mMutex);
+            std::lock_guard lock(m_ownMutex);
             mSsrc = ssrc;
             pushPLI(send);
             pli = m_pliSent.fetch_add(1) + 1;
+#if defined(LEVELUP_RTC_HAS_FIR)
             pushFIR(send, {ssrc}, false);
             fir = m_firSent.fetch_add(1) + 1;
+#endif
         } catch (const std::exception&) {
             return;
         }
@@ -555,7 +585,11 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
                 std::fill(rembMsg->begin(), rembMsg->end(), std::byte{0});
                 auto* remb = reinterpret_cast<rtc::RtcpRemb*>(rembMsg->data());
                 remb->preparePacket(ssrc, 1, m_rembBitrateBps);
+#if defined(LEVELUP_RTC_MODERN_API)
+                remb->setSsrc(0, ssrc);
+#else
                 remb->setSSRC(0, ssrc);
+#endif
                 send(std::move(rembMsg));
                 m_rembSent.fetch_add(1);
             }
@@ -595,6 +629,20 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
             m_nackSent.fetch_add(sorted.size());
         } catch (const std::exception&) {
         }
+    }
+
+    void setAllowedPayloadTypes(const std::vector<uint8_t>& pts) {
+        std::lock_guard lock(m_seqMu);
+        m_allowedPtMaskLow = 0;
+        m_allowedPtMaskHigh = 0;
+        for (uint8_t pt : pts) {
+            if (pt < 64) {
+                m_allowedPtMaskLow |= (1ULL << pt);
+            } else if (pt < 128) {
+                m_allowedPtMaskHigh |= (1ULL << (pt - 64));
+            }
+        }
+        m_hasAllowedPts.store(!pts.empty(), std::memory_order_release);
     }
 
     uint32_t videoSsrc() const { return m_videoSsrc.load(); }
@@ -664,11 +712,29 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         }
     }
 
+    bool isAllowedPtLocked(uint8_t pt) const {
+        if (pt < 64) {
+            return (m_allowedPtMaskLow & (1ULL << pt)) != 0;
+        }
+        if (pt < 128) {
+            return (m_allowedPtMaskHigh & (1ULL << (pt - 64))) != 0;
+        }
+        return false;
+    }
+
     const bool m_enableRemb;
     const uint32_t m_rembBitrateBps;
 
+    std::atomic<bool> m_hasAllowedPts{false};
+    uint64_t m_allowedPtMaskLow = 0;
+    uint64_t m_allowedPtMaskHigh = 0;
+
     mutable std::mutex m_sendMu;
     rtc::message_callback m_sendCb;
+
+    // libdatachannel < 0.24 had a protected mMutex in RtcpReceivingSession; keep
+    // our own so the code compiles against both old and new headers.
+    mutable std::mutex m_ownMutex;
 
     mutable std::mutex m_seqMu;
     bool m_seqInit = false;
@@ -1047,6 +1113,8 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
             const bool okVq = sendControl(vq.data(), vq.size());
             const auto cur = input::buildCursorPacket(true);
             sendControl(cur.data(), cur.size());
+            const auto ime = input::buildImeModePacket(true);
+            sendControl(ime.data(), ime.size());
             const int targetLv = desiredVideoLevel.load();
             if (targetLv != cfg.videoLevel) {
                 const auto lvPkt = input::buildBitrateLevelPacket(static_cast<uint32_t>(targetLv));
@@ -1137,10 +1205,14 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                     desc.removeRtpMap(pt);
                 }
 
+                std::vector<uint8_t> primaryPts;
                 for (int pt : desc.payloadTypes()) {
                     auto* rm = desc.rtpMap(pt);
                     if (!rm || !equalsIgnoreCase(rm->format, "H264")) {
                         continue;
+                    }
+                    if (pt >= 0 && pt < 128) {
+                        primaryPts.push_back(static_cast<uint8_t>(pt));
                     }
                     rm->removeFeedback("transport-cc");
                     rm->removeFeedback("rrtr");
@@ -1148,15 +1220,28 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                         "nack", "nack pli", "ccm fir", "goog-remb",
                     };
                     for (const char* fb : kFeedbacks) {
+#if defined(LEVELUP_RTC_MODERN_API)
+                        const auto& existing = rm->rtcpFbs;
+                        if (std::find(existing.begin(), existing.end(), std::string(fb)) ==
+                            existing.end()) {
+                            rm->addFeedback(fb);
+                        }
+#else
                         if (!rm->hasFeedback(fb)) {
                             rm->addFeedback(fb);
                         }
+#endif
                     }
                 }
+#if !defined(LEVELUP_RTC_MODERN_API)
                 desc.removeFeedback("transport-cc");
                 desc.removeFeedback("rrtr");
+#endif
                 stripTwccExtmaps(desc);
                 vt->setDescription(std::move(desc));
+                if (auto rh = getRtcpHandler()) {
+                    rh->setAllowedPayloadTypes(primaryPts);
+                }
             }
 
             if (auto at = getAudioTrack()) {
@@ -1167,8 +1252,10 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                         rm->removeFeedback("rrtr");
                     }
                 }
+#if !defined(LEVELUP_RTC_MODERN_API)
                 desc.removeFeedback("transport-cc");
                 desc.removeFeedback("rrtr");
+#endif
                 stripTwccExtmaps(desc);
                 at->setDescription(std::move(desc));
             }
@@ -1756,6 +1843,27 @@ bool RtcSession::start(int timeoutMs, std::string* errOut, const std::atomic<boo
                 }
                 if (cb) cb(rumble);
                 return;
+            }
+
+            // Official APK (PacketParserImpl):
+            // 1) Head.Type=2049, packetType=58 -> server IME mode query/sync; respond with cloudIme=1 (packetType=48).
+            // 2) Head.Type=1538, packetType=10 -> server IME state notify (0=EN, 1=CN).
+            if (len >= 13) {
+                const uint16_t headType = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8U);
+                const uint32_t pktType = (static_cast<uint32_t>(data[8]) << 24U) |
+                                         (static_cast<uint32_t>(data[9]) << 16U) |
+                                         (static_cast<uint32_t>(data[10]) << 8U) |
+                                         static_cast<uint32_t>(data[11]);
+                if (headType == 2049 && pktType == 58) {
+                    const uint8_t serverImeMode = data[12];
+                    if (serverImeMode != 1) {
+                        const auto imePkt = input::buildImeModePacket(true);
+                        impl2->sendControl(imePkt.data(), imePkt.size());
+                    }
+                    logInfo("[RTC] IME mode sync: server=" + std::to_string(serverImeMode) + " -> cloudIme=1");
+                } else if (headType == 1538 && pktType == 10) {
+                    logInfo(std::string("[RTC] cloud IME switched -> ") + (data[12] == 1 ? "CN" : "EN"));
+                }
             }
 
             impl2->dcRecvCount.fetch_add(1);

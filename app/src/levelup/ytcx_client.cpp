@@ -60,6 +60,79 @@ int jsonIntOr(const nlohmann::json& obj, const char* key, int defVal = 0) {
     return defVal;
 }
 
+int64_t parseInt64Strict(std::string_view s, int64_t defVal = 0) {
+    if (s.empty()) return defVal;
+    const std::string tmp(s);
+    char* end = nullptr;
+    const long long parsed = std::strtoll(tmp.c_str(), &end, 10);
+    if (end != tmp.c_str() && *end == '\0') {
+        return static_cast<int64_t>(parsed);
+    }
+    return defVal;
+}
+
+SignedUnionRequest signUnionRequest(std::string_view path,
+                                    std::string_view urlBase,
+                                    std::string bodyJson,
+                                    std::string_view nonce,
+                                    int64_t timestampMs) {
+    const int64_t tMs = timestampMs > 0 ? timestampMs : unixMillisNow();
+    const std::string nonceStr =
+        nonce.empty() ? ("sig_" + std::to_string(tMs / 1000)) : std::string(nonce);
+
+    SignedUnionRequest req;
+    req.bodyJson = std::move(bodyJson);
+
+    const auto md5Bytes = md5Raw(req.bodyJson);
+    req.bodyMd5Base64 = base64Encode(md5Bytes.data(), md5Bytes.size());
+
+    std::map<std::string, std::string> params = {
+        {"AccessKey", kUnionAccessKey},
+        {"AppId", kUnionAppID},
+        {"BizId", kUnionBizID},
+        {"Format", "JSON"},
+        {"SignatureMethod", "HMAC-SHA1"},
+        {"SignatureNonce", nonceStr},
+        {"SignatureVersion", "1.1"},
+        {"Timestamp", std::to_string(tMs)},
+        {"Version", "2020-11-01"},
+    };
+
+    std::string canonical;
+    bool first = true;
+    for (const auto& [k, v] : params) {
+        if (!first) canonical.push_back('&');
+        first = false;
+        canonical += k;
+        canonical.push_back('=');
+        canonical += urlEncodeStrict(v);
+    }
+
+    req.stringToSign = "POST&" + urlEncodeStrict(path) + "&" +
+                       urlEncodeStrict(req.bodyMd5Base64) + "&" +
+                       urlEncodeStrict(canonical);
+
+    const std::string hmacKey = std::string(kUnionSecretKey) + "&";
+    const auto mac = hmacSha1Raw(hmacKey, req.stringToSign);
+    req.signatureBase64 = base64Encode(mac.data(), mac.size());
+    params["Signature"] = req.signatureBase64;
+
+    static constexpr std::array<const char*, 10> kOrderedKeys = {
+        "AccessKey", "AppId", "BizId", "Format", "SignatureMethod",
+        "SignatureNonce", "SignatureVersion", "Timestamp", "Version", "Signature",
+    };
+    std::string query;
+    for (size_t i = 0; i < kOrderedKeys.size(); ++i) {
+        if (i > 0) query.push_back('&');
+        const char* k = kOrderedKeys[i];
+        query += k;
+        query.push_back('=');
+        query += urlEncodeSlashSafe(params[k]);
+    }
+    req.url = std::string(urlBase) + "?" + query;
+    return req;
+}
+
 bool isValidIpv4Literal(std::string_view s) {
     if (s.empty() || s.size() > 15) return false;
     int parts = 0;
@@ -468,10 +541,6 @@ SignedUnionRequest buildSignedUnionApplyRequest(std::string_view proData,
                                                 const std::vector<DialSample>& dialHistory,
                                                 int areaType,
                                                 int tryAreaType) {
-    const int64_t tMs = timestampMs > 0 ? timestampMs : unixMillisNow();
-    const std::string nonceStr =
-        nonce.empty() ? ("sig_" + std::to_string(tMs / 1000)) : std::string(nonce);
-
     nlohmann::json body = {
         {"app_user_id", std::string(userId)},
         {"account_auth_type", 2},
@@ -500,12 +569,12 @@ SignedUnionRequest buildSignedUnionApplyRequest(std::string_view proData,
     };
 
     // 官方 GameStatus_prepareArea 会把本地多区域测速历史一起交给调度（dialtest_history_data），
-    // 调度据此挑最近/最快的边缘机房；首次申请没有历史就与官方一致地只带 area_type=0。
+    // ts 为 10 位 Unix 秒级时间戳；首次申请没有历史就与官方一致地只带 area_type=0。
     if (!dialHistory.empty()) {
         nlohmann::json history = nlohmann::json::array();
         for (const auto& s : dialHistory) {
             nlohmann::json item = {
-                {"ts", s.ts},
+                {"ts", normalizeDialTsSec(s.ts)},
                 {"ip", s.clientIp},
                 {"isp", s.isp},
                 {"country", s.country},
@@ -520,57 +589,28 @@ SignedUnionRequest buildSignedUnionApplyRequest(std::string_view proData,
         body["dialtest_history_data"] = std::move(history);
     }
 
-    SignedUnionRequest req;
-    req.bodyJson = body.dump();
+    return signUnionRequest("/v3/union/apply", kUnionApplyURL, body.dump(), nonce, timestampMs);
+}
 
-    const auto md5Bytes = md5Raw(req.bodyJson);
-    req.bodyMd5Base64 = base64Encode(md5Bytes.data(), md5Bytes.size());
-
-    std::map<std::string, std::string> params = {
-        {"AccessKey", kUnionAccessKey},
-        {"AppId", kUnionAppID},
-        {"BizId", kUnionBizID},
-        {"Format", "JSON"},
-        {"SignatureMethod", "HMAC-SHA1"},
-        {"SignatureNonce", nonceStr},
-        {"SignatureVersion", "1.1"},
-        {"Timestamp", std::to_string(tMs)},
-        {"Version", "2020-11-01"},
+SignedUnionRequest buildSignedUnionReleaseRequest(std::string_view flowId,
+                                                  std::string_view lpUuid,
+                                                  std::string_view deviceId,
+                                                  int64_t pkgName,
+                                                  bool kickRunning,
+                                                  std::string_view nonce,
+                                                  int64_t timestampMs) {
+    // 官方 GameStatus.prepareArea.a(int,boolean,boolean)：uuid 为整型 long，走同一 18112 union HTTPS 入口
+    const int64_t uuidNum = parseInt64Strict(lpUuid, 0);
+    nlohmann::json body = {
+        {"uuid", uuidNum},
+        {"ugid", pkgName},
+        {"utoken", ""},
+        {"flow_id", std::string(flowId)},
+        {"dev_id", std::string(deviceId)},
+        {"type", kickRunning ? 1 : 0},
+        {"session_id", ""},
     };
-
-    std::string canonical;
-    bool first = true;
-    for (const auto& [k, v] : params) {
-        if (!first) canonical.push_back('&');
-        first = false;
-        canonical += k;
-        canonical.push_back('=');
-        canonical += urlEncodeStrict(v);
-    }
-
-    req.stringToSign = "POST&" + urlEncodeStrict("/v3/union/apply") + "&" +
-                       urlEncodeStrict(req.bodyMd5Base64) + "&" +
-                       urlEncodeStrict(canonical);
-
-    const std::string hmacKey = std::string(kUnionSecretKey) + "&";
-    const auto mac = hmacSha1Raw(hmacKey, req.stringToSign);
-    req.signatureBase64 = base64Encode(mac.data(), mac.size());
-    params["Signature"] = req.signatureBase64;
-
-    static constexpr std::array<const char*, 10> kOrderedKeys = {
-        "AccessKey", "AppId", "BizId", "Format", "SignatureMethod",
-        "SignatureNonce", "SignatureVersion", "Timestamp", "Version", "Signature",
-    };
-    std::string query;
-    for (size_t i = 0; i < kOrderedKeys.size(); ++i) {
-        if (i > 0) query.push_back('&');
-        const char* k = kOrderedKeys[i];
-        query += k;
-        query.push_back('=');
-        query += urlEncodeSlashSafe(params[k]);
-    }
-    req.url = std::string(kUnionApplyURL) + "?" + query;
-    return req;
+    return signUnionRequest("/v3/union/release", kUnionReleaseURL, body.dump(), nonce, timestampMs);
 }
 
 bool parseUnionApplyResponse(std::string_view rawJson, ApplyResult& out, std::string* errOut) {
@@ -669,6 +709,13 @@ bool parseUnionApplyResponse(std::string_view rawJson, ApplyResult& out, std::st
 
 // ---------------- 多区域测速（官方 muti_area_rtt 等价实现） ----------------
 
+int64_t normalizeDialTsSec(int64_t ts) {
+    if (ts <= 0) return 0;
+    // 1e11 秒 ≈ 公元 5138 年，可无歧义区分旧版 13 位毫秒与官方 10 位秒时间戳
+    constexpr int64_t kMillisThreshold = 100000000000LL;
+    return ts >= kMillisThreshold ? (ts / 1000) : ts;
+}
+
 std::string dialCacheKey(std::string_view clientIp, int areaType, int idc) {
     // 官方：client_info.ip_address + "-" + area_type + "-" + idc
     return std::string(clientIp) + "-" + std::to_string(areaType) + "-" + std::to_string(idc);
@@ -692,7 +739,9 @@ int dialP95(std::vector<int> samples) {
 std::vector<DialSample> trimDialCache(std::vector<DialSample> samples, size_t maxEntries) {
     if (samples.size() <= maxEntries) return samples;
     std::sort(samples.begin(), samples.end(),
-              [](const DialSample& a, const DialSample& b) { return a.ts < b.ts; });
+              [](const DialSample& a, const DialSample& b) {
+                  return normalizeDialTsSec(a.ts) < normalizeDialTsSec(b.ts);
+              });
     samples.erase(samples.begin(),
                   samples.begin() + static_cast<long>(samples.size() - maxEntries));
     return samples;
@@ -701,23 +750,13 @@ std::vector<DialSample> trimDialCache(std::vector<DialSample> samples, size_t ma
 std::vector<DialSample> mergeDialCache(std::vector<DialSample> cache,
                                       const std::vector<DialSample>& fresh,
                                       size_t maxEntries) {
+    for (auto& c : cache) {
+        c.ts = normalizeDialTsSec(c.ts);
+    }
     for (const auto& f : fresh) {
         const std::string key = dialCacheKey(f.clientIp, f.areaType, f.idc);
         DialSample merged = f;
-        for (const auto& prev : cache) {
-            if (dialCacheKey(prev.clientIp, prev.areaType, prev.idc) == key) {
-                if (merged.liveTs == 0) {
-                    merged.liveRttMs = prev.liveRttMs;
-                    merged.lossPermille = prev.lossPermille;
-                    merged.firstFrameMs = prev.firstFrameMs;
-                    merged.liveOk = prev.liveOk;
-                    merged.liveTs = prev.liveTs;
-                    merged.rejects = prev.rejects;
-                    merged.queueRank = prev.queueRank;
-                }
-                break;
-            }
-        }
+        merged.ts = normalizeDialTsSec(merged.ts);
         cache.erase(std::remove_if(cache.begin(), cache.end(),
                                    [&key](const DialSample& s) {
                                        return dialCacheKey(s.clientIp, s.areaType, s.idc) == key;
@@ -728,149 +767,57 @@ std::vector<DialSample> mergeDialCache(std::vector<DialSample> cache,
     return trimDialCache(std::move(cache), maxEntries);
 }
 
-// ---------------- 选址打分 / 学习 ----------------
-
-int dialScore(const DialSample& s, int64_t nowMs) {
-    const bool hasLive = s.liveTs > 0 && s.liveRttMs > 0;
-    const bool probeOk = s.rtt95 > 0 && s.rtt95 < kDialFailMs;
-    int score = 0;
-    if (hasLive) {
-        // live 权重 0.6 / probe 权重 0.4：真实通路的 WebRTC RTT 比 TCP 探测可信
-        score = (s.liveRttMs * 3 + (probeOk ? s.rtt95 : s.liveRttMs) * 2) / 5;
-    } else if (probeOk) {
-        score = s.rtt95;
-    } else {
-        return kDialScoreNoData;
-    }
-    if (!hasLive && s.ts > 0 && nowMs - s.ts > kDialProbeMaxAgeMs) {
-        score += 1500;  // 探测数据超过 24h（可能换了网络/城市）→ 大幅降权
-    }
-    if (hasLive) {
-        if (s.lossPermille >= 50) {
-            score += 800;
-        } else if (s.lossPermille >= 10) {
-            score += 200;
+std::vector<DialSample> prepareDialHistoryForApply(const std::vector<DialSample>& cache,
+                                                   int64_t nowSec,
+                                                   int64_t maxAgeSec) {
+    std::vector<DialSample> out;
+    out.reserve(cache.size());
+    for (const auto& raw : cache) {
+        DialSample s = raw;
+        s.ts = normalizeDialTsSec(s.ts);
+        if (s.clientIp.empty() || s.areaType <= 0 || s.idc <= 0) continue;
+        if (s.rtt95 <= 0 || s.rtt95 > kDialFailMs) continue;
+        if (nowSec > 0 && maxAgeSec > 0) {
+            if (s.ts <= 0) continue;
+            if (nowSec > s.ts && (nowSec - s.ts) > maxAgeSec) continue;
         }
-        if (s.firstFrameMs > 8000) score += 100;
-        if (!s.liveOk) score += 3000;  // 上次在这个区域直接失败过
+        out.push_back(std::move(s));
     }
-    score += s.rejects * 400;                       // 服务端没给过这个区域
-    if (s.queueRank > 0) score += 300 + s.queueRank * 20;  // 该区域在排队
-    return score;
+    return trimDialCache(std::move(out), kDialCacheEntries);
 }
 
-void pickPreferredAreas(const std::vector<DialSample>& cache,
-                        int64_t nowMs,
-                        int& outPrimaryArea,
-                        int& outSecondaryArea,
-                        int* outPrimaryScoreMs) {
-    outPrimaryArea = 0;
-    outSecondaryArea = 0;
-
-    int best = kDialScoreNoData;
-    int bestArea = 0;
-    for (const auto& s : cache) {
-        if (s.areaType <= 0) continue;
-        const int sc = dialScore(s, nowMs);
-        if (sc == kDialScoreNoData) continue;
-        if (sc < best) {
-            best = sc;
-            bestArea = s.areaType;
+bool shouldSkipDialProbe(const std::vector<DialSample>& cache,
+                         const std::vector<DialSample>& points,
+                         std::string_view clientIp,
+                         int64_t nowSec,
+                         int64_t cooldownSec) {
+    if (points.empty()) return true;
+    if (clientIp.empty() || nowSec <= 0 || cooldownSec <= 0) return false;
+    for (const auto& p : points) {
+        const std::string key = dialCacheKey(clientIp, p.areaType, p.idc);
+        const DialSample* match = nullptr;
+        for (const auto& c : cache) {
+            if (dialCacheKey(c.clientIp, c.areaType, c.idc) == key) {
+                match = &c;
+                break;
+            }
+        }
+        if (!match) return false;
+        if (match->rtt95 < kDialFailMs) return false;
+        const int64_t tsSec = normalizeDialTsSec(match->ts);
+        if (tsSec <= 0 || nowSec < tsSec || (nowSec - tsSec) >= cooldownSec) {
+            return false;
         }
     }
-    if (outPrimaryScoreMs) *outPrimaryScoreMs = best;
-    if (bestArea <= 0 || best > kDialScoreTrustLimit) {
-        return;  // 数据不足/全部不可信 → 不指定，交给服务端（等价官方行为）
-    }
-    outPrimaryArea = bestArea;
-
-    int secondBest = kDialScoreNoData;
-    int secondArea = 0;
-    for (const auto& s : cache) {
-        if (s.areaType <= 0 || s.areaType == outPrimaryArea) continue;
-        const int sc = dialScore(s, nowMs);
-        if (sc == kDialScoreNoData || sc > kDialScoreTrustLimit) continue;
-        if (sc < secondBest) {
-            secondBest = sc;
-            secondArea = s.areaType;
-        }
-    }
-    outSecondaryArea = secondArea;
-}
-
-int pickPreferredArea(const std::vector<DialSample>& cache, int64_t nowMs, int* outScoreMs) {
-    int primary = 0;
-    int secondary = 0;
-    pickPreferredAreas(cache, nowMs, primary, secondary, outScoreMs);
-    return primary;
-}
-
-static DialSample* findDialSample(std::vector<DialSample>& cache, int areaType, int idc) {
-    for (auto& s : cache) {
-        if (s.areaType == areaType && s.idc == idc) return &s;
-    }
-    return nullptr;
-}
-
-std::vector<DialSample> recordLiveResult(std::vector<DialSample> cache,
-                                        std::string_view clientIp,
-                                        int areaType,
-                                        int idc,
-                                        int rttMs,
-                                        int lossPermille,
-                                        int firstFrameMs,
-                                        bool sessionOk) {
-    DialSample* s = findDialSample(cache, areaType, idc);
-    if (!s) {
-        DialSample fresh;
-        fresh.clientIp = std::string(clientIp);
-        fresh.areaType = areaType;
-        fresh.idc = idc;
-        if (rttMs > 0) fresh.rtt95 = std::clamp(rttMs, 1, kDialFailMs - 1);
-        fresh.ts = unixMillisNow();
-        fresh.liveRttMs = rttMs > 0 ? rttMs : 0;
-        fresh.lossPermille = 0;
-        fresh.firstFrameMs = firstFrameMs;
-        fresh.liveOk = sessionOk;
-        fresh.liveTs = fresh.ts;
-        cache.push_back(std::move(fresh));
-        return trimDialCache(std::move(cache), kDialCacheEntries);
-    }
-    if (rttMs > 0) s->liveRttMs = rttMs;
-    s->lossPermille = lossPermille;
-    s->firstFrameMs = firstFrameMs;
-    s->liveOk = sessionOk;
-    s->liveTs = unixMillisNow();
-    return trimDialCache(std::move(cache), kDialCacheEntries);
-}
-
-std::vector<DialSample> recordAreaRejected(std::vector<DialSample> cache, int areaType, int idc) {
-    // idc<=0 表示「这个区域下的所有机房都记一次」，因为请求只带了 area_type
-    for (auto& s : cache) {
-        if (s.areaType != areaType) continue;
-        if (idc > 0 && s.idc != idc) continue;
-        s.rejects += 1;
-    }
-    return cache;
-}
-
-std::vector<DialSample> recordQueueRank(std::vector<DialSample> cache,
-                                       int areaType,
-                                       int idc,
-                                       int rank) {
-    if (DialSample* s = findDialSample(cache, areaType, idc)) {
-        s->queueRank = rank > 0 ? rank : 0;
-    }
-    return cache;
+    return true;
 }
 
 std::string dialCacheToJson(const std::vector<DialSample>& samples) {
-    // 官方字段（ts/ip/isp/country/province/city/area_type/idc/rtt_95）保持原样，
-    // 额外追加本客户端的真实会话回流与调度反馈字段（旧版本读到时忽略即降级）。
+    // 严格只落盘官方九字段（ts 为 Unix 秒）
     nlohmann::json root = nlohmann::json::object();
     for (const auto& s : samples) {
         root[dialCacheKey(s.clientIp, s.areaType, s.idc)] = {
-            {"ts", s.ts},
+            {"ts", normalizeDialTsSec(s.ts)},
             {"ip", s.clientIp},
             {"isp", s.isp},
             {"country", s.country},
@@ -879,13 +826,6 @@ std::string dialCacheToJson(const std::vector<DialSample>& samples) {
             {"area_type", s.areaType},
             {"idc", s.idc},
             {"rtt_95", s.rtt95},
-            {"live_rtt", s.liveRttMs},
-            {"loss_permille", s.lossPermille},
-            {"first_frame_ms", s.firstFrameMs},
-            {"live_ok", s.liveOk},
-            {"live_ts", s.liveTs},
-            {"rejects", s.rejects},
-            {"queue_rank", s.queueRank},
         };
     }
     return root.dump(2);
@@ -909,14 +849,13 @@ bool dialCacheFromJson(std::string_view json, std::vector<DialSample>& out) {
             if (v.contains("area_type") && v["area_type"].is_number_integer()) s.areaType = v["area_type"].get<int>();
             if (v.contains("idc") && v["idc"].is_number_integer()) s.idc = v["idc"].get<int>();
             if (v.contains("rtt_95") && v["rtt_95"].is_number_integer()) s.rtt95 = v["rtt_95"].get<int>();
-            if (v.contains("ts") && v["ts"].is_number_integer()) s.ts = v["ts"].get<int64_t>();
-            if (v.contains("live_rtt") && v["live_rtt"].is_number_integer()) s.liveRttMs = v["live_rtt"].get<int>();
-            if (v.contains("loss_permille") && v["loss_permille"].is_number_integer()) s.lossPermille = v["loss_permille"].get<int>();
-            if (v.contains("first_frame_ms") && v["first_frame_ms"].is_number_integer()) s.firstFrameMs = v["first_frame_ms"].get<int>();
-            if (v.contains("live_ok") && v["live_ok"].is_boolean()) s.liveOk = v["live_ok"].get<bool>();
-            if (v.contains("live_ts") && v["live_ts"].is_number_integer()) s.liveTs = v["live_ts"].get<int64_t>();
-            if (v.contains("rejects") && v["rejects"].is_number_integer()) s.rejects = v["rejects"].get<int>();
-            if (v.contains("queue_rank") && v["queue_rank"].is_number_integer()) s.queueRank = v["queue_rank"].get<int>();
+            if (v.contains("ts") && v["ts"].is_number_integer()) {
+                s.ts = normalizeDialTsSec(v["ts"].get<int64_t>());
+            }
+            // 自动清洗旧版 Switch 端启发式合成的假记录（带 live_rtt 且 idc<=0）
+            if (v.contains("live_rtt") && s.idc <= 0) {
+                continue;
+            }
             out.push_back(std::move(s));
         }
     } catch (...) {
@@ -1325,65 +1264,29 @@ bool unionRelease(std::string_view flowId,
         return false;
     }
 
-    // 官方 GameStatus.prepareArea.a(int,boolean,boolean) 的释放体
-    nlohmann::json body = {
-        {"uuid", std::string(lpUuid)},
-        {"ugid", pkgName},
-        {"utoken", ""},
-        {"flow_id", std::string(flowId)},
-        {"dev_id", std::string(deviceId)},
-        {"type", kickRunning ? 1 : 0},
-        {"session_id", ""},
-    };
-    const std::string bodyJson = body.dump();
-
-    const std::string path = "/v3/union/release";
-    const auto md5Bytes = md5Raw(bodyJson);
-    const std::string bodyMd5 = base64Encode(md5Bytes.data(), md5Bytes.size());
-
-    std::map<std::string, std::string> params = {
-        {"AccessKey", kUnionAccessKey},
-        {"AppId", kUnionAppID},
-        {"BizId", kUnionBizID},
-        {"Format", "JSON"},
-        {"SignatureMethod", "HMAC-SHA1"},
-        {"SignatureNonce", "sig_" + std::to_string(unixMillisNow() / 1000)},
-        {"SignatureVersion", "1.1"},
-        {"Timestamp", std::to_string(unixMillisNow())},
-        {"Version", "2020-11-01"},
-    };
-    std::string canonical;
-    for (const auto& [k, v] : params) {
-        if (!canonical.empty()) canonical.push_back('&');
-        canonical += k;
-        canonical.push_back('=');
-        canonical += urlEncodeStrict(v);
-    }
-    const std::string stringToSign = "POST&" + urlEncodeStrict(path) + "&" +
-                                     urlEncodeStrict(bodyMd5) + "&" +
-                                     urlEncodeStrict(canonical);
-    const auto mac = hmacSha1Raw(std::string(kUnionSecretKey) + "&", stringToSign);
-    params["Signature"] = base64Encode(mac.data(), mac.size());
-
-    static constexpr std::array<const char*, 10> kOrderedKeys = {
-        "AccessKey", "AppId", "BizId", "Format", "SignatureMethod",
-        "SignatureNonce", "SignatureVersion", "Timestamp", "Version", "Signature",
-    };
-    std::string url = std::string(kUnionReleaseURL) + "?";
-    for (size_t i = 0; i < kOrderedKeys.size(); ++i) {
-        if (i > 0) url.push_back('&');
-        const char* k = kOrderedKeys[i];
-        url += k;
-        url.push_back('=');
-        url += urlEncodeSlashSafe(params[k]);
-    }
+    const auto req =
+        buildSignedUnionReleaseRequest(flowId, lpUuid, deviceId, pkgName, kickRunning);
 
     long httpCode = 0;
     std::string resp;
     CURLcode curlCode = CURLE_OK;
     std::string transportErr;
-    if (!curlPostJson(url, bodyJson, "okhttp/3.12.0", false, std::max<long>(1L, timeoutSec),
-                      httpCode, resp, curlCode, &transportErr, cancel)) {
+    const long safeTimeout = std::max<long>(1L, timeoutSec);
+    bool ok = curlPostJson(req.url, req.bodyJson, "okhttp/3.12.0", false, safeTimeout,
+                           httpCode, resp, curlCode, &transportErr, cancel);
+    auto wasCancelled = [&]() {
+        return curlCode == CURLE_ABORTED_BY_CALLBACK ||
+               (cancel && cancel->load(std::memory_order_relaxed));
+    };
+    if (!ok && !wasCancelled() &&
+        (curlCode == CURLE_PEER_FAILED_VERIFICATION ||
+         curlCode == CURLE_SSL_CACERT_BADFILE ||
+         curlCode == CURLE_SSL_CONNECT_ERROR)) {
+        logWarn("union-release TLS verify failed (" + transportErr + "), retrying insecure fallback");
+        ok = curlPostJson(req.url, req.bodyJson, "okhttp/3.12.0", true, safeTimeout,
+                          httpCode, resp, curlCode, &transportErr, cancel);
+    }
+    if (!ok) {
         if (errOut) *errOut = "union release request failed: " + transportErr;
         return false;
     }
@@ -1465,10 +1368,14 @@ bool dialFetchPoints(std::string_view lpUuid,
     const nlohmann::json body = env.contains("body") && env["body"].is_object()
                                     ? env["body"]
                                     : nlohmann::json::object();
-    std::string clientIp;
-    if (body.contains("client_info") && body["client_info"].is_object()) {
-        clientIp = body["client_info"].value("ip_address", "");
-    }
+    const nlohmann::json ci = body.contains("client_info") && body["client_info"].is_object()
+                                  ? body["client_info"]
+                                  : nlohmann::json::object();
+    const std::string clientIp = ci.value("ip_address", "");
+    const std::string clientIsp = ci.value("isp", "");
+    const std::string clientCountry = ci.value("country", "");
+    const std::string clientProvince = ci.value("province", "");
+    const std::string clientCity = ci.value("city", "");
     if (clientInfoOut) *clientInfoOut = clientIp;
     if (!body.contains("dial_points") || !body["dial_points"].is_array()) {
         if (errOut) *errOut = "dialpoints: missing dial_points";
@@ -1480,16 +1387,14 @@ bool dialFetchPoints(std::string_view lpUuid,
         s.clientIp = clientIp;
         s.areaType = p.value("area_type", 0);
         s.idc = p.value("idc", 0);
-        s.isp = p.value("dial_isp", "");
+        // 官方 qualityReport/collection/e.java 写的是客户端运营商 client_info.isp
+        s.isp = !clientIsp.empty() ? clientIsp : p.value("dial_isp", "");
         s.rttWsUrl = p.value("rtt_ws_url", "");
         s.rttPingUrl = p.value("rtt_ping_address", "");
         if (s.rttWsUrl.empty() && s.rttPingUrl.empty()) continue;
-        if (body.contains("client_info") && body["client_info"].is_object()) {
-            const auto& ci = body["client_info"];
-            s.country = ci.value("country", "");
-            s.province = ci.value("province", "");
-            s.city = ci.value("city", "");
-        }
+        s.country = clientCountry;
+        s.province = clientProvince;
+        s.city = clientCity;
         out.push_back(std::move(s));
     }
     return !out.empty();
@@ -1525,7 +1430,7 @@ std::vector<DialSample> dialProbe(std::vector<DialSample> points,
         int port = 0;
         if (!resolveDialEndpoint(p, host, port)) {
             p.rtt95 = kDialFailMs;
-            p.ts = unixMillisNow();
+            p.ts = unixMillisNow() / 1000;
             logWarn("[Dial] area=" + std::to_string(p.areaType) + " idc=" + std::to_string(p.idc) +
                     " invalid endpoint p95=999ms");
             return;
@@ -1537,7 +1442,7 @@ std::vector<DialSample> dialProbe(std::vector<DialSample> points,
         struct in_addr addr{};
         if (!resolveHostIpv4(host, addr, &lastErr)) {
             p.rtt95 = kDialFailMs;
-            p.ts = unixMillisNow();
+            p.ts = unixMillisNow() / 1000;
             logWarn("[Dial] area=" + std::to_string(p.areaType) + " idc=" + std::to_string(p.idc) +
                     " " + host + ":" + std::to_string(port) + " p95=999ms err=" + lastErr);
             return;
@@ -1571,7 +1476,7 @@ std::vector<DialSample> dialProbe(std::vector<DialSample> points,
         }
 #endif
         p.rtt95 = dialP95(std::move(samples));
-        p.ts = unixMillisNow();
+        p.ts = unixMillisNow() / 1000;
         if (p.rtt95 < kDialFailMs) {
             logInfo("[Dial] area=" + std::to_string(p.areaType) + " idc=" + std::to_string(p.idc) +
                     " " + host + ":" + std::to_string(port) + " p95=" +
@@ -1625,6 +1530,7 @@ int dialPrewarm(std::string_view lpUuid,
     logInfo("[Dial] prewarm skipped (curl disabled)");
     return 0;
 #else
+    auto cache = loadDialCache(cachePath);
     std::string clientIp;
     std::string err;
     std::vector<DialSample> points;
@@ -1635,6 +1541,12 @@ int dialPrewarm(std::string_view lpUuid,
     if (cancel && cancel->load()) {
         return 0;
     }
+    const int64_t nowSec = unixMillisNow() / 1000;
+    if (shouldSkipDialProbe(cache, points, clientIp, nowSec)) {
+        logInfo("[Dial] prewarm skipped (cooldown active for " + clientIp +
+                ", all " + std::to_string(points.size()) + " points failed recently)");
+        return 0;
+    }
     logInfo("[Dial] prewarm points=" + std::to_string(points.size()) +
             " clientIp=" + clientIp);
     auto probed = dialProbe(std::move(points), kDialAttemptsDefault, kDialTimeoutMs, cancel,
@@ -1642,17 +1554,17 @@ int dialPrewarm(std::string_view lpUuid,
     if (cancel && cancel->load()) {
         return 0;
     }
-    auto cache = loadDialCache(cachePath);
     cache = mergeDialCache(std::move(cache), probed);
     if (!saveDialCache(cachePath, cache)) {
         logWarn(std::string("[Dial] prewarm cache save failed: ") + cachePath);
         return 0;
     }
-    int bestScore = kDialScoreNoData;
-    const int bestArea = pickPreferredArea(cache, unixMillisNow(), &bestScore);
+    int reachable = 0;
+    for (const auto& s : probed) {
+        if (s.rtt95 > 0 && s.rtt95 < kDialFailMs) ++reachable;
+    }
     logInfo("[Dial] prewarm done entries=" + std::to_string(cache.size()) +
-            " bestArea=" + std::to_string(bestArea) +
-            " score=" + std::to_string(bestScore));
+            " reachable=" + std::to_string(reachable) + "/" + std::to_string(probed.size()));
     return static_cast<int>(cache.size());
 #endif
 }

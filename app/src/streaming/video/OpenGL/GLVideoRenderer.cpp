@@ -109,8 +109,9 @@ static void check_shader(GLuint handle) {
 }
 
 static bool use_core_shaders() {
-    char* version = (char*)glGetString(GL_SHADING_LANGUAGE_VERSION);
-    return version[0] == '3' || version[0] == '4';
+    const char* version =
+        reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+    return version != nullptr && (version[0] == '3' || version[0] == '4');
 }
 
 GLVideoRenderer::~GLVideoRenderer() {
@@ -240,10 +241,6 @@ void GLVideoRenderer::bindTexture(int id) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-#if !defined(USE_GLES2)
-    float borderColorInternal[] = {borderColor[id], 0.0f, 0.0f, 1.0f};
-    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColorInternal);
-#endif
     textureWidth[id] = m_frame_width / currentPlanes[id][1];
     textureHeight[id] = m_frame_height / currentPlanes[id][2];
     glTexImage2D(GL_TEXTURE_2D, 0, currentPlanes[id][3], textureWidth[id], textureHeight[id],
@@ -273,17 +270,11 @@ void GLVideoRenderer::checkAndInitialize(int width, int height,
 void GLVideoRenderer::checkAndUpdateScale(int width, int height,
                                           AVFrame* frame) {
     bool textureLayoutChanged =
+        (m_texture_id[0] == 0) ||
         (m_frame_width != frame->width) ||
         (m_frame_height != frame->height) ||
         (m_screen_width != width) ||
         (m_screen_height != height);
-
-#if !defined(__PSV__)
-    // Some GLES implementations historically needed this refresh. Recreating
-    // all YUV textures every frame is prohibitively expensive on Vita, so keep
-    // them stable until the frame or viewport geometry actually changes.
-    textureLayoutChanged = textureLayoutChanged || !use_core_shaders();
-#endif
 
     if (textureLayoutChanged) {
         m_frame_width = frame->width;
@@ -360,7 +351,7 @@ void GLVideoRenderer::draw(NVGcontext* vg, int width, int height,
     glUseProgram(m_shader_program);
     checkAndUpdateScale(width, height, frame);
 
-    glClearColor(1, 1, 0, 1);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     for (int i = 0; i < currentFrameTypePlanesNum; i++) {
@@ -387,6 +378,9 @@ void GLVideoRenderer::draw(NVGcontext* vg, int width, int height,
                         textureHeight[i], currentPlanes[i][4], currentFormat, image);
         glActiveTexture(GL_TEXTURE0);
     }
+#if !defined(USE_GLES2)
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 

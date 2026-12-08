@@ -4,29 +4,39 @@ plugins {
 
 def buildWithCMake = project.hasProperty('BUILD_WITH_CMAKE');
 
+// vcpkg dependencies are built per ABI by scripts/build-android-apk.ps1 (or a
+// manual `vcpkg install`). The install root is selected in app/jni/CMakeLists.txt
+// because Gradle passes one shared argument list to every ABI.
+def vcpkgManifestDir = new File(project.projectDir, "jni").canonicalPath.replace("\\", "/")
+
 android {
     namespace = "com.borealis.demo"
     compileSdkVersion 35
-    ndkVersion "29.0.14206865"
+    ndkVersion "28.2.13676358"
     defaultConfig {
+        applicationId "ru.xitrix.Moonlight"
         minSdkVersion 21
         targetSdkVersion 35
-        versionCode 2
-        versionName "1.6.0"
+        versionCode 3
+        versionName "0.4.13"
         externalNativeBuild {
             ndkBuild {
                 arguments "APP_PLATFORM=android-21"
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
             cmake {
-                arguments "-DANDROID_PLATFORM=android-21", "-DANDROID_STL=c++_static"
+                arguments "-DANDROID_PLATFORM=android-21", "-DANDROID_STL=c++_static", "-DANDROID_ARM_NEON=ON",
+                        "-DVCPKG_MANIFEST_DIR=${vcpkgManifestDir}",
+                        "-DVCPKG_HOST_TRIPLET=x64-windows"
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
         }
     }
     packaging {
         jniLibs {
-            useLegacyPackaging false
+            // minSdk 21: Android 5.0/5.1 cannot mmap .so straight out of the APK, so the
+            // libraries must still be extracted at install time.
+            useLegacyPackaging true
             excludes.add("**/libEGL_angle.so")
             excludes.add("**/libGLESv2_angle.so")
             pickFirsts.add("**/*.so")

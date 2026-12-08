@@ -45,16 +45,27 @@ struct PadInfo {
     std::string vpadCert;
 };
 
+struct SpareResourceAddress {
+    std::string ipv4;
+    int basePort = 0;
+    std::string ipv6;
+    std::string domain;
+    int addressType = 0;
+};
+
 struct GameResource {
     std::string ipv4;
     std::string ipv6;
+    std::string domain;
     int basePort = 0;
     std::string aSessionId;
     std::string vSessionId;
     std::string cSessionId;
     std::vector<PadInfo> vpadInfo;
     int vpadTotal = 0;
+    std::vector<SpareResourceAddress> spareAddresses;
     std::map<std::string, uint64_t> ports;
+    std::string region;
 };
 
 struct HeartbeatRsp {

@@ -136,34 +136,35 @@ def build_manifest(
     version = m.group(1)
     filename = asset_name(tag)
     raw_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    compressed_encoding = "zstd" if compressed_ext == ".zst" else "gzip"
     compressed_name = f"{filename}{compressed_ext}"
     primary_url = f"https://{domain}/releases/{tag}/{compressed_name}"
-    gh_raw_url = f"https://github.com/{repo}/releases/download/{tag}/{filename}"
+    gh_compressed_url = f"https://github.com/{repo}/releases/download/{tag}/{compressed_name}"
 
     mirrors: list[dict[str, object]] = [
         {
             "name": "Cloudflare CDN (主节点 · 压缩)",
             "url": primary_url,
-            "encoding": "zstd" if compressed_ext == ".zst" else "gzip",
+            "encoding": compressed_encoding,
             "download_size": len(compressed_bytes),
         },
         {
-            "name": "GitHub 加速节点 1 (gh-proxy)",
-            "url": f"https://gh-proxy.com/{gh_raw_url}",
-            "encoding": "raw",
-            "download_size": len(raw_bytes),
+            "name": "GitHub 加速节点 1 (gh-proxy · 压缩)",
+            "url": f"https://gh-proxy.com/{gh_compressed_url}",
+            "encoding": compressed_encoding,
+            "download_size": len(compressed_bytes),
         },
         {
-            "name": "GitHub 加速节点 2 (ghproxy.net)",
-            "url": f"https://ghproxy.net/{gh_raw_url}",
-            "encoding": "raw",
-            "download_size": len(raw_bytes),
+            "name": "GitHub 加速节点 2 (ghproxy.net · 压缩)",
+            "url": f"https://ghproxy.net/{gh_compressed_url}",
+            "encoding": compressed_encoding,
+            "download_size": len(compressed_bytes),
         },
         {
-            "name": "GitHub 官方直连",
-            "url": gh_raw_url,
-            "encoding": "raw",
-            "download_size": len(raw_bytes),
+            "name": "GitHub 官方直连 (压缩)",
+            "url": gh_compressed_url,
+            "encoding": compressed_encoding,
+            "download_size": len(compressed_bytes),
         },
     ]
     if extra_mirrors:

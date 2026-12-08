@@ -79,6 +79,7 @@ struct AppConfig {
     bool gyroInvertY = false;
     bool dualPadAuto = true;       // true=自动双手柄(双无线或掌机+外接自动分1P/2P), false=单人(全合并为1P)
     bool autoCheckUpdate = true;
+    int uiScalePercent = 0;        // 0=自动, 75..200=手动缩放百分比
     std::string ignoredUpdateVersion;
 };
 
@@ -104,6 +105,9 @@ int normalizeGyroTarget(int target);
 
 /// 归一化陀螺仪灵敏度百分比（限制在 25..300）。
 int normalizeGyroSensitivity(int percent);
+
+/// 归一化 UI 缩放百分比（0=自动，非零限制在 75..200）。
+int normalizeUiScalePercent(int percent);
 
 inline bool isGameXboxAbxy(int mode) {
     return normalizeAbxyLayoutMode(mode) != AppConfig::kAbxySwitch;

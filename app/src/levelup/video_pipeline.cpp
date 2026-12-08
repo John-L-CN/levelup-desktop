@@ -5,14 +5,25 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
 
 #if !defined(LEVELUP_HOST_TEST)
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#if defined(PLATFORM_ANDROID)
+#include <libavcodec/jni.h>
+#include <libavutil/mem.h>
+#endif
 }
+#if defined(PLATFORM_ANDROID)
+#include <SDL3/SDL.h>
+#include <jni.h>
+#include <mutex>
+#endif
 #include "AVFrameHolder.hpp"
 #if !defined(__SWITCH__)
 #include "FFmpegVideoDecoderPlatformHelpers.hpp"
@@ -20,6 +31,89 @@ extern "C" {
 #include "FFmpegVideoDecoderLinuxHelpers.hpp"
 #endif
 #endif
+#endif
+
+#if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_ANDROID)
+namespace {
+
+void ensureAndroidFFmpegJavaVm() {
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        if (av_jni_get_java_vm(nullptr) != nullptr) {
+            return;
+        }
+        if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) {
+            JavaVM* vm = nullptr;
+            if (env->GetJavaVM(&vm) == JNI_OK && vm != nullptr) {
+                av_jni_set_java_vm(vm, nullptr);
+            }
+        }
+    });
+}
+
+std::vector<uint8_t> extractAnnexBH264ParamSets(const uint8_t* data, size_t len) {
+    std::vector<uint8_t> extradata;
+    levelup::video::forEachAnnexBNalu(
+        data, len, [&](uint8_t nalType, const uint8_t* nalu, size_t naluLen) {
+            if ((nalType == 7 || nalType == 8) && naluLen > 0) {
+                static constexpr uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+                extradata.insert(extradata.end(), kStartCode, kStartCode + 4);
+                extradata.insert(extradata.end(), nalu, nalu + naluLen);
+            }
+            return true;
+        });
+    return extradata;
+}
+
+bool shouldUseAndroidMediaCodec() {
+    const char* env = std::getenv("LEVELUP_ANDROID_MEDIACODEC");
+    if (env != nullptr && env[0] != '\0') {
+        const char c = env[0];
+        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+    return true;
+}
+
+} // namespace
+#endif
+
+#if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_DESKTOP) && defined(__linux__)
+namespace {
+
+// FFmpeg only reaches the V4L2 mem2mem VPU decoders (Raspberry Pi, Amlogic,
+// Rockchip, Allwinner, ...) by codec *name*; avcodec_find_decoder(AV_CODEC_ID_H264)
+// always returns the software decoder. On ARM Linux boards that wrapper is the
+// only usable hardware path, because VAAPI/CUDA/VDPAU do not exist there
+// (see FFmpegVideoDecoderLinuxHelpers.cpp).
+//
+//   LEVELUP_H264_DECODER=<name>   force a specific hardware decoder (h264_rkmpp, ...)
+//   LEVELUP_H264_V4L2M2M=0        opt out of the ARM default
+const char* linuxHardwareDecoderName() {
+    const char* forced = std::getenv("LEVELUP_H264_DECODER");
+    if (forced != nullptr && forced[0] != '\0') {
+        return forced;
+    }
+    return "h264_v4l2m2m";
+}
+
+bool linuxHardwareDecoderWanted() {
+    const char* forced = std::getenv("LEVELUP_H264_DECODER");
+    if (forced != nullptr && forced[0] != '\0') {
+        return true;
+    }
+    const char* optOut = std::getenv("LEVELUP_H264_V4L2M2M");
+    if (optOut != nullptr && optOut[0] != '\0') {
+        const char c = optOut[0];
+        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+#if defined(__aarch64__) || defined(__arm__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+} // namespace
 #endif
 
 namespace levelup::video {
@@ -483,6 +577,9 @@ void VideoPipeline::decodeLoop() {
     AVFrame* hwTransferScratch = av_frame_alloc();
     std::vector<uint8_t> paddedBuf;
     std::vector<uint8_t> curSps;
+#if defined(PLATFORM_ANDROID)
+    std::vector<uint8_t> curExtradata;
+#endif
     int64_t ptsCounter = 0;
     uint64_t decodeEmaUs = 0;
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
@@ -491,6 +588,11 @@ void VideoPipeline::decodeLoop() {
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
     ffmpeg::decoder::LinuxHardwareState linuxHwState{};
     bool linuxHwFailed = false;
+    bool linuxV4l2Failed = false;
+#elif defined(PLATFORM_ANDROID)
+    bool androidMediaCodecFailed = false;
+    bool androidMediaCodecNoLowDelay = false;
+    bool usingAndroidMediaCodec = false;
 #endif
 
     auto closeCodec = [&]() {
@@ -529,7 +631,33 @@ void VideoPipeline::decodeLoop() {
 
     std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
         closeCodec();
-        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        const AVCodec* codec = nullptr;
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        bool viaLinuxHardwareDecoder = false;
+        if (!linuxV4l2Failed && linuxHardwareDecoderWanted()) {
+            const char* hwDecoderName = linuxHardwareDecoderName();
+            codec = avcodec_find_decoder_by_name(hwDecoderName);
+            viaLinuxHardwareDecoder = (codec != nullptr);
+            if (!viaLinuxHardwareDecoder) {
+                logInfo(std::string("[Video] hardware H.264 decoder '") + hwDecoderName +
+                        "' is not present in this FFmpeg build; using software H.264");
+            }
+        }
+#elif defined(PLATFORM_ANDROID)
+        usingAndroidMediaCodec = false;
+        if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec()) {
+            ensureAndroidFFmpegJavaVm();
+            codec = avcodec_find_decoder_by_name("h264_mediacodec");
+            usingAndroidMediaCodec = (codec != nullptr);
+            if (!usingAndroidMediaCodec) {
+                logWarn("[Video] h264_mediacodec is not present in this FFmpeg build; falling back to software H.264");
+                androidMediaCodecFailed = true;
+            }
+        }
+#endif
+        if (codec == nullptr) {
+            codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        }
         if (!codec) {
             logError("[Video] AV_CODEC_ID_H264 decoder not found");
             return false;
@@ -538,7 +666,16 @@ void VideoPipeline::decodeLoop() {
         if (!codecCtx) {
             return false;
         }
-        codecCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT | AV_CODEC_FLAG_LOW_DELAY;
+        codecCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
+#if defined(PLATFORM_ANDROID)
+        if ((usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) || !usingAndroidMediaCodec) {
+            if (usingAndroidMediaCodec) {
+                codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            }
+        }
+#else
+        codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+#endif
         codecCtx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL | AV_CODEC_FLAG2_FAST;
         codecCtx->width = w;
         codecCtx->height = h;
@@ -579,20 +716,47 @@ void VideoPipeline::decodeLoop() {
         }
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
         ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
-        if (!hwDeviceCtx && !linuxHwFailed) {
-            const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
-            if (err < 0) {
-                logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
-                hwDeviceCtx = nullptr;
+        if (viaLinuxHardwareDecoder) {
+            // The V4L2 mem2mem wrapper decodes on the VPU and hands back NV12 in
+            // system memory, which GLVideoRenderer already uploads directly
+            // (it honours frame->linesize through GL_UNPACK_ROW_LENGTH).
+            codecCtx->thread_type = FF_THREAD_SLICE;
+            codecCtx->thread_count = 1;
+            codecCtx->pix_fmt = AV_PIX_FMT_NV12;
+        } else {
+            if (!hwDeviceCtx && !linuxHwFailed) {
+                const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
+                if (err < 0) {
+                    logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
+                    hwDeviceCtx = nullptr;
+                }
+            }
+            if (hwDeviceCtx && !linuxHwFailed) {
+                codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+                ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
+                codecCtx->thread_type = FF_THREAD_FRAME;
+                codecCtx->thread_count = 1;
+            } else {
+                codecCtx->thread_type = FF_THREAD_SLICE;
+                codecCtx->thread_count = 4;
             }
         }
-        if (hwDeviceCtx && !linuxHwFailed) {
-            codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
-            ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
+#elif defined(PLATFORM_ANDROID)
+        if (usingAndroidMediaCodec) {
+            if (!curExtradata.empty()) {
+                codecCtx->extradata = static_cast<uint8_t*>(
+                    av_mallocz(curExtradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+                if (codecCtx->extradata != nullptr) {
+                    std::memcpy(codecCtx->extradata, curExtradata.data(), curExtradata.size());
+                    codecCtx->extradata_size = static_cast<int>(curExtradata.size());
+                }
+            }
+            // ByteBuffer mode (no Surface): outputs CPU NV12/YUV420P frames for GLVideoRenderer.
             codecCtx->thread_type = FF_THREAD_FRAME;
             codecCtx->thread_count = 1;
         } else {
-            codecCtx->thread_type = FF_THREAD_SLICE;
+            // Software fallback on Android: frame threading scales across cores on 1-slice streams.
+            codecCtx->thread_type = FF_THREAD_FRAME;
             codecCtx->thread_count = 4;
         }
 #else
@@ -606,7 +770,27 @@ void VideoPipeline::decodeLoop() {
             av_strerror(openErr, ebuf, sizeof(ebuf));
             logError(std::string("[Video] avcodec_open2 failed: ") + ebuf);
             closeCodec();
+#if defined(PLATFORM_ANDROID)
+            if (usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) {
+                logWarn("[Video] h264_mediacodec open failed with LOW_DELAY; retrying without LOW_DELAY");
+                androidMediaCodecNoLowDelay = true;
+                return openCodec(w, h);
+            }
+            if (usingAndroidMediaCodec && !androidMediaCodecFailed) {
+                logWarn("[Video] h264_mediacodec could not be opened; falling back to software H.264");
+                androidMediaCodecFailed = true;
+                usingAndroidMediaCodec = false;
+                return openCodec(w, h);
+            }
+#endif
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
+            if (viaLinuxHardwareDecoder) {
+                logWarn(std::string("[Video] ") + linuxHardwareDecoderName() +
+                        " could not be opened (no usable /dev/video* H.264 node?); "
+                        "falling back to software H.264");
+                linuxV4l2Failed = true;
+                return openCodec(w, h);
+            }
             if (hwDeviceCtx && !linuxHwFailed) {
                 linuxHwFailed = true;
                 closeHw();
@@ -617,6 +801,18 @@ void VideoPipeline::decodeLoop() {
         }
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
         zeroCopyActive = ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+#endif
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if (viaLinuxHardwareDecoder) {
+            logInfo(std::string("[Video] V4L2 hardware H.264 decoder active: ") +
+                    linuxHardwareDecoderName());
+        }
+#elif defined(PLATFORM_ANDROID)
+        if (usingAndroidMediaCodec) {
+            logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec (ByteBuffer)");
+        } else {
+            logInfo("[Video] Android software H.264 decoder active (FF_THREAD_FRAME, threads=4)");
+        }
 #endif
         logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
         return true;
@@ -644,8 +840,17 @@ void VideoPipeline::decodeLoop() {
 
         std::vector<uint8_t> sps;
         const bool hasSps = findFirstSpsNalu(item.annexb.data(), item.annexb.size(), sps);
+#if defined(PLATFORM_ANDROID)
+        if (hasSps) {
+            auto paramSets = extractAnnexBH264ParamSets(item.annexb.data(), item.annexb.size());
+            if (!paramSets.empty()) {
+                curExtradata = std::move(paramSets);
+            }
+        }
+#endif
         if (codecCtx && hasSps && !curSps.empty() && sps != curSps) {
             logInfo("[NVDEC] SPS changed; reopening decoder");
+            curSps = sps;
             closeCodec();
         }
 
@@ -799,6 +1004,13 @@ void VideoPipeline::decodeLoop() {
             triggerKeyFrameRequest();
         } else if (act == SelfHealPolicy::WatchdogAction::RebuildAndRequestKey) {
             logError("[NVDEC] rebuilding hardware decoder & requesting IDR after repeated failure");
+#if defined(PLATFORM_ANDROID)
+            if (usingAndroidMediaCodec && !m_firstFrameFired.load()) {
+                logWarn("[Video] h264_mediacodec failed before first frame; switching to software H.264");
+                androidMediaCodecFailed = true;
+                usingAndroidMediaCodec = false;
+            }
+#endif
             closeCodec();
             m_decoderResets.fetch_add(1);
             {

@@ -589,6 +589,21 @@ int main() {
         assert(sched.evaluate(205, out) == UiHapticScheduler::Action::None);
     }
 
+    // 12. RumbleSwitch overlay pause + forceZero clears active vibration state
+    {
+        RumbleSwitch rumble;
+        rumble.start();
+        rumble.setEnabled(true);
+        rumble.setStrengthPercent(100);
+        rumble.submit(RumbleEvent{1, 200, 200});
+        rumble.setOverlayPaused(true);
+        assert(!rumble.isActive());
+        rumble.forceZero();
+        assert(!rumble.isActive());
+        rumble.setOverlayPaused(false);
+        rumble.stop();
+    }
+
     std::cout << "test_m4_input_rumble: ALL PASSED\n";
     return 0;
 }

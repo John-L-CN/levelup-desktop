@@ -702,7 +702,8 @@ void idleGuardLoop() {
             if (g_uiHaptic.isDriving()) {
                 const int64_t rem = g_uiHaptic.remainingMs(steadyMs);
                 waitMs = static_cast<int>(std::max<int64_t>(1, rem));
-            } else if (!sessionActive) {
+            } else {
+                // Keep sweeping zeros both in lobby and while stream pause overlay is open.
                 idleGuardTick(wallMs);
                 waitMs = (wallMs < g_guardState.burstUntilMs) ? kBurstIntervalMs : kSteadyIntervalMs;
             }
@@ -884,6 +885,9 @@ void RumbleSwitch::forceZero() {
         std::lock_guard lock(m_mu);
         m_coalescers[0].submit(0, 0, nowMs);
         m_coalescers[1].submit(0, 0, nowMs);
+        m_lastLowSent[0] = m_lastLowSent[1] = 0.0f;
+        m_lastHighSent[0] = m_lastHighSent[1] = 0.0f;
+        m_lastResendMs[0] = m_lastResendMs[1] = 0;
     }
     m_cv.notify_one();
     applyHardwareVibration(0, 0.0f, 0.0f);
@@ -1010,6 +1014,11 @@ void RumbleSwitch::workerLoop() {
 }
 
 void RumbleSwitch::applyHardwareVibration(size_t playerIdx, float lowAmp, float highAmp) {
+    std::lock_guard hwLock(m_hwMu);
+    if ((lowAmp > 0.0f || highAmp > 0.0f) &&
+        (m_overlayPaused.load() || !m_running.load())) {
+        return;
+    }
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
     auto* hw = static_cast<SwitchVibrationState*>(m_hwState);
     if (!hw || playerIdx > 1) return;

@@ -250,6 +250,11 @@ std::vector<uint8_t> buildPasteTextPacket(std::string_view utf8Text) {
     return wrapPacket(inner, kTypeControl);
 }
 
+std::vector<uint8_t> buildImeModePacket(bool cloudIme) {
+    const uint8_t mode = cloudIme ? 1 : 0;
+    return wrapPacket({0x00, 0x00, 0x00, 0x30, mode}, kTypeControl);
+}
+
 bool mapAsciiCharToVk(char ch, AsciiKeyStroke& out) {
     const unsigned char u = static_cast<unsigned char>(ch);
     if (u >= 'a' && u <= 'z') {

@@ -87,21 +87,37 @@ g++ -std=c++20 -DLEVELUP_NO_CURL -DLEVELUP_NO_RTC -Iapp/src -Ibuild/deps/switch/
 
 ### 发布（GitHub Releases）
 
-**Release 页只保留最新一版，且只有一个资产，文件名带版本号：`LevelUp-NX-vX.Y.Z.nro`。**
+**Release 页只保留最新一版，且仅包含当版安装包及 OTA 压缩包：`LevelUp-NX-vX.Y.Z.nro` 与 `LevelUp-NX-vX.Y.Z.nro.zst`。**
 
 本仓库是 Switch 1 单平台客户端，上游 `XITRIX/Moonlight-Switch` 的 "All Builds" 多平台产物（Android APK/IPA、Linux AppImage·deb·rpm·tar.gz、macOS、PSVita、SteamOS、Switch2、Windows 以及 100MB 的 Debug ELF）**与本项目无关，已从全部历史 Release 中删除，也不要再加回来**（每份约 860 MB，只会让下载页变乱）。v0.1.2～v0.1.7 的旧 Release 与对应 tag 已一并清理，只留当前版本。
 
 ```bash
-# 打包（只产出 LevelUp-NX-v0.2.0.nro）
+# 打包（产出 LevelUp-NX-v0.2.0.nro）
 python scripts/ci/collect_release.py v0.2.0 build/switch dist
 
-# 发布：创建/复用 tag 对应 Release → 删除所有其它资源 → 上传 LevelUp-NX-v0.2.0.nro → 校验只剩这一个文件
+# 发布：创建/复用 tag 对应 Release → 删除所有其它资源 → 上传 LevelUp-NX-v0.2.0.nro 与 .nro.zst → 校验只剩这两个文件
 python scripts/ci/publish_release.py --tag v0.2.0 --apply
 ```
 
 `publish_release.py` 的凭据取自 git 凭据管理器（`git credential fill`），不在任何文件里存 PAT；不带 `--apply` 时只做 dry-run；`--nro` 省略则自动取 `build/switch/` 下最新的 `LevelUp-NX*.nro`。打包逻辑有单测覆盖：`python -m unittest discover -s scripts/ci`。
 
 ### 变更记录
+
+#### v0.4.15（2026-12-08，**正式版 / stable**）
+
+- **网络体验优化**：
+  - 优化云端节点连接、线路备用切换与退出释放稳定性，减少连接异常与无效等待。
+- **界面问题修复**：
+  - 修复游戏内暂停菜单状态栏内容过长时的显示溢出问题。
+  - 修复大厅游戏封面选中缩放动画时的文字抖动，优化选中高亮效果。
+
+#### v0.4.14（2026-12-07，**正式版 / stable**）
+
+- **新增半透明内置虚拟键盘与云端中/英输入法切换**：
+  - 串流时支持呼出高通透半透明内置虚拟键盘，手柄（十字键 / 左摇杆 + 快捷键）与触屏均可直接操作，底部快捷键说明配备独立高对比度底条，透视画面的同时清晰易读。
+  - 接入云端中/英文输入法切换，按 `R` 或点击「中/英」即可在云端直接切换中文输入。
+- **修复长按按键与暂停菜单时的异常持续震动**：
+  - 修复部分场景下长按手柄按键或打开游戏内暂停菜单后手柄持续震动不停止的问题。
 
 #### v0.4.13（2026-12-05，**正式版 / stable**）
 

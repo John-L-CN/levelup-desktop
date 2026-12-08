@@ -1283,6 +1283,8 @@ void SwitchInputBridge::workerLoop() {
     int64_t lastSendMs1 = 0;
     int64_t lastSendMs2 = 0;
     bool wasP2Sending = false;
+    int64_t comboStartMs = 0;
+    bool comboFired = false;
     auto nextTick = std::chrono::steady_clock::now();
 
     while (m_running.load()) {
@@ -1290,6 +1292,40 @@ void SwitchInputBridge::workerLoop() {
         if (!m_paused.load()) {
             GamepadState cur1{};
             readDesktopGamepad(0, cur1);
+
+            const bool backStartHeld =
+                (cur1.buttons & (levelup::input::kPadBack | levelup::input::kPadStart)) ==
+                (levelup::input::kPadBack | levelup::input::kPadStart);
+            const bool allFourHeld =
+                backStartHeld &&
+                (cur1.buttons & (levelup::input::kPadLB | levelup::input::kPadRB)) ==
+                    (levelup::input::kPadLB | levelup::input::kPadRB);
+
+            if (backStartHeld) {
+                if (comboStartMs == 0) {
+                    comboStartMs = nowMs;
+                }
+                const bool heldLongEnough = (nowMs - comboStartMs) >= 400;
+                if ((allFourHeld || heldLongEnough) && !comboFired) {
+                    comboFired = true;
+                    OverlayComboFn cb;
+                    {
+                        std::lock_guard<std::mutex> lk(m_cbMu);
+                        cb = m_overlayCb;
+                    }
+                    if (cb) {
+                        cb();
+                    }
+                }
+                if (allFourHeld || comboFired) {
+                    cur1.buttons &= ~static_cast<uint16_t>(
+                        levelup::input::kPadLB | levelup::input::kPadRB |
+                        levelup::input::kPadBack | levelup::input::kPadStart);
+                }
+            } else {
+                comboStartMs = 0;
+                comboFired = false;
+            }
 
             GamepadState cur2{};
             const bool p2Connected = m_dualPadAuto.load() && readDesktopGamepad(1, cur2);

@@ -148,6 +148,7 @@ class RumbleSwitch {
     void applyHardwareVibration(size_t playerIdx, float lowAmp, float highAmp);
 
     mutable std::mutex m_mu;
+    mutable std::mutex m_hwMu; // Serializes HID vibration writes against forceZero/overlay pause
     std::condition_variable m_cv;
     RumbleCoalescer m_coalescers[2];
     std::atomic<bool> m_running{false};

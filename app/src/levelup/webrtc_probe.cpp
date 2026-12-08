@@ -8,11 +8,16 @@
 
 #include <borealis.hpp>
 #include <curl/curl.h>
+#if defined(USE_MBEDTLS_CRYPTO)
 #include <mbedtls/ssl.h>
 #include <mbedtls/version.h>
 #ifdef __SWITCH__
 static_assert(MBEDTLS_VERSION_MAJOR >= 3,
               "LevelUp Switch 1 build must use MbedTLS 3.x headers, not portlibs 2.x");
+#endif
+#elif defined(USE_OPENSSL_CRYPTO)
+#include <openssl/crypto.h>
+#include <openssl/opensslv.h>
 #endif
 #include <nlohmann/json.hpp>
 #include <rtc/rtc.hpp>
@@ -46,9 +51,13 @@ namespace levelup {
     auto ws = std::make_shared<rtc::WebSocket>(wsCfg);
     (void)ws;
 
+#if defined(USE_MBEDTLS_CRYPTO)
     mbedtls_ssl_context sslCtx;
     mbedtls_ssl_init(&sslCtx);
     mbedtls_ssl_free(&sslCtx);
+#elif defined(USE_OPENSSL_CRYPTO)
+    (void)OpenSSL_version(OPENSSL_VERSION);
+#endif
 
     CURL* curl = curl_easy_init();
     if (curl) {
@@ -105,7 +114,11 @@ void logWebRtcBuildProbe() {
     const bool hasRemb = sdp.find("rtcp-fb:96 goog-remb") != std::string::npos;
 
     nlohmann::json probeJson = {
+#if defined(USE_MBEDTLS_CRYPTO)
         {"mbedtls", MBEDTLS_VERSION_STRING},
+#elif defined(USE_OPENSSL_CRYPTO)
+        {"openssl", OpenSSL_version(OPENSSL_VERSION)},
+#endif
         {"curl", curl_version() ? curl_version() : "unknown"},
         {"h264HighProfile", hasHighProfile},
         {"rtcpFbNack", hasNack},

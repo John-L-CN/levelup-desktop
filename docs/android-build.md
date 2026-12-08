@@ -1,0 +1,85 @@
+# Android 构建（armeabi-v7a / 32 位）
+
+本仓库的 Android 产物来自 `app/platforms/android-project`（borealis 的 SDL3 Android 工程），
+由仓库根的 CMake 工程交叉编译出 `libMoonlight.so` + `libSDL3.so`。
+
+当前交付形态：
+
+| 项 | 值 |
+|---|---|
+| applicationId | `ru.xitrix.Moonlight` |
+| 应用名 | LevelUP |
+| ABI | `armeabi-v7a` + `arm64-v8a`（universal APK，32/64 位都装得上） |
+| minSdk | 21（Android 5.0）：5.0 / 5.1 / 6 / 7 / 8 / 9 / 15 均可装 |
+| targetSdk | 35 |
+| native API | `android-21`（与 minSdk 一致，依赖库也按 21 编译） |
+| native 打包 | `extractNativeLibs=true`（useLegacyPackaging）：5.0/5.1 不能直接从 APK 映射 .so |
+| JNI 入口 | `SDL_main`（libMoonlight.so，由 SDLActivity 加载） |
+
+> 只做 32 位 APK 装不上 Android 15：新机（小米/Pixel 等）多数是 **arm64-only**，`INSTALL_FAILED_NO_MATCHING_ABIS`
+> 就是「此应用与最新版安卓不兼容」最常见的真实原因。因此本工程同时打包两个 ABI。
+
+## 一键构建
+
+```powershell
+pwsh -File scripts/build-android-apk.ps1              # release（已签名）
+pwsh -File scripts/build-android-apk.ps1 -Variant debug
+pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg   # 复用 build/vcpkg-android-arm
+```
+
+产物：`dist-android/LevelUP-Android-v<版本>-armeabi-v7a-<variant>.apk`。
+release 变体在 Gradle 的 unsigned 包上用 `apksigner` 追加签名（默认用 `~/.android/debug.keystore`）。
+
+## 依赖链（本机实测）
+
+1. **host libromfs-generator**：仓库根的 `libromfs-generator.exe`，由
+   `extern/borealis/library/lib/extern/libromfs/generator` 用 MSVC 编译（脚本自动完成）。
+   Windows 上必须带 `.exe` 后缀，否则 cmd 无法执行。
+2. **vcpkg 交叉依赖**（每个 ABI 一套，装到 `build/vcpkg-android-api21` 与
+   `build/vcpkg-android-arm64-api21`）：curl 8.7.1 / ffmpeg 7.0.2 / jansson / libpng / opus /
+   expat / zstd / openssl 3.3.1。安装根由 `app/platforms/android-project/app/jni/CMakeLists.txt`
+   按 `ANDROID_ABI` 选择（Gradle 给所有 ABI 传同一份参数列表，无法在 Gradle 侧分支）。
+   vcpkg 仓库固定在 `extern/vcpkg` 子模块（需要完整历史，`git fetch --unshallow` 才能解析
+   manifest 里 2024 基线指定的端口版本）。
+3. **CMake/NDK**：Gradle 通过 `local.properties` 的 `cmake.dir` 指向 `tools/cmake`（CMake 4.5.1 +
+   Ninja），NDK 为 `28.2.13676358`，`ANDROID_PLATFORM=android-21`、`ANDROID_STL=c++_static`。
+   依赖装到 `build/vcpkg-android-api21`。
+
+## 与 Switch/桌面版的差异
+
+`app/src/levelup/**`（LevelUp 的 YT 云串流 / WebRTC / audren / HID / rumble / 自更新）直接依赖
+libnx，只适用于 Switch 与桌面构建。Android 构建因此固定：
+
+```cmake
+set(LEVELUP_ENABLE_WEBRTC OFF CACHE BOOL "" FORCE)   # app/platforms/android-project/app/jni/CMakeLists.txt
+```
+
+即 Android 版跑 Moonlight 主界面（主机发现 / 串流 / MediaCodec 硬解 / SDL 音频）。
+`CMakeLists.txt` 里保留了 `PLATFORM_ANDROID AND LEVELUP_ENABLE_WEBRTC` 分支：将来若把
+LevelUp 层移植到 Android（去掉 libnx 依赖），只需在
+`app/platforms/android-project/app/jni/vcpkg.json` 里补 `libdatachannel`（带 `srtp` 特性）与
+`nlohmann-json`，再把该选项打开。
+
+## 常见坑位
+
+- **启动报 `SDL C/Java version mismatch (expected 3.4.10, got 3.4.20)`**：`app/platforms/android-project`
+  里的 Java 层是旧 SDL3（3.4.10）的拷贝，而 `extern/borealis/library/lib/extern/SDL3` 子模块已升到
+  3.4.20，`SDLActivity.java` 顶部的 `SDL_MICRO_VERSION` 必须跟子模块的 `SDL_version.h` 对齐
+  （已改为 20）。升级 SDL3 子模块后要重新核对这三行常量。
+
+- **「此应用与最新版安卓不兼容」**（Android 14/15 实测）：64 位设备上只带 32 位库的 APK 会被系统直接拒绝，
+  这不是 minSdk/targetSdk 问题。必须同时提供 `arm64-v8a`。可用
+  `adb shell getprop ro.product.cpu.abilist` 确认设备 ABI 列表。
+- **`__memchr_chk` / `__sendto_chk` undefined**：vcpkg 端口默认按 API 28 编译并开启
+  `_FORTIFY_SOURCE`，而 `__memchr_chk`、`__sendto_chk` 这类 fortified 入口在 API 21 的 libc 里没有。
+  `extern/cmake/vcpkg-triplets/arm-neon-android.cmake` 已把 `VCPKG_CMAKE_SYSTEM_VERSION`
+  固定为 **21**（此时 NDK 改用 inline fortify，不再产生新的 `__*_chk` 调用；残余的
+  `__memcpy_chk` / `__FD_SET_chk` 等老符号 API 21 本来就有，已逐条比对确认）。
+  改这个 triplet 会触发依赖全量重编（约 22 分钟）。
+- **低版本无法加载 .so**：`useLegacyPackaging false` 生成的 APK 带 `extractNativeLibs=false`，
+  Android 5.0/5.1 不支持从 APK 直接映射共享库 → 启动即崩。现已固定 `useLegacyPackaging true`
+  （代价：APK 内 .so 压缩存放，体积从 ~31 MB 降到 ~20 MB，安装时解压）。
+- **`LibDataChannel` 找不到**：说明 `LEVELUP_ENABLE_WEBRTC` 被打开却没有依赖；Android 分支默认关闭。
+- **libromfs 生成器 launch 失败**：确认仓库根存在 `libromfs-generator.exe`，并且 `.cxx` 缓存里
+  `LIBROMFS_PREBUILT_GENERATOR` 指向带后缀的路径。
+- **32 位提示 CXX5202**：仅 Play 商店对 64 位的要求，侧载不受影响。
