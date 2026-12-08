@@ -292,6 +292,13 @@ class Settings : public Singleton<Settings> {
 #endif
     }
 
+    /// Android only: render MediaCodec output straight into the platform surface
+    /// (zero-copy) instead of copying NV12 frames back through the CPU for the
+    /// GL uploader. Set false to force the ByteBuffer path on devices where the
+    /// translucent GL overlay does not compose correctly.
+    void set_use_android_surface(bool direct) { m_use_android_surface = direct; }
+    [[nodiscard]] bool use_android_surface() const { return m_use_android_surface; }
+
     void set_keyboard_type(KeyboardType type) { m_keyboard_type = type; }
     [[nodiscard]] KeyboardType get_keyboard_type() const { return m_keyboard_type; }
 
@@ -377,6 +384,7 @@ class Settings : public Singleton<Settings> {
     int m_rumble_force = 100;
     int m_volume = 100;
     bool m_use_hw_decoding = true;
+    bool m_use_android_surface = true;
     KeyboardType m_keyboard_type = COMPACT;
     ButtonOverrideType m_overlay_system_button = ButtonOverrideType::NONE;
     ButtonOverrideType m_guide_system_button = ButtonOverrideType::NONE;
