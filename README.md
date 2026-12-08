@@ -122,6 +122,23 @@ python scripts/ci/publish_release.py --tag v0.2.0 --apply
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
 
+#### v0.4.16（2026-12-09，**正式版 / stable**）
+
+- **大厅设置新增「退出游戏」**：设置列表末尾独立分组「应用」里的红色按钮，点一下直接退出
+  （走 `Application::quit()` → 主循环返回 → `main.cpp` 统一收尾），不做二次确认。
+- **修复「按键翻转」按确认后瞬间变返回、直接退出菜单**：`setSwapInputKeys()` 是下一帧才按新映射
+  重算按键状态的，按着确认键（A）时切换映射，同一颗物理键下一帧就被判成「刚按下 B」→ 触发背面
+  的返回动作。现在改成「A/B/X/Y 四个动作键全部松开后」再生效（新增 `ui/input_swap_defer`），
+  串流暂停菜单里的按键布局也一并改掉（原来靠 `brls::delay(250)` 兜底，长按仍会误退出）。
+- **分类标签栏支持窄屏左右滚动**：640×480 / 800×600 这类小窗口（或分类很多时）标签条会超出可视宽度，
+  右侧的「我的收藏」「分类 N」被裁掉且手柄够不到。现在换分类时会把选中药丸自动滚到可视区中央，
+  分辨率/布局变化后重新居中（触摸拖拽与滚轮本来就能滚）。
+- **桌面端按物理分辨率决定每行列数**：Windows/Linux 原来被 auto UI 缩放把逻辑宽压在 ~1280，
+  大屏只是「整体放大」，每行恒 5 个游戏。现在桌面按 300px 的物理卡宽上限算列：
+  1080p → 6 列、1440p → 8 列、4K → 10 列（掌机 Switch 与 Android 沿用原 420px 口径，观感不变）。
+- **设备报文机型标识改为 `dxlinuxtv`**：`clientInfo` 的 `model` / `device` 与 `CGReqLaunchGame`
+  的 `deviceInfo.model` 统一上报 `dxlinuxtv`（键顺序、其余字段与签名向量均不变）。
+
 #### v0.4.15（2026-12-08，**正式版 / stable**）
 
 - **网络体验优化**：
