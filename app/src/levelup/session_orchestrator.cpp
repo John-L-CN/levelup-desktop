@@ -235,7 +235,7 @@ void SessionOrchestrator::stop() {
         }
         logInfo("[Session] stop(): rtc delivery stopped (tid=" +
                 std::to_string(static_cast<unsigned long long>(
-                    reinterpret_cast<uintptr_t>(pthread_self()))) +
+                    (uintptr_t)pthread_self())) +
                 ")");
     } catch (const std::exception& e) {
         logWarn(std::string("[Session] stop(): media teardown threw: ") + e.what());

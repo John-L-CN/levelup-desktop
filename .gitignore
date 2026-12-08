@@ -41,3 +41,11 @@ dist/
 *.nso
 *.log
 
+
+# Android build outputs and host toolchain staged for Gradle
+dist-android/
+dist-linux-*/
+dist-win*/
+libromfs-generator.exe
+tools/cmake/
+

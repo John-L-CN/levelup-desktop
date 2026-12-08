@@ -578,8 +578,13 @@ void LevelUpStreamView::startSession() {
     lcfg.vqFirst = m_cfg.vqFirst;
     lcfg.rumbleEnabled = m_cfg.rumbleEnabled;
     lcfg.rumbleStrengthPercent = m_cfg.rumbleStrength;
+#ifdef __SWITCH__
     lcfg.invertStickY = m_cfg.invertStickY;
     lcfg.swapAbXy = isGameXboxAbxy(m_cfg.abxyLayoutMode);
+#else
+    lcfg.invertStickY = false;
+    lcfg.swapAbXy = (m_cfg.abxyLayoutMode == AppConfig::kAbxyBothXbox);
+#endif
     lcfg.audioVolumePercent = m_cfg.audioVolume;
     lcfg.touchMouseMode = toInputTouchMouseMode(m_cfg.touchMouseMode);
     lcfg.gyroMode = toInputGyroMode(m_cfg.gyroMode);
@@ -898,14 +903,16 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         nvgFill(vg);
 
         if (font != brls::FONT_INVALID) {
+            const float compact =
+                (width < 760.0f) ? 0.78f : ((width < 1000.0f) ? 0.88f : 1.0f);
             nvgFontFaceId(vg, font);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 
-            nvgFontSize(vg, 34.0f);
+            nvgFontSize(vg, 34.0f * compact);
             nvgFillColor(vg, nvgRGB(245, 245, 247));
             nvgText(vg, x + width * 0.5f, y + height * 0.40f, m_game.name.c_str(), nullptr);
 
-            nvgFontSize(vg, 22.0f);
+            nvgFontSize(vg, 22.0f * compact);
             nvgFillColor(vg, nvgRGB(96, 182, 255));
             nvgText(vg, x + width * 0.5f, y + height * 0.50f, m_uiStageText.c_str(), nullptr);
 
@@ -915,7 +922,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
                           "目标分辨率 %dx%d@60fps  |  按 B 取消",
                           m_targetWidth,
                           m_targetHeight);
-            nvgFontSize(vg, 18.0f);
+            nvgFontSize(vg, 18.0f * compact);
             nvgFillColor(vg, nvgRGB(165, 170, 182));
             nvgText(vg, x + width * 0.5f, y + height * 0.58f, infoBuf, nullptr);
 
@@ -923,7 +930,11 @@ void LevelUpStreamView::draw(NVGcontext* vg,
             nvgText(vg,
                     x + width * 0.5f,
                     y + height * 0.66f,
+#ifdef __SWITCH__
                     "提示：游戏中长按 - + + (或同时按 L+R+-++) 可呼出串流菜单",
+#else
+                    "提示：游戏中按 F9 或长按 Select + Start 呼出串流菜单",
+#endif
                     nullptr);
         }
     } else {
@@ -1394,9 +1405,13 @@ void LevelUpStreamView::openPauseOverlay() {
     backdrop->setAlignItems(brls::AlignItems::CENTER);
     backdrop->setBackgroundColor(pal.modalBackdrop);
 
+    const float cw =
+        brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(580.0f);
-    panel->setHeight(620.0f);
+    panel->setWidth(std::min(580.0f, cw * 0.94f));
+    panel->setHeight(std::min(620.0f, ch * 0.92f));
     panel->setPadding(22.0f, 24.0f, 20.0f, 24.0f);
     panel->setSurfaceRadius(22.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
@@ -1531,7 +1546,11 @@ void LevelUpStreamView::openPauseOverlay() {
     list->addView(hudRow);
 
     auto* rumbleRow = new AppleToggleRow(
+#ifdef __SWITCH__
         "HD 手柄震动",
+#else
+        "手柄震动",
+#endif
         m_cfg.rumbleEnabled,
         pal,
         [self, alive](bool on) {
@@ -1554,7 +1573,11 @@ void LevelUpStreamView::openPauseOverlay() {
     list->addView(rumbleRow);
 
     auto* rumbleStrengthRow = new AppleSliderRow(
+#ifdef __SWITCH__
         "HD 震动强度",
+#else
+        "震动强度",
+#endif
         0,
         100,
         5,
@@ -1581,6 +1604,7 @@ void LevelUpStreamView::openPauseOverlay() {
         62.0f);
     list->addView(rumbleStrengthRow);
 
+#ifdef __SWITCH__
     auto* layoutRow = new AppleSelectorRow(
         "按键布局",
         {"NS 原生", "游戏 Xbox / 软件 NS", "全 Xbox"},
@@ -1604,9 +1628,36 @@ void LevelUpStreamView::openPauseOverlay() {
         },
         46.0f);
     list->addView(layoutRow);
+#else
+    auto* swapAbxyRow = new AppleToggleRow(
+        "按键翻转 (A-B / X-Y 互换)",
+        m_cfg.abxyLayoutMode == AppConfig::kAbxyBothXbox,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.abxyLayoutMode =
+                on ? AppConfig::kAbxyBothXbox : AppConfig::kAbxySwitch;
+            self->m_orchestrator.setSwapAbXy(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+            brls::delay(250, [on]() {
+                brls::Application::setSwapInputKeys(on);
+            });
+        },
+        46.0f);
+    list->addView(swapAbxyRow);
+#endif
 
     auto* dualPadRow = new AppleToggleRow(
+#ifdef __SWITCH__
         "双手柄自动模式（支持双人）",
+#else
+        "双人手柄支持",
+#endif
         m_cfg.dualPadAuto,
         pal,
         [self, alive](bool on) {
@@ -1623,6 +1674,7 @@ void LevelUpStreamView::openPauseOverlay() {
         46.0f);
     list->addView(dualPadRow);
 
+#ifdef __SWITCH__
     auto* mouseModeRow = new AppleSelectorRow(
         "触屏鼠标",
         {"点击模式", "触控板模式", "鼠标锁定"},
@@ -1717,6 +1769,7 @@ void LevelUpStreamView::openPauseOverlay() {
         },
         46.0f);
     list->addView(gyroInvertRow);
+#endif
 
     scroll->setContentView(list);
     panel->addView(scroll);
@@ -1813,8 +1866,10 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     backdrop->setAlignItems(brls::AlignItems::CENTER);
     backdrop->setBackgroundColor(pal.modalBackdrop);
 
+    const float cw =
+        brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(560.0f);
+    panel->setWidth(std::min(560.0f, cw * 0.92f));
     panel->setPadding(26.0f, 28.0f, 24.0f, 28.0f);
     panel->setSurfaceRadius(20.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);

@@ -153,3 +153,71 @@ the driver. On a Steam Deck or Linux desktop:
 
 The package must be able to access the host render node, normally
 `/dev/dri/renderD128`.
+
+## ARM (aarch64) boards
+
+Only `aarch64` is built. The Linux target selects the OpenGL ES 3.0 path on
+every non-Windows desktop build, so a board without ES 3.0 + EGL cannot create
+the window at all.
+
+Minimum to start and browse the lobby:
+
+| Item | Requirement |
+| --- | --- |
+| CPU | ARMv8-A with NEON, 2 cores |
+| GPU / driver | OpenGL ES 3.0 + EGL (X11, Wayland, or `SDL_VIDEODRIVER=kmsdrm`) |
+| RAM | 512 MB (about 160 MB resident for the lobby, plus decode buffers) |
+| Storage | ~200 MB (the AppImage bundles FFmpeg, SDL and libdatachannel) |
+| libc | glibc 2.39 for the CI artifact (built in `arm64v8/ubuntu:24.04`); build locally for older distributions, AppImages do not ship glibc |
+
+Streaming is CPU bound unless the video processing unit is used. The LevelUp
+stream is always H.264 (High profile, 60 fps) and the default quality asks the
+cloud for 1080p at 12 Mbit/s; the lobby setting `720p (省流量 6M/s)` requests
+1280x720 instead. Software decoding uses four slice threads, so two-core boards
+fall behind quickly.
+
+| Board class | Realistic result |
+| --- | --- |
+| 4x Cortex-A53/A55 >= 1.8 GHz (S905X4, RK3566) | 720p60 with software decoding |
+| 4x Cortex-A76 >= 2.0 GHz (RK3588, Raspberry Pi 5) | 1080p60 with software decoding |
+| Raspberry Pi 4 / RK3399 (Cortex-A72) | 720p60 only; use the VPU (below) for 1080p |
+
+### V4L2 hardware decoding
+
+`FFmpegVideoDecoderLinuxHelpers.cpp` only knows VAAPI, CUDA and VDPAU, none of
+which exist on ARM SBCs, and FFmpeg reaches the V4L2 mem2mem VPU decoders only
+through a codec name. `VideoPipeline::decodeLoop()` therefore tries
+`h264_v4l2m2m` first on `__aarch64__`/`__arm__` builds and falls back to the
+software decoder when the decoder is missing or the device cannot be opened:
+
+- `LEVELUP_H264_DECODER=<name>` — try another named decoder first
+  (`h264_v4l2m2m`, `h264_rkmpp`, ...). Also enables the attempt on x86.
+- `LEVELUP_H264_V4L2M2M=0` — keep the ARM build on VAAPI/software only.
+
+The decoder is left on `AV_PIX_FMT_NV12` in system memory, which the OpenGL
+renderer uploads directly (it honours `frame->linesize` with
+`GL_UNPACK_ROW_LENGTH`). The kernel driver has to expose an H.264 node, e.g.
+`bcm2835-codec` on Raspberry Pi, `rkvdec`/`mpp_service` on Rockchip,
+`meson-vdec` on Amlogic; check with `v4l2-ctl --list-devices` and
+`v4l2-ctl -d /dev/video11 --list-formats-out`.
+
+Confirm from `~/.config/levelup-desktop/levelup.log`:
+
+```
+[Video] V4L2 hardware H.264 decoder active: h264_v4l2m2m
+[Video] H.264 decoder opened 1920x1080
+```
+
+If instead the log shows `hardware H.264 decoder 'h264_v4l2m2m' is not present in
+this FFmpeg build` or `could not be opened`, the stream runs on the CPU.
+
+### Building for a board
+
+```bash
+cmake --preset linux-arm64-gles-release
+cmake --build --preset linux-arm64-gles-release --parallel
+```
+
+Build on the board itself (or in an `arm64v8/ubuntu:24.04` container) when the
+target runs an older glibc such as Debian 12 / Armbian bookworm. FFmpeg has to be
+compiled with `--enable-v4l2-m2m` (the Debian/Ubuntu packages are).

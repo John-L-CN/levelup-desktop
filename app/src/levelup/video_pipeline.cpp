@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
 
 #if !defined(LEVELUP_HOST_TEST)
 extern "C" {
@@ -20,6 +22,45 @@ extern "C" {
 #include "FFmpegVideoDecoderLinuxHelpers.hpp"
 #endif
 #endif
+#endif
+
+#if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_DESKTOP) && defined(__linux__)
+namespace {
+
+// FFmpeg only reaches the V4L2 mem2mem VPU decoders (Raspberry Pi, Amlogic,
+// Rockchip, Allwinner, ...) by codec *name*; avcodec_find_decoder(AV_CODEC_ID_H264)
+// always returns the software decoder. On ARM Linux boards that wrapper is the
+// only usable hardware path, because VAAPI/CUDA/VDPAU do not exist there
+// (see FFmpegVideoDecoderLinuxHelpers.cpp).
+//
+//   LEVELUP_H264_DECODER=<name>   force a specific hardware decoder (h264_rkmpp, ...)
+//   LEVELUP_H264_V4L2M2M=0        opt out of the ARM default
+const char* linuxHardwareDecoderName() {
+    const char* forced = std::getenv("LEVELUP_H264_DECODER");
+    if (forced != nullptr && forced[0] != '\0') {
+        return forced;
+    }
+    return "h264_v4l2m2m";
+}
+
+bool linuxHardwareDecoderWanted() {
+    const char* forced = std::getenv("LEVELUP_H264_DECODER");
+    if (forced != nullptr && forced[0] != '\0') {
+        return true;
+    }
+    const char* optOut = std::getenv("LEVELUP_H264_V4L2M2M");
+    if (optOut != nullptr && optOut[0] != '\0') {
+        const char c = optOut[0];
+        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+#if defined(__aarch64__) || defined(__arm__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+} // namespace
 #endif
 
 namespace levelup::video {
@@ -491,6 +532,7 @@ void VideoPipeline::decodeLoop() {
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
     ffmpeg::decoder::LinuxHardwareState linuxHwState{};
     bool linuxHwFailed = false;
+    bool linuxV4l2Failed = false;
 #endif
 
     auto closeCodec = [&]() {
@@ -529,7 +571,22 @@ void VideoPipeline::decodeLoop() {
 
     std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
         closeCodec();
-        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        const AVCodec* codec = nullptr;
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        bool viaLinuxHardwareDecoder = false;
+        if (!linuxV4l2Failed && linuxHardwareDecoderWanted()) {
+            const char* hwDecoderName = linuxHardwareDecoderName();
+            codec = avcodec_find_decoder_by_name(hwDecoderName);
+            viaLinuxHardwareDecoder = (codec != nullptr);
+            if (!viaLinuxHardwareDecoder) {
+                logInfo(std::string("[Video] hardware H.264 decoder '") + hwDecoderName +
+                        "' is not present in this FFmpeg build; using software H.264");
+            }
+        }
+#endif
+        if (codec == nullptr) {
+            codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        }
         if (!codec) {
             logError("[Video] AV_CODEC_ID_H264 decoder not found");
             return false;
@@ -579,21 +636,30 @@ void VideoPipeline::decodeLoop() {
         }
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
         ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
-        if (!hwDeviceCtx && !linuxHwFailed) {
-            const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
-            if (err < 0) {
-                logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
-                hwDeviceCtx = nullptr;
-            }
-        }
-        if (hwDeviceCtx && !linuxHwFailed) {
-            codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
-            ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
-            codecCtx->thread_type = FF_THREAD_FRAME;
-            codecCtx->thread_count = 1;
-        } else {
+        if (viaLinuxHardwareDecoder) {
+            // The V4L2 mem2mem wrapper decodes on the VPU and hands back NV12 in
+            // system memory, which GLVideoRenderer already uploads directly
+            // (it honours frame->linesize through GL_UNPACK_ROW_LENGTH).
             codecCtx->thread_type = FF_THREAD_SLICE;
-            codecCtx->thread_count = 4;
+            codecCtx->thread_count = 1;
+            codecCtx->pix_fmt = AV_PIX_FMT_NV12;
+        } else {
+            if (!hwDeviceCtx && !linuxHwFailed) {
+                const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
+                if (err < 0) {
+                    logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
+                    hwDeviceCtx = nullptr;
+                }
+            }
+            if (hwDeviceCtx && !linuxHwFailed) {
+                codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+                ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
+                codecCtx->thread_type = FF_THREAD_FRAME;
+                codecCtx->thread_count = 1;
+            } else {
+                codecCtx->thread_type = FF_THREAD_SLICE;
+                codecCtx->thread_count = 4;
+            }
         }
 #else
         codecCtx->thread_type = FF_THREAD_SLICE;
@@ -607,6 +673,13 @@ void VideoPipeline::decodeLoop() {
             logError(std::string("[Video] avcodec_open2 failed: ") + ebuf);
             closeCodec();
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
+            if (viaLinuxHardwareDecoder) {
+                logWarn(std::string("[Video] ") + linuxHardwareDecoderName() +
+                        " could not be opened (no usable /dev/video* H.264 node?); "
+                        "falling back to software H.264");
+                linuxV4l2Failed = true;
+                return openCodec(w, h);
+            }
             if (hwDeviceCtx && !linuxHwFailed) {
                 linuxHwFailed = true;
                 closeHw();
@@ -617,6 +690,12 @@ void VideoPipeline::decodeLoop() {
         }
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
         zeroCopyActive = ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+#endif
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if (viaLinuxHardwareDecoder) {
+            logInfo(std::string("[Video] V4L2 hardware H.264 decoder active: ") +
+                    linuxHardwareDecoderName());
+        }
 #endif
         logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
         return true;

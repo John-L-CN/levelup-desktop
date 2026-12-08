@@ -13,6 +13,13 @@
 #if defined(USE_LIBROMFS) && !defined(__SWITCH__)
 #include <romfs/romfs.hpp>
 #endif
+#if !defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+#if defined(__SDL3__)
+#include <SDL3/SDL.h>
+#elif defined(__SDL2__)
+#include <SDL.h>
+#endif
+#endif
 
 namespace fs = std::filesystem;
 
@@ -345,6 +352,13 @@ int normalizeGyroSensitivity(int percent) {
     return std::clamp(percent, 25, 300);
 }
 
+int normalizeUiScalePercent(int percent) {
+    if (percent <= 0) {
+        return 0;
+    }
+    return std::clamp(percent, 75, 200);
+}
+
 std::pair<int, int> resolveTargetResolution(bool docked, int handheldResolution) {
     if (docked || normalizeHandheldResolution(handheldResolution) == AppConfig::kHandheldRes1080) {
         return {1920, 1080};
@@ -364,6 +378,17 @@ std::string Store::defaultDataDir() {
     }
     return "./levelup-data";
 #else
+#if defined(ANDROID) && !defined(LEVELUP_HOST_TEST) && (defined(__SDL3__) || defined(__SDL2__))
+#if defined(__SDL3__)
+    if (const char* internalDir = SDL_GetAndroidInternalStoragePath(); internalDir && internalDir[0] != '\0') {
+#else
+    if (const char* internalDir = SDL_AndroidGetInternalStoragePath(); internalDir && internalDir[0] != '\0') {
+#endif
+        std::string dir(internalDir);
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        return dir + "/levelup";
+    }
+#endif
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] != '\0') {
         std::string dir(xdg);
         while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
@@ -381,10 +406,36 @@ std::string Store::defaultDataDir() {
 std::string Store::defaultLibraryPath() {
 #if defined(__SWITCH__) || defined(USE_LIBROMFS)
     return "romfs:/levelup/games_library.json";
-#elif defined(BRLS_RESOURCES_DIR)
-    return std::string(BRLS_RESOURCES_DIR) + "/resources/levelup/games_library.json";
 #else
-    return "resources/levelup/games_library.json";
+    constexpr const char* kRel = "resources/levelup/games_library.json";
+    std::error_code ec;
+    if (fs::exists(kRel, ec)) {
+        return kRel;
+    }
+#if defined(BRLS_RESOURCES_DIR)
+    {
+        const std::string installed = std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+        if (fs::exists(installed, ec)) {
+            return installed;
+        }
+    }
+#endif
+#if !defined(LEVELUP_HOST_TEST) && (defined(__SDL3__) || defined(__SDL2__))
+    if (const char* base = SDL_GetBasePath(); base && base[0] != '\0') {
+        std::string candidate = std::string(base) + kRel;
+#if !defined(__SDL3__)
+        SDL_free(const_cast<char*>(base));
+#endif
+        if (fs::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+#endif
+#if defined(BRLS_RESOURCES_DIR)
+    return std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+#else
+    return kRel;
+#endif
 #endif
 }
 
@@ -523,6 +574,9 @@ AppConfig Store::loadConfig() const {
                 cfg.gyroInvertY = j.value("gyroInvertY", false);
                 cfg.dualPadAuto = j.value("dualPadAuto", true);
                 cfg.autoCheckUpdate = j.value("autoCheckUpdate", true);
+                if (j.contains("uiScalePercent") && j["uiScalePercent"].is_number_integer()) {
+                    cfg.uiScalePercent = normalizeUiScalePercent(j["uiScalePercent"].get<int>());
+                }
                 if (j.contains("ignoredUpdateVersion") && j["ignoredUpdateVersion"].is_string()) {
                     cfg.ignoredUpdateVersion = j["ignoredUpdateVersion"].get<std::string>();
                 }
@@ -569,6 +623,7 @@ bool Store::saveConfig(const AppConfig& cfg) const {
         {"gyroInvertY", cfg.gyroInvertY},
         {"dualPadAuto", cfg.dualPadAuto},
         {"autoCheckUpdate", cfg.autoCheckUpdate},
+        {"uiScalePercent", normalizeUiScalePercent(cfg.uiScalePercent)},
         {"ignoredUpdateVersion", cfg.ignoredUpdateVersion},
     };
     return writeTextFileAtomic(configPath(), j.dump(2));

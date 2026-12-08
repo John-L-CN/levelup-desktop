@@ -38,6 +38,22 @@ endif ()
 
 set(PROJECT_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
 set(VCPKG_OVERLAY_TRIPLETS "${PROJECT_PATH}/extern/cmake/vcpkg-triplets" CACHE STRING "vcpkg overlay triplets")
+# The overlay ports carry the Android < 24 getifaddrs() workaround for usrsctp /
+# libjuice; they must be visible to the vcpkg manifest install that runs from the
+# vcpkg toolchain, i.e. before project().
+set(VCPKG_OVERLAY_PORTS "${PROJECT_PATH}/extern/cmake/vcpkg-overlays" CACHE STRING "vcpkg overlay ports" FORCE)
+# vcpkg dependencies are installed per ABI into separate roots (see
+# scripts/build-android-apk.ps1). This has to be set before project() because
+# vcpkg.cmake is loaded by the toolchain during CMakeDetermineSystem.
+if (DEFINED ANDROID_ABI)
+    if (ANDROID_ABI STREQUAL "arm64-v8a")
+        set(VCPKG_INSTALLED_DIR "${PROJECT_PATH}/build/vcpkg-android-arm64-api21"
+            CACHE PATH "vcpkg install root for arm64-v8a" FORCE)
+    else ()
+        set(VCPKG_INSTALLED_DIR "${PROJECT_PATH}/build/vcpkg-android-api21"
+            CACHE PATH "vcpkg install root for armeabi-v7a" FORCE)
+    endif ()
+endif ()
 set(CMAKE_TOOLCHAIN_FILE ${PROJECT_PATH}/extern/vcpkg/scripts/buildsystems/vcpkg.cmake CACHE PATH "vcpkg toolchain file" FORCE)
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE ${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake CACHE PATH "android toolchain file")
 if (NOT DEFINED VCPKG_TARGET_TRIPLET AND DEFINED ANDROID_ABI)
@@ -54,6 +70,11 @@ endif ()
 #message(Toolchain!!!! ${CMAKE_TOOLCHAIN_FILE})
 
 project(Moonlight)
+
+# The LevelUp UI (app/src/levelup) builds on every platform: the audren / HID /
+# rumble / NRO-updater code is behind __SWITCH__ guards, and the audio, input and
+# UI-feedback bridges fall back to SDL3 on Android. Pass
+# -DLEVEUP_ENABLE_WEBRTC=OFF to fall back to the plain Moonlight UI.
 
 # armeabi-v7a requires cpufeatures library
 # include(AndroidNdkModules)
@@ -99,7 +120,12 @@ add_subdirectory(SDL)
 
 
 SET(PLATFORM_ANDROID ON CACHE BOOL "")
-SET(LIBROMFS_PREBUILT_GENERATOR "${PROJECT_PATH}/libromfs-generator" CACHE STRING "")
+# Windows needs the .exe suffix, otherwise the generator cannot be launched by cmd.
+if (WIN32)
+    SET(LIBROMFS_PREBUILT_GENERATOR "${PROJECT_PATH}/libromfs-generator.exe" CACHE STRING "")
+else ()
+    SET(LIBROMFS_PREBUILT_GENERATOR "${PROJECT_PATH}/libromfs-generator" CACHE STRING "")
+endif ()
 
 if (NOT EXISTS "${LIBROMFS_PREBUILT_GENERATOR}")
     message(FATAL_ERROR "libromfs-generator has not been built, please refer to borealis/build_libromfs_generator.sh for more information")

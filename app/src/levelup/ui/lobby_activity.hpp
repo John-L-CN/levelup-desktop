@@ -59,6 +59,7 @@ class LevelUpLobbyActivity : public brls::Activity {
 
     void syncThemeFromSystem(bool forceRebuild);
     void applyChromeTheme();
+    void applyResponsiveLayout();
     void updateHeaderUi();
     bool isForegroundActivity() const;
     void rebuildCategoryStrip();
@@ -116,6 +117,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::Label* m_creditName = nullptr;
     brls::Label* m_creditSuffix = nullptr;
     brls::Box* m_header = nullptr;
+    brls::Image* m_brandIcon = nullptr;
     brls::Label* m_brandLabel = nullptr;
     StyledSurfaceBox* m_modeBadgeBox = nullptr;
     brls::Label* m_modeBadge = nullptr;
@@ -131,6 +133,8 @@ class LevelUpLobbyActivity : public brls::Activity {
     StyledSurfaceBox* m_menuBox = nullptr;
     VectorIconView* m_menuIcon = nullptr;
     brls::Label* m_menuLabel = nullptr;
+    brls::Box* m_categoryBar = nullptr;
+    brls::HScrollingFrame* m_categoryScroll = nullptr;
     brls::Box* m_categoryStrip = nullptr;
     AppleScrollingFrame* m_scrollFrame = nullptr;
     brls::Box* m_footer = nullptr;
@@ -185,8 +189,10 @@ class LevelUpLobbyActivity : public brls::Activity {
 
     std::optional<GameEntry> m_pendingLaunchGame;
 
-    // 上次重建封面网格时的 UI 缩放（掌机 1.0 / 底座 1.5），用于插拔底座后按新尺寸重解码
+    // 上次重建封面网格时的 UI 缩放与内容区尺寸，用于分辨率/缩放变化后按新尺寸排版并重解码
     float m_coverTexScale = 0.0f;
+    float m_lastLayoutW = 0.0f;
+    float m_lastLayoutH = 0.0f;
 
     // 窗口尺寸/UI 缩放变化与焦点恢复（用于检测浅/深系统主题切换）事件订阅
     brls::VoidEvent::Subscription m_windowSizeSub;

@@ -458,6 +458,7 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         }
     }
 
+#if defined(LEVELUP_RTC_HAS_FIR)
     bool requestKeyframe(const std::vector<rtc::SSRC>& targetSSRCs,
                          bool retransmit,
                          const rtc::message_callback& send) override {
@@ -471,6 +472,19 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         m_firSent.fetch_add(1);
         return true;
     }
+#else
+    // libdatachannel >= 0.24 exposes a single-argument requestKeyframe() and no
+    // pushFIR(); a PLI is enough for the cloud encoder to emit a keyframe.
+    bool requestKeyframe(const rtc::message_callback& send) override {
+        const rtc::message_callback activeSend = send ? send : copySendCb();
+        if (!activeSend || mSsrc == 0) {
+            return false;
+        }
+        pushPLI(activeSend);
+        m_pliSent.fetch_add(1);
+        return true;
+    }
+#endif
 
     void sendPliAndFir() {
         auto send = copySendCb();
@@ -481,12 +495,14 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         uint64_t pli = 0;
         uint64_t fir = 0;
         try {
-            std::lock_guard lock(mMutex);
+            std::lock_guard lock(m_ownMutex);
             mSsrc = ssrc;
             pushPLI(send);
             pli = m_pliSent.fetch_add(1) + 1;
+#if defined(LEVELUP_RTC_HAS_FIR)
             pushFIR(send, {ssrc}, false);
             fir = m_firSent.fetch_add(1) + 1;
+#endif
         } catch (const std::exception&) {
             return;
         }
@@ -555,7 +571,11 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
                 std::fill(rembMsg->begin(), rembMsg->end(), std::byte{0});
                 auto* remb = reinterpret_cast<rtc::RtcpRemb*>(rembMsg->data());
                 remb->preparePacket(ssrc, 1, m_rembBitrateBps);
+#if defined(LEVELUP_RTC_MODERN_API)
+                remb->setSsrc(0, ssrc);
+#else
                 remb->setSSRC(0, ssrc);
+#endif
                 send(std::move(rembMsg));
                 m_rembSent.fetch_add(1);
             }
@@ -669,6 +689,10 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
 
     mutable std::mutex m_sendMu;
     rtc::message_callback m_sendCb;
+
+    // libdatachannel < 0.24 had a protected mMutex in RtcpReceivingSession; keep
+    // our own so the code compiles against both old and new headers.
+    mutable std::mutex m_ownMutex;
 
     mutable std::mutex m_seqMu;
     bool m_seqInit = false;
@@ -1148,13 +1172,23 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                         "nack", "nack pli", "ccm fir", "goog-remb",
                     };
                     for (const char* fb : kFeedbacks) {
+#if defined(LEVELUP_RTC_MODERN_API)
+                        const auto& existing = rm->rtcpFbs;
+                        if (std::find(existing.begin(), existing.end(), std::string(fb)) ==
+                            existing.end()) {
+                            rm->addFeedback(fb);
+                        }
+#else
                         if (!rm->hasFeedback(fb)) {
                             rm->addFeedback(fb);
                         }
+#endif
                     }
                 }
+#if !defined(LEVELUP_RTC_MODERN_API)
                 desc.removeFeedback("transport-cc");
                 desc.removeFeedback("rrtr");
+#endif
                 stripTwccExtmaps(desc);
                 vt->setDescription(std::move(desc));
             }
@@ -1167,8 +1201,10 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                         rm->removeFeedback("rrtr");
                     }
                 }
+#if !defined(LEVELUP_RTC_MODERN_API)
                 desc.removeFeedback("transport-cc");
                 desc.removeFeedback("rrtr");
+#endif
                 stripTwccExtmaps(desc);
                 at->setDescription(std::move(desc));
             }

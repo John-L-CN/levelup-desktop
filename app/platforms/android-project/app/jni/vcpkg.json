@@ -21,7 +21,12 @@
     {
       "name": "openssl",
       "platform": "android"
-    }
+    },
+    {
+      "name": "libdatachannel",
+      "features": [ "srtp" ]
+    },
+    "nlohmann-json"
   ],
   "overrides": [
       { "name": "ffmpeg", "version": "7.0.2" },

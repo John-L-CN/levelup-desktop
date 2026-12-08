@@ -130,8 +130,10 @@ void closeLevelupLogFile() {
 
 [[noreturn]] void levelupTerminateHandler() {
     FILE* out = g_levelupLogFile ? g_levelupLogFile : stderr;
+    // pthread_t is a pointer on some platforms and an integer on others (bionic),
+    // so normalise through a plain C cast instead of reinterpret_cast.
     std::fprintf(out, "[FATAL] std::terminate invoked (tid=%llu)\n",
-                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(pthread_self())));
+                 static_cast<unsigned long long>((uintptr_t)pthread_self()));
     if (auto eptr = std::current_exception()) {
         try {
             std::rethrow_exception(eptr);

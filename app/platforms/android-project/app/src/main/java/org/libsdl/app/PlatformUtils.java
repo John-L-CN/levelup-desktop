@@ -341,6 +341,32 @@ public class PlatformUtils {
         return lp.screenBrightness;
     }
 
+    public static float getDisplayDpi() {
+        Context context = SDLActivity.getContext();
+        if (context == null || context.getResources() == null) {
+            return 0.0f;
+        }
+        DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        if (metrics == null) {
+            return 0.0f;
+        }
+        float xdpi = metrics.xdpi;
+        float ydpi = metrics.ydpi;
+        if (xdpi > 40.0f && xdpi < 1000.0f && ydpi > 40.0f && ydpi < 1000.0f) {
+            return (xdpi + ydpi) * 0.5f;
+        }
+        return metrics.densityDpi > 0 ? (float) metrics.densityDpi : 0.0f;
+    }
+
+    public static float getDisplayDensity() {
+        Context context = SDLActivity.getContext();
+        if (context == null || context.getResources() == null) {
+            return 1.0f;
+        }
+        DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        return (metrics != null && metrics.density > 0.0f) ? metrics.density : 1.0f;
+    }
+
     public static void initDeviceRumble() {
         Context context = SDLActivity.getContext();
         vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
