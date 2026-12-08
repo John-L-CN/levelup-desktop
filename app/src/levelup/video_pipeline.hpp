@@ -22,6 +22,39 @@ enum class VideoCodec {
     H265 = 1,
 };
 
+enum class LinuxDecoderKind {
+    NamedWrapper,
+    HwDevice,
+    Software,
+};
+
+enum class LinuxHwApi {
+    None,
+    Vaapi,
+    Cuda,
+    Vdpau,
+};
+
+struct LinuxDecoderCandidate {
+    LinuxDecoderKind kind = LinuxDecoderKind::Software;
+    std::string codecName;
+    LinuxHwApi hwApi = LinuxHwApi::None;
+    std::string label;
+};
+
+struct LinuxDecoderProbeOptions {
+    bool isH265 = false;
+    bool isArm = false;
+    bool hwDecodeEnabled = true;
+    bool hasTegraNvdecNode = false;
+    std::string forcedDecoder;
+    int v4l2Override = -1; // -1=auto, 0=off, 1=on
+};
+
+/// Builds the ordered Linux FFmpeg decoder fallback chain (vendor wrappers ->
+/// VAAPI/CUDA/VDPAU -> mainline v4l2m2m when appropriate -> multi-threaded SW).
+std::vector<LinuxDecoderCandidate> buildLinuxDecoderCandidates(const LinuxDecoderProbeOptions& opt);
+
 struct CroppedUvResult {
     float uvData[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     float srcOffsetX = 0.0f;
@@ -62,6 +95,8 @@ struct PipelineStatsSnapshot {
     /// Android only: decoded frames go straight into the platform surface
     /// (MediaCodec zero-copy), so the GL uploader must not draw them.
     bool androidSurfaceDirect = false;
+    bool hardwareDecode = false;
+    std::string decoderLabel;
 };
 
 class VideoPipeline {
@@ -118,6 +153,7 @@ class VideoPipeline {
 
     void onDepacked(DepackedFrame&& frame);
     void triggerKeyFrameRequest();
+    void setActiveDecoderInfo(bool hw, std::string label);
     void decodeLoop();
     void watchdogLoop();
 
@@ -165,6 +201,10 @@ class VideoPipeline {
     std::atomic<int> m_height{0};
     /// Android: MediaCodec renders into the platform surface, no CPU frames.
     std::atomic<bool> m_androidSurfaceDirect{false};
+    std::atomic<bool> m_androidReopenHw{false};
+    mutable std::mutex m_decInfoMu;
+    bool m_hardwareDecode = false;
+    std::string m_decoderLabel;
     /// RTP video codec (VideoCodec) and its auto-detect state.
     std::atomic<int> m_codec{0};
     std::atomic<bool> m_codecAutoDetect{false};

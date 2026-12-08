@@ -11,6 +11,7 @@ class AndroidMediaCodecVideoRenderer : public IVideoRenderer {
 
     void draw(NVGcontext* vg, int width, int height, AVFrame* frame, int imageFormat) override;
     VideoRenderStats* video_render_stats() override;
+    void invalidateHardwareResources() override;
 
   private:
     bool isNewMediaCodecFrame(const AVFrame* frame) const;

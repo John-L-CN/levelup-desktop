@@ -100,4 +100,13 @@ VideoRenderStats* AndroidMediaCodecVideoRenderer::video_render_stats() {
     return &m_videoRenderStatsCache;
 }
 
+void AndroidMediaCodecVideoRenderer::invalidateHardwareResources() {
+    m_lastPresentedBufferRef = nullptr;
+    m_lastPresentedBufferHandle = nullptr;
+    m_lastPresentedPts = AV_NOPTS_VALUE;
+    m_lastPresentedBestEffortTimestamp = AV_NOPTS_VALUE;
+    m_usingHardwareFrames = false;
+    m_glRenderer.invalidateHardwareResources();
+}
+
 #endif

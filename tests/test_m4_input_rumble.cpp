@@ -604,6 +604,75 @@ int main() {
         rumble.stop();
     }
 
+    // 13. TouchMouseProcessor: custom viewport + aspect-ratio video rect mapping
+    {
+        std::vector<std::vector<uint8_t>> sent;
+        uint32_t seq = 0;
+        auto sendFn = [&sent](const std::vector<uint8_t>& pkt) {
+            sent.push_back(pkt);
+            return true;
+        };
+        auto seqFn = [&seq]() { return ++seq; };
+
+        TouchMouseProcessor proc;
+        proc.setViewportSize(1600, 720);
+        proc.setVideoRect(160.0f, 0.0f, 1280.0f, 720.0f);
+
+        // Center of 1600x720 viewport sits at center of 16:9 video rect -> (32768, 32768)
+        TouchPoint center{800, 360};
+        proc.process(&center, 1, 2000, sendFn, seqFn);
+        assert(sent.size() == 2);
+        assert(sent[0][12] == kMouseModeAbsolute);
+        const uint16_t absX = static_cast<uint16_t>((static_cast<uint16_t>(sent[0][16]) << 8U) | sent[0][17]);
+        const uint16_t absY = static_cast<uint16_t>((static_cast<uint16_t>(sent[0][18]) << 8U) | sent[0][19]);
+        assert(absX == 32768 && absY == 32768);
+        assert(sent[1][11] == 0x23 && sent[1][14] == kMouseButtonDown);
+        proc.process(nullptr, 0, 2040, sendFn, seqFn);
+        assert(sent.size() == 3);
+        assert(sent[2][11] == 0x23 && sent[2][14] == kMouseButtonUp);
+
+        // Left pillarbox (x=80 < 160) clamps to x=0 while y=720 maps to 65535
+        sent.clear();
+        TouchPoint pillarLeft{80, 720};
+        proc.process(&pillarLeft, 1, 2100, sendFn, seqFn);
+        const uint16_t clampX = static_cast<uint16_t>((static_cast<uint16_t>(sent[0][16]) << 8U) | sent[0][17]);
+        const uint16_t maxY = static_cast<uint16_t>((static_cast<uint16_t>(sent[0][18]) << 8U) | sent[0][19]);
+        assert(clampX == 0 && maxY == 65535);
+        proc.process(nullptr, 0, 2120, sendFn, seqFn);
+
+        // Trackpad mode on custom viewport: drag moves relatively, single tap left-clicks, 2-finger tap right-clicks
+        sent.clear();
+        proc.setMode(TouchMouseMode::Trackpad, 2200, sendFn, seqFn);
+        TouchPoint tpStart{800, 360};
+        TouchPoint tpMove{830, 380};
+        proc.process(&tpStart, 1, 2210, sendFn, seqFn);
+        assert(sent.empty());
+        proc.process(&tpMove, 1, 2230, sendFn, seqFn);
+        assert(sent.size() == 1);
+        assert(sent[0][12] == kMouseModeRelative);
+        proc.process(nullptr, 0, 2250, sendFn, seqFn);
+
+        sent.clear();
+        proc.process(&tpStart, 1, 2300, sendFn, seqFn);
+        proc.process(nullptr, 0, 2360, sendFn, seqFn);
+        assert(sent.size() == 2);
+        assert(sent[0][12] == kMouseButtonDown && sent[0][16] == kMouseLeft);
+
+        sent.clear();
+        TouchPoint twoPts[2] = {{780, 360}, {840, 360}};
+        proc.process(twoPts, 2, 2400, sendFn, seqFn);
+        proc.process(nullptr, 0, 2460, sendFn, seqFn);
+        assert(sent.size() == 2);
+        assert(sent[0][12] == kMouseButtonDown && sent[0][16] == kMouseRight);
+
+        // Locked mode emits nothing on custom viewport
+        sent.clear();
+        proc.setMode(TouchMouseMode::Locked, 2500, sendFn, seqFn);
+        proc.process(&center, 1, 2510, sendFn, seqFn);
+        proc.process(nullptr, 0, 2540, sendFn, seqFn);
+        assert(sent.empty());
+    }
+
     std::cout << "test_m4_input_rumble: ALL PASSED\n";
     return 0;
 }

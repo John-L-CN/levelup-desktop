@@ -5,8 +5,6 @@
 #include "levelup/h264_depacketizer.hpp"
 #include "levelup/log.hpp"
 
-#include "Settings.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -14,6 +12,7 @@
 #include <vector>
 
 #ifndef LEVELUP_NO_RTC
+#include "Settings.hpp"
 #include <nlohmann/json.hpp>
 #include <rtc/rtc.hpp>
 #include <rtc/rtcpreceivingsession.hpp>
@@ -1164,6 +1163,15 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
 
             if (auto vt = getVideoTrack()) {
                 auto desc = vt->description();
+                const bool allowHevc = Settings::instance().use_hevc();
+                auto isAllowedVideoFormat = [allowHevc](const std::string& fmt) {
+                    if (equalsIgnoreCase(fmt, "H264")) {
+                        return true;
+                    }
+                    return allowHevc &&
+                           (equalsIgnoreCase(fmt, "H265") || equalsIgnoreCase(fmt, "HEVC"));
+                };
+
                 bool hasMode1H264 = false;
                 for (int pt : desc.payloadTypes()) {
                     const auto* rm = desc.rtpMap(pt);
@@ -1186,11 +1194,11 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                     if (equalsIgnoreCase(rm->format, "rtx")) {
                         continue;
                     }
-                    if (!equalsIgnoreCase(rm->format, "H264")) {
+                    if (!isAllowedVideoFormat(rm->format)) {
                         ptsToRemove.push_back(pt);
                         continue;
                     }
-                    if (hasMode1H264) {
+                    if (equalsIgnoreCase(rm->format, "H264") && hasMode1H264) {
                         bool isMode1 = false;
                         for (const auto& f : rm->fmtps) {
                             if (f.find("packetization-mode=1") != std::string::npos) {
@@ -1210,7 +1218,7 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                 std::vector<uint8_t> primaryPts;
                 for (int pt : desc.payloadTypes()) {
                     auto* rm = desc.rtpMap(pt);
-                    if (!rm || !equalsIgnoreCase(rm->format, "H264")) {
+                    if (!rm || !isAllowedVideoFormat(rm->format)) {
                         continue;
                     }
                     if (pt >= 0 && pt < 128) {

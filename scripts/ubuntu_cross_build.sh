@@ -44,12 +44,32 @@ build_linux_x64() {
             --desktop-file ../app/platforms/linux/LevelUP.desktop \
             --icon-file /tmp/LevelUP.png \
             --custom-apprun ../app/platforms/linux/LevelUP.AppRun \
+            --exclude-library "libGL.so*" \
+            --exclude-library "libEGL.so*" \
+            --exclude-library "libGLES*.so*" \
+            --exclude-library "libGLX*.so*" \
+            --exclude-library "libOpenGL.so*" \
+            --exclude-library "libgbm.so*" \
+            --exclude-library "libdrm*.so*" \
+            --exclude-library "libva*.so*" \
+            --exclude-library "libvdpau.so*" \
             --output appimage
     )
+    for forbidden_lib in 'libGL.so*' 'libEGL.so*' 'libGLES*.so*' 'libGLX*.so*' \
+        'libOpenGL.so*' 'libgbm.so*' 'libdrm*.so*' 'libva*.so*' 'libvdpau.so*'; do
+        if find /tmp/AppDir-x64/usr/lib -name "$forbidden_lib" -print -quit | grep -q .; then
+            echo "ERROR: Host graphics/decode library was bundled unexpectedly in x64 AppDir: $forbidden_lib" >&2
+            rm -f dist-linux-x64/LevelUP-x86_64.AppImage
+            exit 1
+        fi
+    done
 }
 
 build_linux_arm64() {
     echo "=== [2/3] Cross-compiling Linux ARM64 ==="
+    if [ ! -e "${ARM64_SYSROOT}/lib" ] && [ -d "${ARM64_SYSROOT}/usr/lib" ]; then
+        ln -s usr/lib "${ARM64_SYSROOT}/lib"
+    fi
     PKG_CONFIG_DIR="" \
     PKG_CONFIG_LIBDIR="${ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${ARM64_SYSROOT}/usr/share/pkgconfig:${ARM64_SYSROOT}/usr/local/lib/pkgconfig" \
     PKG_CONFIG_SYSROOT_DIR="${ARM64_SYSROOT}" \
@@ -63,8 +83,16 @@ build_linux_arm64() {
         -DUSE_GLES3=ON \
         -DUSE_SDL2=ON \
         -DMOONLIGHT_LINUX_REQUIRE_VAAPI=OFF \
-        -DLEVELUP_ENABLE_WEBRTC=ON
+        -DLEVELUP_ENABLE_WEBRTC=ON \
+        -DCMAKE_EXE_LINKER_FLAGS="-L${ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu -Wl,-rpath-link,${ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-L${ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu -Wl,-rpath-link,${ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu"
+    rm -f build-linux-arm64/LevelUP
     cmake --build build-linux-arm64
+    if aarch64-linux-gnu-objdump -T build-linux-arm64/LevelUP | grep -Eq 'GLIBC_2\.(4[0-9]|[5-9][0-9])'; then
+        echo "ERROR: build-linux-arm64/LevelUP linked against host GLIBC > 2.39!" >&2
+        aarch64-linux-gnu-objdump -T build-linux-arm64/LevelUP | grep -E 'GLIBC_2\.(4[0-9]|[5-9][0-9])' >&2
+        exit 1
+    fi
     python3 "${ROOT_DIR}/scripts/package_arm64_appimage.py"
 }
 

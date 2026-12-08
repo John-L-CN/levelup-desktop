@@ -134,6 +134,43 @@ void resetLinuxHardwareState(LinuxHardwareState& state) {
     state.softwareFallbackSelected = false;
 }
 
+int initializeLinuxHardwareDeviceByType(LinuxHardwareState& state,
+                                        const AVCodec* decoder,
+                                        AVHWDeviceType deviceType,
+                                        AVBufferRef*& hw_device_ctx) {
+    resetLinuxHardwareState(state);
+    av_buffer_unref(&hw_device_ctx);
+
+    const AVCodecHWConfig* config = findHardwareConfig(decoder, deviceType);
+    if (config == nullptr) {
+        return AVERROR(ENOSYS);
+    }
+
+    AVBufferRef* candidateDevice = nullptr;
+    const int error = av_hwdevice_ctx_create(
+        &candidateDevice, deviceType, nullptr, nullptr, 0);
+    if (error < 0) {
+        char message[AV_ERROR_MAX_STRING_SIZE] = {0};
+        brls::Logger::info(
+            "FFmpeg: Linux {} hardware device unavailable: {}",
+            av_hwdevice_get_type_name(deviceType),
+            av_make_error_string(message, sizeof(message), error));
+        av_buffer_unref(&candidateDevice);
+        return error;
+    }
+
+    state.deviceType = deviceType;
+    state.hwPixelFormat = config->pix_fmt;
+    hw_device_ctx = candidateDevice;
+
+    brls::Logger::info(
+        "FFmpeg: Initialized Linux {} hardware decoder device "
+        "(pixel format {})",
+        linuxHardwareDeviceName(state),
+        pixelFormatName(state.hwPixelFormat));
+    return 0;
+}
+
 int initializeLinuxHardwareDevice(LinuxHardwareState& state,
                                   const AVCodec* decoder,
                                   AVBufferRef*& hw_device_ctx) {
@@ -144,37 +181,17 @@ int initializeLinuxHardwareDevice(LinuxHardwareState& state,
     bool foundSupportedConfiguration = false;
 
     for (AVHWDeviceType deviceType : linuxDevicePreference) {
-        const AVCodecHWConfig* config =
-            findHardwareConfig(decoder, deviceType);
-        if (config == nullptr) {
+        if (findHardwareConfig(decoder, deviceType) == nullptr) {
             continue;
         }
 
         foundSupportedConfiguration = true;
-        AVBufferRef* candidateDevice = nullptr;
-        const int error = av_hwdevice_ctx_create(
-            &candidateDevice, deviceType, nullptr, nullptr, 0);
-        if (error < 0) {
-            char message[AV_ERROR_MAX_STRING_SIZE] = {0};
-            brls::Logger::info(
-                "FFmpeg: Linux {} hardware device unavailable: {}",
-                av_hwdevice_get_type_name(deviceType),
-                av_make_error_string(message, sizeof(message), error));
-            av_buffer_unref(&candidateDevice);
-            lastError = error;
-            continue;
+        const int error = initializeLinuxHardwareDeviceByType(
+            state, decoder, deviceType, hw_device_ctx);
+        if (error == 0) {
+            return 0;
         }
-
-        state.deviceType = deviceType;
-        state.hwPixelFormat = config->pix_fmt;
-        hw_device_ctx = candidateDevice;
-
-        brls::Logger::info(
-            "FFmpeg: Initialized Linux {} hardware decoder device "
-            "(pixel format {})",
-            linuxHardwareDeviceName(state),
-            pixelFormatName(state.hwPixelFormat));
-        return 0;
+        lastError = error;
     }
 
     if (!foundSupportedConfiguration) {

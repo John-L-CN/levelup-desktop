@@ -11,7 +11,8 @@ Raspberry Pi 级别的设备。产物是一个 ARM64 AppImage，UI 走 OpenGL ES
 | 文件 | `dist-linux-arm64/LevelUP-aarch64.AppImage` |
 | 架构 | `ELF 64-bit LSB pie executable, ARM aarch64`（`file` 可直接核对） |
 | UI 后端 | OpenGL ES 3（`USE_GLES3=ON`）+ SDL2 |
-| 视频硬解 | `h264_v4l2m2m` / `hevc_v4l2m2m`，可用 `LEVELUP_H264_DECODER` / `LEVELUP_HEVC_DECODER` 指定 `h264_rkmpp`、`hevc_rkmpp` 等 vendor 包装器 |
+| 视频硬解 | 探测链：`h264_nvv4l2dec`/`hevc_nvv4l2dec`（Switch L4T）→ `h264_nvmpi`/`h264_rkmpp` → `VAAPI`/`CUDA`/`VDPAU` → `h264_v4l2m2m`/`hevc_v4l2m2m`（仅非 Tegra 节点自动启用）→ 多线程 `FF_THREAD_FRAME` 软解；可用 `LEVELUP_H264_DECODER` / `LEVELUP_HEVC_DECODER` 显式指定 |
+| FFmpeg 加载 | `LevelUP.AppRun` 优先复用宿主 `libavcodec`（保留 Switchroot L4T / Rockchip 硬件解码补丁），不匹配时回退内置 `usr/lib/ffmpeg-fallback`（可通过 `LEVELUP_USE_BUNDLED_FFMPEG=1` 强制回退） |
 | WebRTC | `libdatachannel.so.0.24`（交叉构建产物，随 AppImage 一同打包） |
 
 ## 构建（在 Ubuntu 主机上交叉编译）

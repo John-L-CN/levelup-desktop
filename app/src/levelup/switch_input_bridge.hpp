@@ -185,6 +185,8 @@ class TouchMouseProcessor {
     TouchMouseMode mode() const { return m_mode; }
 
     void setOverlayRects(bool visible, TouchHitRect leftBtn, TouchHitRect rightBtn);
+    void setViewportSize(uint32_t width, uint32_t height);
+    void setVideoRect(float x, float y, float w, float h);
     void reset(int64_t nowMs, const SendPacketFn& sendFn, const NextSeqFn& nextSeq);
 
     void process(const TouchPoint* touches,
@@ -195,6 +197,12 @@ class TouchMouseProcessor {
 
   private:
     TouchMouseMode m_mode = TouchMouseMode::Click;
+    uint32_t m_viewW = 1280;
+    uint32_t m_viewH = 720;
+    float m_videoX = 0.0f;
+    float m_videoY = 0.0f;
+    float m_videoW = 0.0f;
+    float m_videoH = 0.0f;
     bool m_overlayVisible = false;
     TouchHitRect m_leftBtn{};
     TouchHitRect m_rightBtn{};
@@ -254,6 +262,15 @@ class SwitchInputBridge {
     void setGyroSensitivityPercent(int percent);
     void setGyroInvertY(bool invert);
     void setOverlayButtonRects(bool visible, TouchHitRect leftBtn, TouchHitRect rightBtn);
+    void processExternalTouches(const TouchPoint* touches,
+                                size_t count,
+                                uint32_t viewW,
+                                uint32_t viewH,
+                                float videoX = 0.0f,
+                                float videoY = 0.0f,
+                                float videoW = 0.0f,
+                                float videoH = 0.0f);
+    void resetExternalTouches();
 
     uint16_t vpadId() const { return m_vpadId.load(); }
     uint16_t playerVPadId(size_t playerIndex) const {
@@ -293,6 +310,9 @@ class SwitchInputBridge {
     bool m_overlayButtonsVisible = false;
     TouchHitRect m_overlayLeftBtn{};
     TouchHitRect m_overlayRightBtn{};
+
+    std::mutex m_extTouchMu;
+    TouchMouseProcessor m_extTouchProc;
 
     std::mutex m_cvMu;
     std::condition_variable m_cv;

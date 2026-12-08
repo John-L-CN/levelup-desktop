@@ -21,6 +21,10 @@ void resetLinuxHardwareState(LinuxHardwareState& state);
 int initializeLinuxHardwareDevice(LinuxHardwareState& state,
                                   const AVCodec* decoder,
                                   AVBufferRef*& hw_device_ctx);
+int initializeLinuxHardwareDeviceByType(LinuxHardwareState& state,
+                                        const AVCodec* decoder,
+                                        AVHWDeviceType deviceType,
+                                        AVBufferRef*& hw_device_ctx);
 void configureLinuxDecoderContext(LinuxHardwareState& state,
                                   AVCodecContext* decoderContext);
 int prepareLinuxHardwareTransfer(LinuxHardwareState& state,

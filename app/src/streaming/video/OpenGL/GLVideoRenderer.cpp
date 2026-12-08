@@ -120,29 +120,50 @@ GLVideoRenderer::~GLVideoRenderer() {
     brls::Logger::info("GL: Cleanup...");
 #endif
 
+    resetResources();
+
+#ifndef _WIN32
+    brls::Logger::info("GL: Cleanup done!");
+#endif
+}
+
+void GLVideoRenderer::resetResources() {
     if (m_shader_program) {
         glDeleteProgram(m_shader_program);
+        m_shader_program = 0;
     }
 
     if (m_vbo) {
         glDeleteBuffers(1, &m_vbo);
+        m_vbo = 0;
     }
 
 #if !defined(USE_GLES2)
     if (m_vao) {
         glDeleteVertexArrays(1, &m_vao);
+        m_vao = 0;
     }
 #endif
 
-    for (int i = 0; i < currentFrameTypePlanesNum; i++) {
+    for (int i = 0; i < PLANES_NUM_MAX; i++) {
         if (m_texture_id[i]) {
             glDeleteTextures(1, &m_texture_id[i]);
+            m_texture_id[i] = 0;
         }
     }
 
-#ifndef _WIN32
-    brls::Logger::info("GL: Cleanup done!");
-#endif
+    m_is_initialized = false;
+    m_pixel_format = AV_PIX_FMT_NONE;
+    m_frame_width = 0;
+    m_frame_height = 0;
+    m_screen_width = 0;
+    m_screen_height = 0;
+    currentFrameTypePlanesNum = 0;
+    currentPlanes = nullptr;
+}
+
+void GLVideoRenderer::invalidateHardwareResources() {
+    resetResources();
 }
 
 void GLVideoRenderer::initialize(AVFrame* frame) {
@@ -250,6 +271,9 @@ void GLVideoRenderer::bindTexture(int id) {
 
 void GLVideoRenderer::checkAndInitialize(int width, int height,
                                          AVFrame* frame) {
+    if (m_is_initialized && frame->format != m_pixel_format) {
+        resetResources();
+    }
     if (!m_is_initialized) {
 #ifndef _WIN32
 //        brls::Logger::info("GL: GL: {}, GLSL: {}", glGetString(GL_VERSION),
@@ -260,6 +284,9 @@ void GLVideoRenderer::checkAndInitialize(int width, int height,
 
         m_is_initialized = true;
         initialize(frame);
+        if (m_is_initialized) {
+            m_pixel_format = frame->format;
+        }
 
 #ifndef _WIN32
         brls::Logger::info("GL: Init done");

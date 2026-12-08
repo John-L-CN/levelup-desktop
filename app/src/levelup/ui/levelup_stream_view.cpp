@@ -27,7 +27,10 @@
 #else
 #include "AVFrameHolder.hpp"
 #include "IVideoRenderer.hpp"
-#ifdef USE_D3D11_RENDERER
+#if defined(PLATFORM_ANDROID)
+#include "AndroidMediaCodecVideoRenderer.hpp"
+#include "Settings.hpp"
+#elif defined(USE_D3D11_RENDERER)
 #include "D3D11VideoRenderer.hpp"
 #elif defined(USE_GL_RENDERER)
 #include "GLVideoRenderer.hpp"
@@ -108,7 +111,21 @@ std::string formatCompactHud(const SessionStatsSnapshot& snap,
                   netBuf,
                   decBuf,
                   lossBuf);
-    return buf;
+    std::string out(buf);
+    if (!snap.video.decoderLabel.empty()) {
+        std::string decBadge;
+        if (snap.video.hardwareDecode) {
+            decBadge = "硬解 " + snap.video.decoderLabel;
+        } else if (snap.video.decoderLabel.rfind("SW(", 0) == 0 &&
+                   snap.video.decoderLabel.back() == ')') {
+            decBadge = "软解 " + snap.video.decoderLabel.substr(3, snap.video.decoderLabel.size() - 4);
+        } else {
+            decBadge = "软解 " + snap.video.decoderLabel;
+        }
+        out += " | ";
+        out += decBadge;
+    }
+    return out;
 }
 
 input::TouchMouseMode toInputTouchMouseMode(int cfgMode) {
@@ -731,6 +748,9 @@ void LevelUpStreamView::onWindowFocusChanged(bool focused) {
 
     if (!focused) {
         m_backgroundLostTime = std::chrono::steady_clock::now();
+#ifndef __SWITCH__
+        m_orchestrator.resetExternalTouches();
+#endif
         m_orchestrator.setPausedForOverlay(true);
         m_orchestrator.setBackgroundPowerSave(true);
 #ifdef __SWITCH__
@@ -845,7 +865,9 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         }
     }
     if (!m_renderer) {
-#ifdef USE_D3D11_RENDERER
+#if defined(PLATFORM_ANDROID)
+        m_renderer = std::make_unique<AndroidMediaCodecVideoRenderer>();
+#elif defined(USE_D3D11_RENDERER)
         m_renderer = std::make_unique<D3D11VideoRenderer>();
 #elif defined(USE_GL_RENDERER)
         m_renderer = std::make_unique<GLVideoRenderer>();
@@ -873,20 +895,21 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     const int surfaceHeight = m_videoSurfaceH;
 #if defined(PLATFORM_ANDROID)
     // MediaCodec zero-copy: the picture is rendered by the SurfaceView sitting
-    // below this GL layer, so clear to fully transparent and skip the upload.
-    // If the pipeline reports ByteBuffer mode we keep the regular GL draw.
+    // below this GL layer, so clear to fully transparent. We still pump
+    // AVFrameHolder so AndroidMediaCodecVideoRenderer calls
+    // av_mediacodec_release_buffer(buffer, 1) to present each Surface frame.
     if (m_orchestrator.stats().video.androidSurfaceDirect) {
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-    } else
-#endif
-    {
-        AVFrameHolder::instance().get([this, vg, surfaceWidth, surfaceHeight](AVFrame* frame) {
-            if (m_renderer) {
-                m_renderer->draw(vg, surfaceWidth, surfaceHeight, frame, 0);
-            }
-        });
     }
+#endif
+    AVFrameHolder::instance().get([this, vg, surfaceWidth, surfaceHeight](AVFrame* frame) {
+        if (m_renderer) {
+            m_renderer->draw(vg, surfaceWidth, surfaceHeight, frame, 0);
+        }
+    });
 #endif
 
     const auto snap = m_orchestrator.stats();
@@ -911,7 +934,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     if (!snap.firstFrameDecoded || m_uiPhase != SessionPhase::Streaming) {
         nvgBeginPath(vg);
         nvgRect(vg, x, y, width, height);
-        nvgFillColor(vg, nvgRGBA(20, 21, 26, 240));
+        nvgFillColor(vg, nvgRGBA(20, 21, 26, 255));
         nvgFill(vg);
 
         if (font != brls::FONT_INVALID) {
@@ -1005,6 +1028,9 @@ void LevelUpStreamView::draw(NVGcontext* vg,
             m_touchControlsVisible = false;
             m_orchestrator.setOverlayButtonRects(false, {}, {});
         }
+#ifndef __SWITCH__
+        m_orchestrator.resetExternalTouches();
+#endif
     }
 
     Box::draw(vg, x, y, width, height, style, ctx);
@@ -1012,7 +1038,6 @@ void LevelUpStreamView::draw(NVGcontext* vg,
 
 void LevelUpStreamView::updateTouchOverlayControls(
     float x, float y, float width, float height, bool hudVisible) {
-    (void)height;
     if (m_overlayOpen || m_errorDialogOpen || m_exiting || m_swkbdOpen) {
         if (m_touchControlsVisible) {
             m_touchControlsVisible = false;
@@ -1020,6 +1045,9 @@ void LevelUpStreamView::updateTouchOverlayControls(
             m_pressedFingerId = -1;
             m_orchestrator.setOverlayButtonRects(false, {}, {});
         }
+#ifndef __SWITCH__
+        m_orchestrator.resetExternalTouches();
+#endif
         return;
     }
 
@@ -1098,7 +1126,60 @@ void LevelUpStreamView::updateTouchOverlayControls(
         }
     }
 
+#ifdef __SWITCH__
     m_orchestrator.setOverlayButtonRects(m_touchControlsVisible, m_kbBtnRect, m_mouseBtnRect);
+#else
+    const input::TouchHitRect localKbRect{
+        m_kbBtnRect.x - x, m_kbBtnRect.y - y, m_kbBtnRect.w, m_kbBtnRect.h};
+    const input::TouchHitRect localMouseRect{
+        m_mouseBtnRect.x - x, m_mouseBtnRect.y - y, m_mouseBtnRect.w, m_mouseBtnRect.h};
+    const bool overlayVisibleForTouch =
+        m_touchControlsVisible && (!m_justShownOnTouch || m_pressedOverlayBtn != 0);
+    m_orchestrator.setOverlayButtonRects(overlayVisibleForTouch, localKbRect, localMouseRect);
+
+    if (m_pressedOverlayBtn != 0 || triggerKeyboard || triggerMouseToggle || m_virtualKeyboard.isOpen()) {
+        m_orchestrator.resetExternalTouches();
+    } else {
+        input::TouchPoint pts[2]{};
+        size_t ptCount = 0;
+        for (const auto& t : touches) {
+            if (t.phase == brls::TouchPhase::START || t.phase == brls::TouchPhase::STAY) {
+                if (ptCount < 2) {
+                    const float lx = std::max(0.0f, t.position.x - x);
+                    const float ly = std::max(0.0f, t.position.y - y);
+                    pts[ptCount].x = static_cast<uint32_t>(std::lround(lx));
+                    pts[ptCount].y = static_cast<uint32_t>(std::lround(ly));
+                    ++ptCount;
+                }
+            }
+        }
+        const uint32_t viewW = static_cast<uint32_t>(std::max<int>(1, static_cast<int>(std::lround(width))));
+        const uint32_t viewH = static_cast<uint32_t>(std::max<int>(1, static_cast<int>(std::lround(height))));
+        const auto st = m_orchestrator.stats();
+        const int fw = st.video.width > 0 ? st.video.width : m_targetWidth;
+        const int fh = st.video.height > 0 ? st.video.height : m_targetHeight;
+        float vidX = 0.0f;
+        float vidY = 0.0f;
+        float vidW = static_cast<float>(viewW);
+        float vidH = static_cast<float>(viewH);
+        if (fw > 0 && fh > 0) {
+            const float videoAspect = static_cast<float>(fw) / static_cast<float>(fh);
+            const float viewAspect = static_cast<float>(viewW) / static_cast<float>(viewH);
+            if (videoAspect > viewAspect) {
+                vidW = static_cast<float>(viewW);
+                vidH = static_cast<float>(viewW) / videoAspect;
+                vidX = 0.0f;
+                vidY = 0.5f * (static_cast<float>(viewH) - vidH);
+            } else {
+                vidH = static_cast<float>(viewH);
+                vidW = static_cast<float>(viewH) * videoAspect;
+                vidX = 0.5f * (static_cast<float>(viewW) - vidW);
+                vidY = 0.0f;
+            }
+        }
+        m_orchestrator.processExternalTouches(pts, ptCount, viewW, viewH, vidX, vidY, vidW, vidH);
+    }
+#endif
 
     if (triggerKeyboard) {
         std::shared_ptr<std::atomic<bool>> alive = m_alive;
@@ -1694,7 +1775,6 @@ void LevelUpStreamView::openPauseOverlay() {
         46.0f);
     list->addView(dualPadRow);
 
-#ifdef __SWITCH__
     auto* mouseModeRow = new AppleSelectorRow(
         "触屏鼠标",
         {"点击模式", "触控板模式", "鼠标锁定"},
@@ -1709,6 +1789,7 @@ void LevelUpStreamView::openPauseOverlay() {
         46.0f);
     list->addView(mouseModeRow);
 
+#ifdef __SWITCH__
     auto* gyroModeRow = new AppleSelectorRow(
         "陀螺仪辅助瞄准",
         {"关闭", "仅按住 ZL 开启", "常开"},
@@ -1789,6 +1870,23 @@ void LevelUpStreamView::openPauseOverlay() {
         },
         46.0f);
     list->addView(gyroInvertRow);
+#endif
+#if defined(PLATFORM_ANDROID)
+    auto* androidSurfaceRow = new AppleToggleRow(
+        "MediaCodec 零拷贝渲染 (Surface)",
+        Settings::instance().use_android_surface(),
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            Settings::instance().set_use_android_surface(on);
+            Settings::instance().save();
+            self->m_modeToastText = "已切换安卓硬解输出，重新进入游戏生效";
+            self->m_modeToastTime = std::chrono::steady_clock::now();
+        },
+        46.0f);
+    list->addView(androidSurfaceRow);
 #endif
 
     scroll->setContentView(list);
