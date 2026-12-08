@@ -21,11 +21,38 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $androidProject = Join-Path $repo 'app\platforms\android-project'
 $sdk = 'C:\Users\Administrator\AppData\Local\Android\Sdk'
 $ndk = Join-Path $sdk 'ndk\28.2.13676358'
-$jdk = 'C:\Program Files\Android\Android Studio\jbr'
 $vcpkgExe = Join-Path $repo 'extern\vcpkg\vcpkg.exe'
 $vcpkgInstallRoot = Join-Path $repo 'build\vcpkg-android-api21'
 $buildTools = Join-Path $sdk 'build-tools\36.0.0'
-$appVersion = '0.4.13'
+
+# APK 文件名里的版本号唯一来源是 CMakeLists 的 LEVELUP_VERSION（与对外发布的 git tag 对齐），
+# 不要在这里手写——之前写死 0.4.13 会让产物名和实际版本对不上。
+$appVersion = $null
+$cmakeLists = Join-Path $repo 'CMakeLists.txt'
+if (Test-Path $cmakeLists) {
+    $m = Select-String -Path $cmakeLists -Pattern 'set\(LEVELUP_VERSION\s+"([^"]+)"\)' | Select-Object -First 1
+    if ($m) { $appVersion = $m.Matches[0].Groups[1].Value }
+}
+if (-not $appVersion) { throw "无法从 $cmakeLists 读取 LEVELUP_VERSION" }
+
+# JDK：优先已有 JAVA_HOME，其次 Android Studio 自带的 jbr，最后用 Gradle 自己下载过的那份
+# （~/.gradle/jdks/*，Gradle 9 在缺 JDK 时会把 Adoptium 拉到这里）。
+function Resolve-Jdk([string]$repoRoot) {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($env:JAVA_HOME) { $candidates.Add($env:JAVA_HOME) }
+    $candidates.Add('C:\Program Files\Android\Android Studio\jbr')
+    $gradleJdks = Join-Path $env:USERPROFILE '.gradle\jdks'
+    if (Test-Path $gradleJdks) {
+        Get-ChildItem $gradleJdks -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { $candidates.Add($_.FullName) }
+    }
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path (Join-Path $c 'bin\java.exe'))) { return $c }
+    }
+    throw 'JDK not found: set JAVA_HOME, install Android Studio (jbr), or let Gradle provision one under ~/.gradle/jdks'
+}
+$jdk = Resolve-Jdk $repo
 
 $env:JAVA_HOME = $jdk
 $env:ANDROID_HOME = $sdk
