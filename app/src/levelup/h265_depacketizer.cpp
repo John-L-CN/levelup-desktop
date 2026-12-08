@@ -108,6 +108,56 @@ bool h265ContainsParamSet(const uint8_t* annexb, size_t len) {
     return found;
 }
 
+bool h265HasVclNalu(const uint8_t* annexb, size_t len) {
+    bool found = false;
+    forEachH265AnnexBNalu(annexb, len, [&](uint8_t type, const uint8_t*, size_t) {
+        if (h265IsVclNaluType(type)) {
+            found = true;
+            return false;
+        }
+        return true;
+    });
+    return found;
+}
+
+bool h265LooksLikeRtpPayload(const uint8_t* payload, size_t len) {
+    if (payload == nullptr || len < 2) {
+        return false;
+    }
+
+    const uint8_t h264Type = static_cast<uint8_t>(payload[0] & 0x1FU);
+    const uint8_t h265Type = static_cast<uint8_t>((payload[0] >> 1) & 0x3FU);
+
+    // Aggregation / fragmentation headers are unambiguous between the two specs.
+    if (h264Type == 24 || h264Type == 25 || h264Type == 28 || h264Type == 29) {
+        return false;
+    }
+    if (h265Type == kH265NalAp) {
+        // AP needs at least one intact [size][NAL] entry to be believed.
+        if (len < 5) {
+            return false;
+        }
+        const uint16_t sz = readU16BE(payload + 2);
+        return sz >= 2 && (static_cast<size_t>(sz) + 4) <= len;
+    }
+    if (h265Type == kH265NalFu) {
+        if (len < 4) {
+            return false;
+        }
+        const uint8_t fu = payload[2];
+        const uint8_t origType = static_cast<uint8_t>(fu & 0x3FU);
+        return h265IsVclNaluType(origType) || h265IsIrapNaluType(origType);
+    }
+
+    // Single NAL: H.265 keeps LayerId/TID in the second header byte, and real
+    // streams use TID >= 1. H.264 has no such byte, so this only fires when the
+    // type is a plausible H.265 NAL and the TID looks sane.
+    if (h265Type <= 31 && (payload[1] & 0x07U) != 0) {
+        return true;
+    }
+    return false;
+}
+
 void H265Depacketizer::reset() {
     std::lock_guard lock(m_mu);
     m_frame.clear();

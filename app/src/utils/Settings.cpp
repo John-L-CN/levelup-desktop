@@ -382,6 +382,10 @@ void Settings::load() {
                 m_use_android_surface = json_typeof(android_surface) == JSON_TRUE;
             }
 
+            if (json_t* hevc = json_object_get(settings, "client_support_hevc")) {
+                m_use_hevc = json_typeof(hevc) == JSON_TRUE;
+            }
+
             if (json_t* sops = json_object_get(settings, "sops")) {
                 m_sops = json_typeof(sops) == JSON_TRUE;
             }
@@ -664,6 +668,7 @@ void Settings::save()
             json_object_set_new(settings, "click_by_tap", m_click_by_tap ? json_true() : json_false());
             json_object_set_new(settings, "use_hw_decoding", m_use_hw_decoding ? json_true() : json_false());
             json_object_set_new(settings, "android_surface_direct", m_use_android_surface ? json_true() : json_false());
+            json_object_set_new(settings, "client_support_hevc", m_use_hevc ? json_true() : json_false());
             json_object_set_new(settings, "sops", m_sops ? json_true() : json_false());
             json_object_set_new(settings, "play_audio", m_play_audio ? json_true() : json_false());
             json_object_set_new(settings, "write_log", m_write_log ? json_true() : json_false());

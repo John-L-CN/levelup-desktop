@@ -246,6 +246,39 @@ void testHelpers() {
     check(h265ContainsIrap(idrBuf.data(), idrBuf.size()), "IDR recognised");
 }
 
+void testPayloadSniffing() {
+    std::cout << "RTP payload sniffing (H.265 vs H.264)\n";
+    // H.264 FU-A (type 28) and STAP-A (type 24) must never be taken for H.265.
+    const std::vector<uint8_t> h264Fua{0x7C, 0x85, 0x11, 0x22, 0x33, 0x44};
+    const std::vector<uint8_t> h264StapA{0x78, 0x00, 0x05, 0x65, 0x11, 0x22, 0x33, 0x44};
+    check(!h265LooksLikeRtpPayload(h264Fua.data(), h264Fua.size()), "H.264 FU-A rejected");
+    check(!h265LooksLikeRtpPayload(h264StapA.data(), h264StapA.size()), "H.264 STAP-A rejected");
+
+    // H.264 IDR single NAL: NRI=3, type=5 -> 0x65, second byte is slice data.
+    const std::vector<uint8_t> h264Idr{0x65, 0x88, 0x84, 0x00};
+    check(!h265LooksLikeRtpPayload(h264Idr.data(), h264Idr.size()), "H.264 IDR single NAL rejected");
+
+    // H.265 single NAL IDR: header 0x26 0x01 (TID=1).
+    const std::vector<uint8_t> h265Idr{0x26, 0x01, 0xAF, 0x01};
+    check(h265LooksLikeRtpPayload(h265Idr.data(), h265Idr.size()), "H.265 single NAL accepted");
+
+    // H.265 FU with S bit set and a legal NAL type.
+    const std::vector<uint8_t> h265Fu{0x62, 0x01, 0x93, 0xAA, 0xBB};
+    check(h265LooksLikeRtpPayload(h265Fu.data(), h265Fu.size()), "H.265 FU accepted");
+
+    // H.265 AP with one plausible [size][NAL] entry.
+    const std::vector<uint8_t> h265Ap{0x60, 0x01, 0x00, 0x04, 0x40, 0x01, 0x22, 0x33};
+    check(h265LooksLikeRtpPayload(h265Ap.data(), h265Ap.size()), "H.265 AP accepted");
+    // Truncated AP must be rejected.
+    const std::vector<uint8_t> h265ApShort{0x60, 0x01, 0x00, 0x40, 0x01};
+    check(!h265LooksLikeRtpPayload(h265ApShort.data(), h265ApShort.size()), "truncated AP rejected");
+
+    const auto idrAnnexB = withStartCode(makeNal(19, 4, 0x01));
+    check(h265HasVclNalu(idrAnnexB.data(), idrAnnexB.size()), "Annex-B IDR carries a VCL NAL");
+    const auto spsAnnexB = withStartCode(makeNal(33, 4, 0x01));
+    check(!h265HasVclNalu(spsAnnexB.data(), spsAnnexB.size()), "Annex-B SPS carries no VCL NAL");
+}
+
 } // namespace
 
 int main() {
@@ -257,6 +290,7 @@ int main() {
     testFuInterruptedByTimestampChange();
     testMarkLossDropsNonKeyFrame();
     testEarlyMarkerWithOpenFu();
+    testPayloadSniffing();
     testHelpers();
 
     if (g_failures == 0) {

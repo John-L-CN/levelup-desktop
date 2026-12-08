@@ -5,6 +5,8 @@
 #include "levelup/log.hpp"
 #include "levelup/net_readiness.hpp"
 
+#include "Settings.hpp"
+
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
 #include "AVFrameHolder.hpp"
 #endif
@@ -906,6 +908,12 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         }
     });
 
+    // The cloud only encodes HEVC when the capability report asked for it, so
+    // the decode side follows the same switch. Auto-detect downgrades back to
+    // H.264 if an older edge ignores the report.
+    const bool wantHevc = Settings::instance().use_hevc();
+    m_video.setCodec(wantHevc ? video::VideoCodec::H265 : video::VideoCodec::H264);
+    m_video.setCodecAutoDetect(wantHevc);
     m_video.start(cfg.width, cfg.height, cfg.maxFps);
 
     m_audio.setVolume(cfg.audioVolumePercent);

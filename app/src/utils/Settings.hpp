@@ -299,6 +299,12 @@ class Settings : public Singleton<Settings> {
     void set_use_android_surface(bool direct) { m_use_android_surface = direct; }
     [[nodiscard]] bool use_android_surface() const { return m_use_android_surface; }
 
+    /// Report HEVC decode support to the cloud scheduler. The edge keeps H.264
+    /// unless this is on, so it stays false until the HEVC decode path is
+    /// validated on the target device.
+    void set_use_hevc(bool enabled) { m_use_hevc = enabled; }
+    [[nodiscard]] bool use_hevc() const { return m_use_hevc; }
+
     void set_keyboard_type(KeyboardType type) { m_keyboard_type = type; }
     [[nodiscard]] KeyboardType get_keyboard_type() const { return m_keyboard_type; }
 
@@ -385,6 +391,7 @@ class Settings : public Singleton<Settings> {
     int m_volume = 100;
     bool m_use_hw_decoding = true;
     bool m_use_android_surface = true;
+    bool m_use_hevc = false;
     KeyboardType m_keyboard_type = COMPACT;
     ButtonOverrideType m_overlay_system_button = ButtonOverrideType::NONE;
     ButtonOverrideType m_guide_system_button = ButtonOverrideType::NONE;

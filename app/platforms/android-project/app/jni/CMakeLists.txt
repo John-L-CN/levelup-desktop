@@ -56,6 +56,13 @@ if (DEFINED ANDROID_ABI)
 endif ()
 set(CMAKE_TOOLCHAIN_FILE ${PROJECT_PATH}/extern/vcpkg/scripts/buildsystems/vcpkg.cmake CACHE PATH "vcpkg toolchain file" FORCE)
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE ${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake CACHE PATH "android toolchain file")
+# The vcpkg manifest install re-runs an ABI/compiler probe on every fresh CMake
+# configure, which stalls indefinitely on build hosts without network access
+# (observed on the NAS: cmake parked in poll_schedule_timeout, vcpkg parked in
+# buildtrees/detect_compiler). The dependency roots under build/vcpkg-android-*
+# are provisioned by scripts/build-android-apk.ps1, so skip the install step and
+# fail loudly at find_package() if something is actually missing.
+set(VCPKG_MANIFEST_INSTALL OFF CACHE BOOL "Skip vcpkg manifest install; use the pre-provisioned install roots" FORCE)
 if (NOT DEFINED VCPKG_TARGET_TRIPLET AND DEFINED ANDROID_ABI)
     if (ANDROID_ABI STREQUAL "armeabi-v7a")
         set(VCPKG_TARGET_TRIPLET "arm-neon-android" CACHE STRING "vcpkg target triplet" FORCE)
