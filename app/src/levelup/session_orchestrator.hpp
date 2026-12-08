@@ -120,6 +120,7 @@ class SessionOrchestrator {
     bool sendMouseButton(uint8_t button, bool down);
     bool sendMouseScroll(int dir);
     bool sendKeyEvent(uint16_t vk, bool down, uint8_t mod = 0);
+    bool sendKeyboardKey(uint16_t vk, bool down, uint8_t mod = 0);
     bool setVideoLevel(int level);
 
     SessionStatsSnapshot stats() const;
@@ -172,7 +173,7 @@ class SessionOrchestrator {
     int64_t m_unionPkg = 0;
     int m_areaType = 0;
     int m_areaIdc = 0;
-    int m_preferredArea = 0;
+    int m_stickyAreaType = 0;
     std::atomic<int64_t> m_applyOkMs{0};
     std::atomic<int64_t> m_firstFrameMs{-1};
 

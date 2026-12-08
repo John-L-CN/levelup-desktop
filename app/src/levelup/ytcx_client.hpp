@@ -30,11 +30,11 @@ constexpr int64_t kUnionSDKVersionNum = 7040047;
 
 // 官方的另外两个 union 端点（lp-sdk com.light.play.config.a）：
 //   dialpoints: 同一 union host、端口固定 18088、明文 http、无签名，按用户查全量测速点
-//   release:    /v3/union/release，签名同 apply
+//   release:    与 apply 同域同端口 18112 HTTPS，/v3/union/release，签名同 apply
 constexpr const char* kUnionDialPointsURL =
     "http://union-access.yuntiancloud.com:18088/v1/speed/dialpoints";
 constexpr const char* kUnionReleaseURL =
-    "http://union-access.yuntiancloud.com:18108/v3/union/release";
+    "https://union-access.yuntiancloud.com:18112/v3/union/release";
 
 // 官方多区域测速常量（qualityReport/collection/e.java + areaping_socket/d.java）
 constexpr int kDialTimeoutMs = 900;       // 单次探测 >900ms 记失败（对齐 go-client DefaultProbeTO）
@@ -43,11 +43,8 @@ constexpr size_t kDialCacheEntries = 10;  // 本地缓存只留最近 10 条
 constexpr int kDialAttemptsDefault = 3;   // 每点采样次数（3 次时 p95≈最大值，足够排序）
 constexpr int kDialParallelDefault = 2;   // 并发探测路数（不冲击 Wi-Fi 队列）
 constexpr const char* kDialCachePath = "sdmc:/switch/levelup-nx/dial_rtt.json";
-
-// 打分口径：越小越好；kDialScoreNoData 表示该区域没有任何可用数据
-constexpr int kDialScoreNoData = 0x7fffffff;
-constexpr int kDialScoreTrustLimit = 900;  // 超过它就不主动指定 area_type（交给服务端）
-constexpr int64_t kDialProbeMaxAgeMs = 24LL * 60 * 60 * 1000;  // 探测数据 24h 后降权
+constexpr int64_t kDialFailCooldownSec = 30LL * 60;         // 同公网 IP 全探测失败后退避 30 分钟
+constexpr int64_t kDialHistoryMaxAgeSec = 7LL * 24 * 60 * 60; // 上报历史只保留 7 天内样本
 
 struct ApplyResult {
     std::string flowId;
@@ -73,30 +70,19 @@ struct ApplyResult {
     std::string rawJson;
 };
 
-// 一条多区域测速记录，对应官方 CacheIpRttBean / dialtest_history_data 的一项。
-// live* 字段是本客户端新增的「真实会话质量回流」：探测值只是代理指标，
-// 真正可信的是上一局在同一个 area/idc 上打下来的 WebRTC RTT、丢包和首帧耗时。
+// 一条多区域测速记录，严格对齐官方 CacheIpRttBean / dialtest_history_data 九个字段。
 struct DialSample {
     std::string clientIp;   // 缓存 key 第一段：客户端公网 IP
     int areaType = 0;
     int idc = 0;
-    std::string isp;
+    std::string isp;        // 官方取 client_info.isp（客户端运营商）
     std::string country;
     std::string province;
     std::string city;
     std::string rttWsUrl;   // 官方探测目标 ws://host:port/...
-    std::string rttPingUrl; // 服务的 rtt_ping_address（curl 不可用时的兜底探测目标）
+    std::string rttPingUrl; // 服务的 rtt_ping_address（直连 IPv4 兜底）
     int rtt95 = kDialFailMs;
-    int64_t ts = 0;         // 探测时间（毫秒时间戳）
-    // 真实会话回流
-    int liveRttMs = 0;      // 0 = 没有 live 数据
-    int lossPermille = -1;  // 千分比；-1 = 未知
-    int firstFrameMs = -1;  // -1 = 未知
-    bool liveOk = true;     // 该次会话是否成功（未中途 Failed）
-    int64_t liveTs = 0;
-    // 调度反馈
-    int rejects = 0;        // 请求该区域但服务端没给的次数
-    int queueRank = 0;      // 最近一次该区域的排队名次（0 = 没排队）
+    int64_t ts = 0;         // 探测时间（官方 Unix 秒级 10 位时间戳）
 };
 
 struct EdgeLaunchParams {
@@ -174,6 +160,14 @@ SignedUnionRequest buildSignedUnionApplyRequest(std::string_view proData,
                                                 int areaType = 0,
                                                 int tryAreaType = 0);
 
+SignedUnionRequest buildSignedUnionReleaseRequest(std::string_view flowId,
+                                                  std::string_view lpUuid,
+                                                  std::string_view deviceId,
+                                                  int64_t pkgName,
+                                                  bool kickRunning,
+                                                  std::string_view nonce = {},
+                                                  int64_t timestampMs = 0);
+
 bool parseUnionApplyResponse(std::string_view rawJson,
                              ApplyResult& out,
                              std::string* errOut = nullptr);
@@ -181,6 +175,7 @@ bool parseUnionApplyResponse(std::string_view rawJson,
 std::string extractRealUserIdFromToken(std::string_view token);
 
 // ---- 多区域测速（官方 muti_area_rtt 等价实现，纯函数部分主机可测）----
+int64_t normalizeDialTsSec(int64_t ts);
 std::string dialCacheKey(std::string_view clientIp, int areaType, int idc);
 int dialP95(std::vector<int> samples);
 std::vector<DialSample> trimDialCache(std::vector<DialSample> samples, size_t maxEntries);
@@ -197,34 +192,16 @@ bool saveDialCache(const std::string& path, const std::vector<DialSample>& sampl
 std::vector<DialSample> mergeDialCache(std::vector<DialSample> cache,
                                       const std::vector<DialSample>& fresh,
                                       size_t maxEntries = kDialCacheEntries);
-
-// ---- 选址打分（纯函数，主机可测）----
-int dialScore(const DialSample& s, int64_t nowMs);
-// 返回 0 表示「不主动指定 area_type，交给服务端」；否则返回首选区域号
-int pickPreferredArea(const std::vector<DialSample>& cache, int64_t nowMs,
-                      int* outScoreMs = nullptr);
-// 同时选出主/备两个可信且不重复的区域（0 表示没有）
-void pickPreferredAreas(const std::vector<DialSample>& cache,
-                        int64_t nowMs,
-                        int& outPrimaryArea,
-                        int& outSecondaryArea,
-                        int* outPrimaryScoreMs = nullptr);
-// 真实会话质量回流到对应 area/idc 条目（没有则新建）
-std::vector<DialSample> recordLiveResult(std::vector<DialSample> cache,
-                                        std::string_view clientIp,
-                                        int areaType,
-                                        int idc,
-                                        int rttMs,
-                                        int lossPermille,
-                                        int firstFrameMs,
-                                        bool sessionOk);
-std::vector<DialSample> recordAreaRejected(std::vector<DialSample> cache,
-                                          int areaType,
-                                          int idc);
-std::vector<DialSample> recordQueueRank(std::vector<DialSample> cache,
-                                       int areaType,
-                                       int idc,
-                                       int rank);
+// 清洗上报给 /v3/union/apply 的 dialtest_history_data：统一秒级时间戳、过滤无效与过期条目
+std::vector<DialSample> prepareDialHistoryForApply(const std::vector<DialSample>& cache,
+                                                   int64_t nowSec,
+                                                   int64_t maxAgeSec = kDialHistoryMaxAgeSec);
+// 探测退避：同一 clientIp 下本次拉到的所有测速点若均在 cooldownSec 内全失败，跳过重复超时探测
+bool shouldSkipDialProbe(const std::vector<DialSample>& cache,
+                         const std::vector<DialSample>& points,
+                         std::string_view clientIp,
+                         int64_t nowSec,
+                         int64_t cooldownSec = kDialFailCooldownSec);
 
 std::string buildEdgeLaunchBodyJson(const EdgeLaunchParams& params);
 bool parseEdgeLaunchResponse(std::string_view rawJson,

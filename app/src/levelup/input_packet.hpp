@@ -19,7 +19,15 @@ constexpr uint8_t kMouseButtonUp = 9;
 constexpr uint8_t kKeyDown = 3;
 constexpr uint8_t kKeyUp = 4;
 constexpr uint8_t kModShift = 0x01;
+constexpr uint8_t kModCtrl = 0x02;
+constexpr uint8_t kModAlt = 0x04;
 constexpr uint16_t kVkShift = 0x10;
+constexpr uint16_t kVkCtrl = 0x11;
+constexpr uint16_t kVkAlt = 0x12;
+constexpr uint16_t kVkWin = 0x5B;
+// YTCX cloud streamer reserves 0x0A / 0x0B for explicit CN / EN IME switching
+constexpr uint16_t kVkImeCn = 0x0A;
+constexpr uint16_t kVkImeEn = 0x0B;
 constexpr uint8_t kMouseLeft = 1;
 constexpr uint8_t kMouseMiddle = 2;
 constexpr uint8_t kMouseRight = 3;
@@ -69,6 +77,7 @@ std::vector<uint8_t> buildHandshake775();
 std::vector<uint8_t> buildBitrateModePacket(bool vqFirst);
 std::vector<uint8_t> buildBitrateLevelPacket(uint32_t level);
 std::vector<uint8_t> buildCursorPacket(bool show);
+std::vector<uint8_t> buildImeModePacket(bool cloudIme);
 std::vector<uint8_t> buildHeartbeatPacket(uint64_t tsMs);
 
 std::vector<uint8_t> buildGamepadPacket(uint32_t seq,

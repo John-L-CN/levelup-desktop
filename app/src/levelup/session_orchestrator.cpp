@@ -174,7 +174,7 @@ void SessionOrchestrator::start(const SessionLaunchConfig& cfg) {
         m_unionPkg = 0;
         m_areaType = 0;
         m_areaIdc = 0;
-        m_preferredArea = 0;
+        m_stickyAreaType = 0;
     }
     m_applyOkMs.store(0);
     m_firstFrameMs.store(-1);
@@ -211,14 +211,6 @@ void SessionOrchestrator::stop() {
         be = std::move(m_be);
         api = std::move(m_api);
         gid = m_gameId;
-    }
-
-    // 拆传输层之前把这一局的真实质量抓下来（之后 stats 就没了）
-    net::RtcStatsSnapshot rtcSnap;
-    bool haveRtcSnap = false;
-    if (rtc) {
-        rtcSnap = rtc->stats();
-        haveRtcSnap = true;
     }
 
     // Teardown order matters: media stops first, then the *cloud instance* is released,
@@ -369,49 +361,6 @@ void SessionOrchestrator::stop() {
                 } else {
                     logWarn("[Session] stop(): union release failed: " + relErr);
                 }
-            }
-        }
-    }
-
-    // 真实会话质量回流：这一局在 area/idc 上的 WebRTC RTT、丢包、首帧耗时写回缓存，
-    // 下次选址时它的权重高于任何 TCP 探测值（探测只是代理指标）。
-    {
-        int areaType = 0;
-        int idc = 0;
-        std::string clientIp;
-        {
-            std::lock_guard lock(m_unionMu);
-            areaType = m_areaType;
-            idc = m_areaIdc;
-            clientIp = m_clientIp;
-        }
-        if (areaType > 0) {
-            SessionPhase phaseAtExit;
-            {
-                std::lock_guard lock(m_stateMu);
-                phaseAtExit = m_phase;
-            }
-            const bool sessionOk = phaseAtExit != SessionPhase::Failed;
-            int rttMs = 0;
-            int lossPermille = 0;
-            if (haveRtcSnap) {
-                rttMs = static_cast<int>(std::max<int64_t>(0, rtcSnap.rttMs));
-                const uint64_t pkts = rtcSnap.rtpPacketsRecv + rtcSnap.rtpPacketsLost;
-                if (pkts > 0) {
-                    lossPermille = static_cast<int>(rtcSnap.rtpPacketsLost * 1000 / pkts);
-                }
-            }
-            const int firstFrameMs = static_cast<int>(m_firstFrameMs.load());
-            auto cache = ytcx::loadDialCache(kDialCachePath);
-            cache = ytcx::recordLiveResult(std::move(cache), clientIp, areaType, idc, rttMs,
-                                          lossPermille, firstFrameMs, sessionOk);
-            if (ytcx::saveDialCache(kDialCachePath, cache)) {
-                logInfo("[Dial] live area=" + std::to_string(areaType) +
-                        " idc=" + std::to_string(idc) +
-                        " rtt=" + std::to_string(rttMs) + "ms" +
-                        " loss=" + std::to_string(lossPermille) + "permille" +
-                        " first=" + std::to_string(firstFrameMs) + "ms" +
-                        " ok=" + (sessionOk ? "1" : "0"));
             }
         }
     }
@@ -619,28 +568,29 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     const auto pbLaunch = ytcx::buildLaunchGameProto(
         startInfo.proData, startInfo.pkgName, devInfo, streamInfo);
 
-    // 3. unionApply —— 与官方一致：把上一次会话留下的多区域测速历史一起交给调度，
-    //    这样调度能按「本机到各区域机房的实测延迟」挑最近/最快的边缘节点。
-    //    首次申请没有历史（缓存为空），此时与官方首发行为完全一致：area_type=0 由服务端定。
+    // 3. unionApply —— 严格对齐官方 lp-sdk 策略：客户端不强行指定 area_type（恒为 0），
+    //    仅把清洗后的多区域测速历史（dialtest_history_data）上报给服务端调度器决定，
+    //    try_area_type 仅回显本次服务端曾经返回过的非零 area_type。
     setPhase(SessionPhase::ApplyingUnion, "申请调度网关 (/v3/union/apply)...");
-    std::vector<ytcx::DialSample> dialHistory = ytcx::loadDialCache(kDialCachePath);
-    // 选址决策：缓存打分挑首选区域；数据不可信（分数超阈值/全无数据）时返回 0，
-    // 等价官方首发行为——把选择权交回服务端。
-    int bestScore = ytcx::kDialScoreNoData;
-    int preferredArea = 0;
-    int secondaryArea = 0;
-    ytcx::pickPreferredAreas(dialHistory, unixMillisNow(), preferredArea, secondaryArea, &bestScore);
+    const auto rawDialCache = ytcx::loadDialCache(kDialCachePath);
+    const auto dialHistory = ytcx::prepareDialHistoryForApply(rawDialCache, unixMillisNow() / 1000);
+    int reqAreaType = 0;
+    int reqTryAreaType = 0;
+    {
+        std::lock_guard lock(m_unionMu);
+        reqTryAreaType = m_stickyAreaType;
+    }
     logInfo("[Session] dial history=" + std::to_string(dialHistory.size()) +
-            " pickArea=" + std::to_string(preferredArea) +
-            " tryArea=" + std::to_string(secondaryArea) +
-            " score=" + std::to_string(bestScore));
+            " (raw=" + std::to_string(rawDialCache.size()) + ")" +
+            " area=" + std::to_string(reqAreaType) +
+            " tryArea=" + std::to_string(reqTryAreaType));
     ytcx::ApplyResult applyRes;
     {
         bool applyTransportErr = false;
         bool applied = ytcx::unionApply(
             startInfo.proData, startInfo.pkgName, cfg.deviceId, startInfo.userId,
             cfg.width, cfg.height, pbLaunch, applyRes, &err, dialHistory,
-            preferredArea, secondaryArea, &m_stopRequested, &applyTransportErr);
+            reqAreaType, reqTryAreaType, &m_stopRequested, &applyTransportErr);
         if (!applied && !aborted() &&
             (applyTransportErr || isLikelyTransientNetworkError(err))) {
             logWarn("[Session] unionApply transient error (" + err + "), retrying once");
@@ -654,7 +604,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                 applied = ytcx::unionApply(
                     startInfo.proData, startInfo.pkgName, cfg.deviceId, startInfo.userId,
                     cfg.width, cfg.height, pbLaunch, applyRes, &err, dialHistory,
-                    preferredArea, secondaryArea, &m_stopRequested, &applyTransportErr);
+                    reqAreaType, reqTryAreaType, &m_stopRequested, &applyTransportErr);
             }
         }
         if (aborted()) {
@@ -673,9 +623,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
             " idc=" + std::to_string(applyRes.idc) +
             " spare=" + std::to_string(applyRes.spareAddresses.size()) +
             " queue=" + std::to_string(applyRes.queueRank) + "/" +
-            std::to_string(applyRes.queueTotal) +
-            " askedArea=" + std::to_string(preferredArea) +
-            " askedTry=" + std::to_string(secondaryArea));
+            std::to_string(applyRes.queueTotal));
     if (applyRes.areaType == 0) {
         const std::string schema = ytcx::describeApplySchema(applyRes.rawJson);
         if (!schema.empty()) {
@@ -691,7 +639,9 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         m_unionPkg = startInfo.pkgName;
         m_areaType = applyRes.areaType;
         m_areaIdc = applyRes.idc;
-        m_preferredArea = preferredArea;
+        if (applyRes.areaType > 0) {
+            m_stickyAreaType = applyRes.areaType;
+        }
     }
     // 把学到的 LP uuid / pkgName 交给上层落盘（大厅预热要用，缺一个就跳过预热）
     if (!applyRes.lpUuid.empty()) {
@@ -702,25 +652,9 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         }
         if (learned) learned(applyRes.lpUuid, startInfo.pkgName);
     }
-    // 调度反馈记账：仅当服务端明确返回了不同 area_type (>0) 且没给到想要的区域，或该区域在排队，才写回惩罚
-    {
-        bool dirty = false;
-        if (preferredArea > 0 && applyRes.areaType > 0 && applyRes.areaType != preferredArea) {
-            dialHistory = ytcx::recordAreaRejected(std::move(dialHistory), preferredArea, 0);
-            dirty = true;
-            logWarn("[Session] scheduler ignored asked area=" + std::to_string(preferredArea) +
-                    " -> got " + std::to_string(applyRes.areaType));
-        }
-        if (applyRes.queueRank > 0) {
-            dialHistory = ytcx::recordQueueRank(std::move(dialHistory), applyRes.areaType,
-                                               applyRes.idc, applyRes.queueRank);
-            dirty = true;
-            logWarn("[Session] area " + std::to_string(applyRes.areaType) + " queued rank=" +
-                    std::to_string(applyRes.queueRank) + "/" + std::to_string(applyRes.queueTotal));
-        }
-        if (dirty) {
-            ytcx::saveDialCache(kDialCachePath, dialHistory);
-        }
+    if (applyRes.queueRank > 0) {
+        logWarn("[Session] area " + std::to_string(applyRes.areaType) + " queued rank=" +
+                std::to_string(applyRes.queueRank) + "/" + std::to_string(applyRes.queueTotal));
     }
     if (aborted()) return;
 
@@ -810,6 +744,8 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         return;
     }
     logInfo("[Session] Edge resource: " + res.ipv4 + " basePort=" + std::to_string(res.basePort) +
+            (res.region.empty() ? std::string() : (" region=" + res.region)) +
+            " spare=" + std::to_string(res.spareAddresses.size()) +
             " vpadTotal=" + std::to_string(res.vpadTotal) +
             " prealloc=" + std::to_string(res.vpadInfo.size()));
     if (!res.vpadInfo.empty()) {
@@ -835,11 +771,13 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     }
     if (aborted()) return;
 
-    // 5. Edge /launch
+    // 5. Edge /launch（主线路失败时自动尝试 GameResource.spareAddresses 备用线路）
     setPhase(SessionPhase::LaunchingEdge, "拉起边缘渲染容器 (/launch)...");
+    std::string activeEdgeIp = res.ipv4;
+    int activeBasePort = res.basePort;
     ytcx::EdgeLaunchParams lp;
-    lp.edgeIp = res.ipv4;
-    lp.basePort = res.basePort;
+    lp.edgeIp = activeEdgeIp;
+    lp.basePort = activeBasePort;
     lp.flowId = applyRes.flowId;
     lp.userId = realUserId;
     lp.pkgName = startInfo.pkgName;
@@ -871,6 +809,30 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                 launched = ytcx::edgeLaunch(lp, launchRes, &err, &m_stopRequested, &edgeTransportErr);
             }
         }
+        if (!launched && !aborted()) {
+            for (const auto& spare : res.spareAddresses) {
+                if (aborted()) break;
+                if (spare.ipv4.empty() || spare.basePort <= 0) continue;
+                if (spare.ipv4 == res.ipv4 && spare.basePort == res.basePort) continue;
+                logWarn("[Session] edge /launch failed on primary " + activeEdgeIp + ":" +
+                        std::to_string(activeBasePort) + " (" + err + "), trying spare " +
+                        spare.ipv4 + ":" + std::to_string(spare.basePort) +
+                        (spare.domain.empty() ? std::string() : (" (" + spare.domain + ")")));
+                lp.edgeIp = spare.ipv4;
+                lp.basePort = spare.basePort;
+                lp.clientId = unixMillisNow();
+                err.clear();
+                edgeTransportErr = false;
+                if (ytcx::edgeLaunch(lp, launchRes, &err, &m_stopRequested, &edgeTransportErr)) {
+                    activeEdgeIp = spare.ipv4;
+                    activeBasePort = spare.basePort;
+                    launched = true;
+                    logInfo("[Session] edge /launch OK via spare " + activeEdgeIp + ":" +
+                            std::to_string(activeBasePort));
+                    break;
+                }
+            }
+        }
         if (aborted()) {
             return;
         }
@@ -887,8 +849,8 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     m_maxVpadNum.store(effectiveMaxVpad);
     {
         std::lock_guard lock(m_edgeMu);
-        m_edgeIp = res.ipv4;
-        m_edgeBasePort = res.basePort;
+        m_edgeIp = activeEdgeIp;
+        m_edgeBasePort = activeBasePort;
         m_edgeFlowId = applyRes.flowId;
         m_cSessionId = effectiveCSessionId;
     }
@@ -904,7 +866,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     setPhase(SessionPhase::ConnectingWebRTC, "建立 WebRTC P2P 与硬解管线...");
 
     net::RtcConfig rcfg;
-    rcfg.edgeIp = res.ipv4;
+    rcfg.edgeIp = activeEdgeIp;
     rcfg.signalingPort = launchRes.signalingPort;
     rcfg.uid = realUserId + "_" + res.aSessionId + "_" + res.vSessionId + "_" + effectiveCSessionId;
     rcfg.aSessionId = res.aSessionId;
@@ -1053,13 +1015,18 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                                             }),
                              points.end());
             }
+            auto existingCache = ytcx::loadDialCache(kDialCachePath);
+            if (ytcx::shouldSkipDialProbe(existingCache, points, clientIp, unixMillisNow() / 1000)) {
+                logInfo("[Dial] probe skipped (cooldown active for " + clientIp +
+                        ", all " + std::to_string(points.size()) + " points failed recently)");
+                return;
+            }
             auto probed = ytcx::dialProbe(std::move(points), kDialAttemptsPerPoint,
                                           ytcx::kDialTimeoutMs, &m_stopRequested, 1);
             if (m_stopRequested.load()) {
                 return;
             }
-            auto cache = ytcx::loadDialCache(kDialCachePath);
-            cache = ytcx::mergeDialCache(std::move(cache), probed);
+            auto cache = ytcx::mergeDialCache(std::move(existingCache), probed);
             if (ytcx::saveDialCache(kDialCachePath, cache)) {
                 logInfo("[Dial] cache saved entries=" + std::to_string(cache.size()));
             } else {
@@ -1432,11 +1399,19 @@ bool SessionOrchestrator::sendMouseScroll(int dir) {
 }
 
 bool SessionOrchestrator::sendKeyEvent(uint16_t vk, bool down, uint8_t mod) {
+    return sendKeyboardKey(vk, down, mod);
+}
+
+bool SessionOrchestrator::sendKeyboardKey(uint16_t vk, bool down, uint8_t mod) {
     if (vk == 0) {
         return false;
     }
     const auto pkt = input::buildKeyboardPacket(
-        m_input.nextSeq(), static_cast<uint64_t>(unixMillisNow()), vk, down, mod);
+        m_input.nextSeq(),
+        static_cast<uint64_t>(unixMillisNow()),
+        vk,
+        down,
+        mod);
     std::lock_guard lock(m_compMu);
     if (!m_rtc) {
         return false;

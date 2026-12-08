@@ -593,6 +593,7 @@ void LevelUpStreamView::startSession() {
     lcfg.gyroInvertY = m_cfg.gyroInvertY;
     lcfg.dualPadAuto = m_cfg.dualPadAuto;
 
+    m_virtualKeyboard.close();
     m_touchControlsVisible = false;
     m_justShownOnTouch = false;
     m_swkbdOpen = false;
@@ -981,7 +982,14 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         if (!m_overlayOpen && !m_errorDialogOpen && !m_swkbdOpen) {
             drawModeToast(vg, x, y, width, height);
         }
+        if (m_virtualKeyboard.isOpen()) {
+            m_virtualKeyboard.update(x, y, width, height);
+            m_virtualKeyboard.draw(vg, x, y, width, height);
+        }
     } else {
+        if (m_virtualKeyboard.isOpen()) {
+            m_virtualKeyboard.close();
+        }
         if (m_touchControlsVisible) {
             m_touchControlsVisible = false;
             m_orchestrator.setOverlayButtonRects(false, {}, {});
@@ -1239,54 +1247,44 @@ void LevelUpStreamView::openVirtualKeyboard() {
     if (m_swkbdOpen || m_exiting || m_overlayOpen || m_errorDialogOpen) {
         return;
     }
-    auto* ime = brls::Application::getPlatform()->getImeManager();
-    if (!ime) {
-        return;
-    }
 
     m_swkbdOpen = true;
     m_touchControlsVisible = false;
     m_orchestrator.setOverlayButtonRects(false, {}, {});
     m_orchestrator.setPausedForOverlay(true);
+    if (m_uiPhase == SessionPhase::Streaming) {
+        setBorealisInputsBlocked(true);
+    }
 
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
-    ime->openForText(
-        [this, alive](std::string text) {
+    m_virtualKeyboard.setCallbacks(
+        [this, alive](uint16_t vk, bool down, uint8_t mod) -> bool {
+            if (!alive->load() || m_exiting) {
+                return false;
+            }
+            return m_orchestrator.sendKeyboardKey(vk, down, mod);
+        },
+        [this, alive]() {
+            m_swkbdOpen = false;
             if (!alive->load() || m_exiting) {
                 return;
             }
-            if (!text.empty()) {
-                const bool ok = m_orchestrator.sendTextInput(text);
-                logInfo("[StreamView] virtual keyboard sent text bytes=" +
-                        std::to_string(text.size()) + " ok=" + std::string(ok ? "1" : "0"));
-                if (!ok) {
-                    brls::Application::notify("发送文本失败：控制通道未就绪");
-                }
+            if (!m_overlayOpen && !m_errorDialogOpen && m_windowFocused) {
+                brls::delay(120, [this, alive]() {
+                    if (alive->load() && !m_exiting && !m_swkbdOpen && !m_overlayOpen &&
+                        !m_errorDialogOpen && m_windowFocused) {
+                        m_orchestrator.setPausedForOverlay(false);
+                        if (m_uiPhase == SessionPhase::Streaming) {
+                            setBorealisInputsBlocked(true);
+                        }
+                    }
+                });
             }
-        },
-        "虚拟键盘输入",
-        "输入文字将直接发送到云端游戏",
-        128,
-        "");
-
-    m_swkbdOpen = false;
-    if (!alive->load() || m_exiting) {
-        return;
-    }
-    if (!m_overlayOpen && !m_errorDialogOpen && m_windowFocused) {
-        brls::delay(120, [this, alive]() {
-            if (alive->load() && !m_exiting && !m_swkbdOpen && !m_overlayOpen &&
-                !m_errorDialogOpen && m_windowFocused) {
-                m_orchestrator.setPausedForOverlay(false);
-                if (m_uiPhase == SessionPhase::Streaming) {
-                    setBorealisInputsBlocked(true);
-                }
-            }
+            m_lastTouchActivity = std::chrono::steady_clock::now();
+            m_touchControlsVisible = true;
+            m_orchestrator.setOverlayButtonRects(true, m_kbBtnRect, m_mouseBtnRect);
         });
-    }
-    m_lastTouchActivity = std::chrono::steady_clock::now();
-    m_touchControlsVisible = true;
-    m_orchestrator.setOverlayButtonRects(true, m_kbBtnRect, m_mouseBtnRect);
+    m_virtualKeyboard.open();
 }
 
 void LevelUpStreamView::drawModeToast(
@@ -1391,10 +1389,13 @@ void LevelUpStreamView::openPauseOverlay() {
     if (m_overlayOpen || m_exiting || m_errorDialogOpen) {
         return;
     }
+    if (m_virtualKeyboard.isOpen()) {
+        m_virtualKeyboard.close();
+    }
 
     m_overlayOpen = true;
-    setBorealisInputsBlocked(false);
     m_orchestrator.setPausedForOverlay(true);
+    setBorealisInputsBlocked(false);
     brls::Application::getAudioPlayer()->play(brls::SOUND_CLICK_SIDEBAR);
 
     const bool isDark = syncSystemDarkTheme();
@@ -1440,16 +1441,14 @@ void LevelUpStreamView::openPauseOverlay() {
     const int subW = snap.video.width > 0 ? snap.video.width : m_targetWidth;
     const int subH = snap.video.height > 0 ? snap.video.height : m_targetHeight;
 
-    auto* statsCard = new StyledSurfaceBox(brls::Axis::ROW);
+    auto* statsCard = new StyledSurfaceBox(brls::Axis::COLUMN);
     statsCard->setPadding(8.0f, 12.0f, 8.0f, 12.0f);
     statsCard->setMarginBottom(14.0f);
-    statsCard->setJustifyContent(brls::JustifyContent::CENTER);
-    statsCard->setAlignItems(brls::AlignItems::CENTER);
+    statsCard->setAlignItems(brls::AlignItems::STRETCH);
     statsCard->setSurfaceRadius(11.0f);
     statsCard->setSurfaceColors(pal.modalSurface, pal.hairline);
     statsCard->setSurfaceBorderWidth(1.0f);
 
-    auto* subtitle = new brls::Label();
     std::string padStatus = "1P=#" + std::to_string(snap.vpadId);
     if (snap.vpadId2 > 0) {
         padStatus += "  ·  2P=#" + std::to_string(snap.vpadId2);
@@ -1460,14 +1459,24 @@ void LevelUpStreamView::openPauseOverlay() {
     } else {
         padStatus += "  ·  2P 未连接";
     }
-    subtitle->setText(formatCompactHud(
-        snap, subW, subH, m_fpsEstimate, m_bitrateKbps, m_recentPacketsLost, m_recentPacketsRecv) +
-        "  |  " + padStatus);
-    subtitle->setFontSize(13.5f);
-    subtitle->setSingleLine(true);
-    subtitle->setTextColor(pal.inkSecondary);
-    subtitle->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    statsCard->addView(subtitle);
+
+    auto* netLabel = new brls::Label();
+    netLabel->setText(formatCompactHud(
+        snap, subW, subH, m_fpsEstimate, m_bitrateKbps, m_recentPacketsLost, m_recentPacketsRecv));
+    netLabel->setFontSize(13.0f);
+    netLabel->setSingleLine(false);
+    netLabel->setTextColor(pal.inkSecondary);
+    netLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    statsCard->addView(netLabel);
+
+    auto* padLabel = new brls::Label();
+    padLabel->setText(padStatus);
+    padLabel->setFontSize(13.0f);
+    padLabel->setSingleLine(false);
+    padLabel->setTextColor(pal.inkSecondary);
+    padLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    padLabel->setMarginTop(4.0f);
+    statsCard->addView(padLabel);
     panel->addView(statsCard);
 
     LevelUpStreamView* self = this;
@@ -1850,8 +1859,8 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
         return;
     }
     m_errorDialogOpen = true;
-    setBorealisInputsBlocked(false);
     m_orchestrator.setPausedForOverlay(true);
+    setBorealisInputsBlocked(false);
 
     std::string msg = stageText;
     if (!errText.empty()) {
@@ -1969,6 +1978,9 @@ void LevelUpStreamView::exitStream() {
     logInfo("[StreamView] exitStream: stopping orchestrator");
     m_popRequested = true;
     m_exiting = true;
+    if (m_virtualKeyboard.isOpen()) {
+        m_virtualKeyboard.close();
+    }
     m_stopping->store(true);
     setBorealisInputsBlocked(false);
 

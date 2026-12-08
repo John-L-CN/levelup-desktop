@@ -25,6 +25,7 @@ import sys
 
 AUDIO_SENTINEL = "LEVELUP_SWITCH_AUDIO_HOOK"
 DPAD_SENTINEL = "LEVELUP_DPAD_NO_ERROR_SOUND"
+REPEAT_ERROR_SENTINEL = "LEVELUP_NO_REPEAT_ERROR_SOUND"
 
 AUDIO_NS_OLD = """#include <borealis/core/logger.hpp>
 #include <borealis/platforms/switch/switch_audio.hpp>
@@ -92,6 +93,21 @@ DPAD_NEW = """        case BUTTON_NAV_RIGHT:
         default:
             break;"""
 
+BLOCKED_ERR_OLD = """        if (!muteSounds)
+            Application::getAudioPlayer()->play(Sound::SOUND_CLICK_ERROR);"""
+
+BLOCKED_ERR_NEW = """        // """ + REPEAT_ERROR_SENTINEL + """: never spam error sound / UI haptic on held-button auto-repeat
+        if (!muteSounds && !repeating)
+            Application::getAudioPlayer()->play(Sound::SOUND_CLICK_ERROR);"""
+
+FALLTHROUGH_ERR_OLD = """    // Only play the error sound if no action applied
+    Application::getAudioPlayer()->play(SOUND_CLICK_ERROR);"""
+
+FALLTHROUGH_ERR_NEW = """    // Only play the error sound if no action applied (and not auto-repeating a held button)
+    // """ + REPEAT_ERROR_SENTINEL + """
+    if (!repeating)
+        Application::getAudioPlayer()->play(SOUND_CLICK_ERROR);"""
+
 
 def patch_switch_audio(path: str) -> str:
     try:
@@ -127,22 +143,42 @@ def patch_application(path: str) -> str:
     except OSError as exc:
         return f"application skipped ({exc})"
 
-    if DPAD_SENTINEL in raw:
-        return "application already patched"
-
     crlf = "\r\n" in raw
     norm = raw.replace("\r\n", "\n")
+    notes: list[str] = []
+    changed = False
 
-    if DPAD_OLD not in norm:
-        return "application pattern not found, left untouched"
+    if DPAD_SENTINEL in norm:
+        notes.append("dpad already patched")
+    elif DPAD_OLD in norm:
+        norm = norm.replace(DPAD_OLD, DPAD_NEW, 1)
+        notes.append("dpad patched")
+        changed = True
+    else:
+        notes.append("dpad pattern not found")
 
-    norm = norm.replace(DPAD_OLD, DPAD_NEW, 1)
+    if REPEAT_ERROR_SENTINEL in norm:
+        notes.append("repeat-error already patched")
+    else:
+        sub_changed = False
+        if BLOCKED_ERR_OLD in norm:
+            norm = norm.replace(BLOCKED_ERR_OLD, BLOCKED_ERR_NEW, 1)
+            sub_changed = True
+        if FALLTHROUGH_ERR_OLD in norm:
+            norm = norm.replace(FALLTHROUGH_ERR_OLD, FALLTHROUGH_ERR_NEW, 1)
+            sub_changed = True
+        if sub_changed:
+            notes.append("repeat-error patched")
+            changed = True
+        else:
+            notes.append("repeat-error pattern not found")
 
-    out = norm.replace("\n", "\r\n") if crlf else norm
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(out)
+    if changed:
+        out = norm.replace("\n", "\r\n") if crlf else norm
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(out)
 
-    return "application patched" + (" (crlf)" if crlf else "")
+    return "application: " + ", ".join(notes) + (" (crlf)" if changed and crlf else "")
 
 
 def main() -> int:

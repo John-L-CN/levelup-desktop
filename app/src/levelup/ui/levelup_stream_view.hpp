@@ -2,6 +2,7 @@
 
 #include "levelup/session_orchestrator.hpp"
 #include "levelup/store.hpp"
+#include "levelup/ui/virtual_keyboard_overlay.hpp"
 
 #include <borealis.hpp>
 
@@ -133,6 +134,7 @@ class LevelUpStreamView : public brls::Box {
     bool m_touchControlsVisible = false;
     bool m_justShownOnTouch = false;
     bool m_swkbdOpen = false;
+    VirtualKeyboardOverlay m_virtualKeyboard;
     int m_pressedOverlayBtn = 0; // 0=none, 1=virtual keyboard, 2=mouse mode
     int m_pressedFingerId = -1;
     std::chrono::steady_clock::time_point m_lastTouchActivity{};

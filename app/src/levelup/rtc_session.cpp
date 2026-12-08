@@ -1071,6 +1071,8 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
             const bool okVq = sendControl(vq.data(), vq.size());
             const auto cur = input::buildCursorPacket(true);
             sendControl(cur.data(), cur.size());
+            const auto ime = input::buildImeModePacket(true);
+            sendControl(ime.data(), ime.size());
             const int targetLv = desiredVideoLevel.load();
             if (targetLv != cfg.videoLevel) {
                 const auto lvPkt = input::buildBitrateLevelPacket(static_cast<uint32_t>(targetLv));
@@ -1792,6 +1794,27 @@ bool RtcSession::start(int timeoutMs, std::string* errOut, const std::atomic<boo
                 }
                 if (cb) cb(rumble);
                 return;
+            }
+
+            // Official APK (PacketParserImpl):
+            // 1) Head.Type=2049, packetType=58 -> server IME mode query/sync; respond with cloudIme=1 (packetType=48).
+            // 2) Head.Type=1538, packetType=10 -> server IME state notify (0=EN, 1=CN).
+            if (len >= 13) {
+                const uint16_t headType = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8U);
+                const uint32_t pktType = (static_cast<uint32_t>(data[8]) << 24U) |
+                                         (static_cast<uint32_t>(data[9]) << 16U) |
+                                         (static_cast<uint32_t>(data[10]) << 8U) |
+                                         static_cast<uint32_t>(data[11]);
+                if (headType == 2049 && pktType == 58) {
+                    const uint8_t serverImeMode = data[12];
+                    if (serverImeMode != 1) {
+                        const auto imePkt = input::buildImeModePacket(true);
+                        impl2->sendControl(imePkt.data(), imePkt.size());
+                    }
+                    logInfo("[RTC] IME mode sync: server=" + std::to_string(serverImeMode) + " -> cloudIme=1");
+                } else if (headType == 1538 && pktType == 10) {
+                    logInfo(std::string("[RTC] cloud IME switched -> ") + (data[12] == 1 ? "CN" : "EN"));
+                }
             }
 
             impl2->dcRecvCount.fetch_add(1);

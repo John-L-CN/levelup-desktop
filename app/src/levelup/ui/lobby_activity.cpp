@@ -2225,24 +2225,26 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
                 overlayBar->setSurfaceBorderWidth(0.0f);
                 overlayBar->setSurfaceRadii(0.0f, 0.0f, 14.0f, 14.0f);
 
-                auto* title = new brls::Label();
+                auto* title = new SmoothScaleLabel();
                 title->setText(game.name.empty() ? game.fullName : game.name);
                 title->setFontSize(lm.titleFontSize);
                 title->setSingleLine(true);
-                title->setTextColor(nvgRGB(255, 255, 255));
+                title->setTextColor(nvgRGBA(240, 244, 252, 228));
                 title->setMarginBottom(3.0f);
                 overlayBar->addView(title);
 
-                auto* tag = new brls::Label();
+                auto* tag = new SmoothScaleLabel();
                 const std::string catText = joinGameCategories(game.categories);
                 tag->setText(catText.empty() ? "云游戏" : catText);
                 tag->setFontSize(lm.tagFontSize);
                 tag->setSingleLine(true);
-                tag->setTextColor(nvgRGBA(215, 224, 240, 210));
+                tag->setTextColor(nvgRGBA(215, 224, 240, 200));
                 overlayBar->addView(tag);
 
                 card->setFocusAccentLabel(
-                    tag, nvgRGBA(215, 224, 240, 210), nvgRGB(115, 190, 255));
+                    title, nvgRGBA(240, 244, 252, 228), nvgRGB(255, 255, 255));
+                card->setFocusAccentLabel(
+                    tag, nvgRGBA(215, 224, 240, 200), nvgRGB(145, 205, 255));
 
                 if (isFavoriteGame(game.gameId)) {
                     auto* favBadge = new StyledSurfaceBox(brls::Axis::ROW);

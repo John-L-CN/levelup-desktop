@@ -264,11 +264,13 @@ bool parseGameResource(const uint8_t* data, size_t len, GameResource& out, std::
     out = GameResource{};
     out.ipv4 = getFieldString(fields, 1);
     out.ipv6 = getFieldString(fields, 7);
+    out.domain = getFieldString(fields, 9);
     out.basePort = static_cast<int>(getFieldU64(fields, 2)) * 100;
     out.aSessionId = getFieldString(fields, 10);
     out.vSessionId = getFieldString(fields, 11);
     out.cSessionId = getFieldString(fields, 12);
     out.vpadTotal = static_cast<int>(getFieldU64(fields, 14));
+    out.region = getFieldString(fields, 23);
     for (const auto& f : fields) {
         if (f.num == 13 && f.wire == 2) {
             std::vector<ProtoField> pf;
@@ -279,6 +281,19 @@ bool parseGameResource(const uint8_t* data, size_t len, GameResource& out, std::
                 pi.vpadCert = getFieldString(pf, 3);
                 if (pi.vpadId > 0) {
                     out.vpadInfo.push_back(std::move(pi));
+                }
+            }
+        } else if (f.num == 18 && f.wire == 2) {
+            std::vector<ProtoField> sf;
+            if (parseFields(f.data.data(), f.data.size(), sf)) {
+                SpareResourceAddress sa;
+                sa.ipv4 = getFieldString(sf, 1);
+                sa.basePort = static_cast<int>(getFieldU64(sf, 2)) * 100;
+                sa.ipv6 = getFieldString(sf, 3);
+                sa.domain = getFieldString(sf, 4);
+                sa.addressType = static_cast<int>(getFieldU64(sf, 5));
+                if (!sa.ipv4.empty() || !sa.ipv6.empty() || !sa.domain.empty()) {
+                    out.spareAddresses.push_back(std::move(sa));
                 }
             }
         } else if (f.num == 20 && f.wire == 2) {

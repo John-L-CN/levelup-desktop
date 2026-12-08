@@ -35,10 +35,21 @@ class PublishUpdateTests(unittest.TestCase):
             mirrors[0]["url"],
             "https://levelup.niujuyan.de5.net/releases/v0.3.4/LevelUp-NX-v0.3.4.nro.zst",
         )
-        self.assertEqual(mirrors[0]["encoding"], "zstd")
-        self.assertEqual(mirrors[0]["download_size"], len(compressed))
-        self.assertEqual(mirrors[1]["encoding"], "raw")
-        self.assertEqual(mirrors[1]["download_size"], len(raw))
+        self.assertEqual(
+            mirrors[1]["url"],
+            "https://gh-proxy.com/https://github.com/John-L-CN/levelup-switch/releases/download/v0.3.4/LevelUp-NX-v0.3.4.nro.zst",
+        )
+        self.assertEqual(
+            mirrors[2]["url"],
+            "https://ghproxy.net/https://github.com/John-L-CN/levelup-switch/releases/download/v0.3.4/LevelUp-NX-v0.3.4.nro.zst",
+        )
+        self.assertEqual(
+            mirrors[3]["url"],
+            "https://github.com/John-L-CN/levelup-switch/releases/download/v0.3.4/LevelUp-NX-v0.3.4.nro.zst",
+        )
+        for mirror in mirrors[:4]:
+            self.assertEqual(mirror["encoding"], "zstd")
+            self.assertEqual(mirror["download_size"], len(compressed))
 
     def test_extract_readme_changelog(self):
         with tempfile.TemporaryDirectory() as tmp:

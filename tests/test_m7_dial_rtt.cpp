@@ -1,10 +1,12 @@
-// M7: 多区域测速 / 边缘节点选路（官方 lp-sdk muti_area_rtt 等价实现）
+// M7: 多区域测速 / 调度历史与释放协议对齐（官方 lp-sdk muti_area_rtt 等价实现）
 //
-// 覆盖四块纯逻辑：
+// 覆盖核心纯逻辑：
 //   1. p95 计算与超时样本剔除（官方 math.b.a(999, 0.95f) + math.e.a(list, 0.95f)）
-//   2. 测速缓存：key 形状、JSON 往返、只留最近 10 条、同 key 覆盖
-//   3. apply 请求体：dialtest_history_data / area_type / try_area_type 注入
-//   4. apply 响应解析：area_type / idc / area_stun_* / spare_address / uuid / client_info
+//   2. 测速缓存：Unix 秒级时间戳归一化、严格九字段 JSON 往返、旧版毫秒与假条目迁移清洗
+//   3. apply 请求体：area_type=0 / try_area_type、秒级 dialtest_history_data 清洗与注入
+//   4. release 请求体：18112 HTTPS、uuid 整型序列化、kickRunning type 标记与签名
+//   5. 失败退避 cooldown 判断：同 IP 全失败冷却跳过 vs 换 IP/新增点/恢复重试
+//   6. apply 响应解析：area_type / idc / area_stun_* / spare_address / uuid / client_info
 //
 // 编译（host，Linux）：
 //   g++ -std=c++20 -DLEVELUP_NO_CURL -DLEVELUP_NO_RTC -Iapp/src
@@ -74,18 +76,24 @@ int main() {
     // 负数（connect 失败）也当超时丢掉
     assert(dialP95({-1, 25}) == 25);
 
-    // ---- 2. 缓存 ----
+    // ---- 2. 缓存与时间戳归一化 ----
     assert(dialCacheKey("1.2.3.4", 3, 12) == "1.2.3.4-3-12");
+    assert(normalizeDialTsSec(0) == 0);
+    assert(normalizeDialTsSec(-5) == 0);
+    assert(normalizeDialTsSec(1700000000LL) == 1700000000LL);
+    assert(normalizeDialTsSec(1700000000123LL) == 1700000000LL);
 
     {
         std::vector<DialSample> cache = {
-            makeSample("1.2.3.4", 3, 12, 38, 1000),
-            makeSample("1.2.3.4", 7, 21, 55, 2000),
+            makeSample("1.2.3.4", 3, 12, 38, 1700000000LL),
+            makeSample("1.2.3.4", 7, 21, 55, 1700000010LL),
         };
         const std::string json = dialCacheToJson(cache);
         auto root = nlohmann::json::parse(json);
         assert(root.is_object());
         assert(root.contains("1.2.3.4-3-12"));
+        assert(root["1.2.3.4-3-12"].size() == 9);  // 严格只存官方九字段
+        assert(root["1.2.3.4-3-12"]["ts"] == 1700000000LL);
         assert(root["1.2.3.4-3-12"]["rtt_95"] == 38);
         assert(root["1.2.3.4-3-12"]["area_type"] == 3);
         assert(root["1.2.3.4-3-12"]["idc"] == 12);
@@ -98,7 +106,7 @@ int main() {
         for (const auto& s : back) {
             if (s.areaType == 3) {
                 sawArea3 = true;
-                assert(s.idc == 12 && s.rtt95 == 38 && s.ts == 1000);
+                assert(s.idc == 12 && s.rtt95 == 38 && s.ts == 1700000000LL);
                 assert(s.city == "太原" && s.country == "CN");
             }
         }
@@ -177,15 +185,16 @@ int main() {
     }
     {
         std::vector<DialSample> history = {
-            makeSample("203.0.113.7", 3, 12, 38, 1700000000000LL),
-            makeSample("203.0.113.7", 7, 21, 61, 1700000001000LL),
+            // 传入旧版 13 位毫秒也应被归一化成 10 位 Unix 秒
+            makeSample("203.0.113.7", 3, 12, 38, 1700000000123LL),
+            makeSample("203.0.113.7", 7, 21, 61, 1700000001LL),
         };
         const auto req = buildSignedUnionApplyRequest(
             "opaque-data", 10086, "dev-1", "app-user-1", 1280, 720, pbLaunch,
-            "sig_1700000000", 1700000000000LL, history, 3, 7);
+            "sig_1700000000", 1700000000000LL, history, 0, 3);
         auto body = nlohmann::json::parse(req.bodyJson);
-        assert(body["area_type"] == 3);
-        assert(body["try_area_type"] == 7);
+        assert(body["area_type"] == 0);
+        assert(body["try_area_type"] == 3);
         assert(body.contains("dialtest_history_data"));
         const auto& hist = body["dialtest_history_data"];
         assert(hist.is_array() && hist.size() == 2);
@@ -193,10 +202,34 @@ int main() {
         assert(hist[0]["area_type"] == 3);
         assert(hist[0]["idc"] == 12);
         assert(hist[0]["rtt_95"] == 38);
-        assert(hist[0]["ts"] == 1700000000000LL);
+        assert(hist[0]["ts"] == 1700000000LL);
+        assert(hist[1]["ts"] == 1700000001LL);
         assert(hist[1]["rtt_95"] == 61);
         // 签名仍然走 apply 的 path/算法
         assert(req.stringToSign.rfind("POST&" + urlEncodeStrict("/v3/union/apply") + "&", 0) == 0);
+    }
+
+    // ---- 5b. release 请求体对齐：18112 HTTPS + 整型 uuid ----
+    {
+        const auto rel = buildSignedUnionReleaseRequest(
+            "4103_flow_abc", "987654321", "dev-1", 52541, true,
+            "sig_1700000000", 1700000000123LL);
+        assert(rel.url.rfind(std::string(kUnionReleaseURL) + "?AccessKey=", 0) == 0);
+        assert(rel.url.find(":18112/v3/union/release") != std::string::npos);
+        assert(rel.stringToSign.rfind("POST&" + urlEncodeStrict("/v3/union/release") + "&", 0) == 0);
+        const auto body = nlohmann::json::parse(rel.bodyJson);
+        assert(body["uuid"].is_number_integer() && body["uuid"] == 987654321LL);
+        assert(body["ugid"] == 52541);
+        assert(body["flow_id"] == "4103_flow_abc");
+        assert(body["dev_id"] == "dev-1");
+        assert(body["type"] == 1);
+
+        const auto badUuidRel = buildSignedUnionReleaseRequest(
+            "flow-2", "not-a-number", "dev-1", 52541, false,
+            "sig_1700000000", 1700000000123LL);
+        const auto badBody = nlohmann::json::parse(badUuidRel.bodyJson);
+        assert(badBody["uuid"].is_number_integer() && badBody["uuid"] == 0);
+        assert(badBody["type"] == 0);
     }
 
     // ---- 6. apply 响应解析（含调度回显与备用地址） ----
@@ -249,113 +282,78 @@ int main() {
         assert(!parseUnionApplyResponse(R"({"ret":{"code":0},"body":{}})", res, &err));
     }
 
-    // ---- 7. 打分 / 选址 / 学习（v0.3.0）----
+    // ---- 7. 历史清洗（prepareDialHistoryForApply）与失败退避（shouldSkipDialProbe）----
     {
-        const int64_t now = 1700000000000LL;
-        // 无数据
-        {
-            DialSample s = makeSample("1.1.1.1", 3, 12, kDialFailMs, now);
-            assert(dialScore(s, now) == kDialScoreNoData);
-        }
-        // 只有探测值
-        {
-            DialSample s = makeSample("1.1.1.1", 3, 12, 40, now);
-            assert(dialScore(s, now) == 40);
-        }
-        // 探测值过期（>24h）→ +1500 降权
-        {
-            DialSample s = makeSample("1.1.1.1", 3, 12, 40, now - kDialProbeMaxAgeMs - 1000);
-            assert(dialScore(s, now) == 1540);
-        }
-        // live 0.6 / probe 0.4
-        {
-            DialSample s = makeSample("1.1.1.1", 3, 12, 50, now);
-            s.liveRttMs = 20;
-            s.liveTs = now;
-            s.lossPermille = 0;
-            assert(dialScore(s, now) == (20 * 3 + 50 * 2) / 5);
-        }
-        // 丢包惩罚 + 失败惩罚 + 排队惩罚 + 被拒惩罚
-        {
-            DialSample s = makeSample("1.1.1.1", 3, 12, 40, now);
-            s.liveRttMs = 40;
-            s.liveTs = now;
-            s.lossPermille = 60;   // +800
-            s.liveOk = false;      // +3000
-            s.rejects = 2;         // +800
-            s.queueRank = 3;       // +300 + 60
-            assert(dialScore(s, now) == 40 + 800 + 3000 + 800 + 360);
-        }
-    }
-    {
-        const int64_t now = 1700000000000LL;
-        std::vector<DialSample> cache = {
-            makeSample("1.1.1.1", 3, 12, 80, now),   // 80ms
-            makeSample("1.1.1.1", 7, 12, 35, now),   // 35ms ← 最优
-            makeSample("1.1.1.1", 9, 12, kDialFailMs, now),
+        const int64_t nowSec = 1700000000LL;
+        std::vector<DialSample> raw = {
+            makeSample("1.1.1.1", 4090, 9077, 25, nowSec - 60),
+            makeSample("1.1.1.1", 4103, 0, 20, nowSec - 60),                    // 无效 idc<=0
+            makeSample("", 4100, 9505, 30, nowSec - 60),                         // 空 IP
+            makeSample("1.1.1.1", 4100, 9505, 30, nowSec - kDialHistoryMaxAgeSec - 10), // 过期
+            makeSample("1.1.1.1", 4101, 9506, 0, nowSec - 60),                  // 非法 rtt
+            makeSample("1.1.1.1", 4102, 9507, 40, (nowSec - 30) * 1000LL),       // 旧毫秒自动转秒
         };
-        int score = 0;
-        assert(pickPreferredArea(cache, now, &score) == 7);
-        assert(score == 35);
-        // 最优区域被服务端拒过两次 → 罚 800 后超过信任阈值，改选次优
-        cache = recordAreaRejected(std::move(cache), 7, 0);
-        cache = recordAreaRejected(std::move(cache), 7, 0);
-        assert(pickPreferredArea(cache, now, &score) == 3);
-        // 全部不可信 → 0（交给服务端）
-        std::vector<DialSample> bad = {makeSample("1.1.1.1", 3, 12, kDialFailMs, now)};
-        assert(pickPreferredArea(bad, now, &score) == 0);
-        assert(score == kDialScoreNoData);
+        const auto cleaned = prepareDialHistoryForApply(raw, nowSec);
+        assert(cleaned.size() == 2);
+        assert(cleaned[0].areaType == 4090 && cleaned[0].ts == nowSec - 60);
+        assert(cleaned[1].areaType == 4102 && cleaned[1].ts == nowSec - 30);
     }
     {
-        const int64_t now = 1700000000000LL;
-        std::vector<DialSample> cache = {makeSample("1.1.1.1", 3, 12, 60, now)};
-        cache = recordLiveResult(std::move(cache), "1.1.1.1", 3, 12, 22, 3, 1200, true);
-        assert(cache.size() == 1);
-        assert(cache[0].liveRttMs == 22);
-        assert(cache[0].lossPermille == 3);
-        assert(cache[0].firstFrameMs == 1200);
-        assert(cache[0].liveOk);
-        assert(cache[0].liveTs > 0);
-        // 没有对应 area/idc 条目时新建（用 apply 回显的公网 IP 作 key）
-        cache = recordLiveResult(std::move(cache), "1.1.1.1", 5, 21, 45, 0, 2000, true);
-        assert(cache.size() == 2);
-        bool sawNew = false;
-        for (const auto& s : cache) {
-            if (s.areaType == 5 && s.idc == 21) {
-                sawNew = true;
-                assert(s.liveRttMs == 45 && s.rtt95 == 45);
-            }
-        }
-        assert(sawNew);
-    }
-    {
-        // 排队记账
-        std::vector<DialSample> cache = {makeSample("1.1.1.1", 3, 12, 60, 1700000000000LL)};
-        cache = recordQueueRank(std::move(cache), 3, 12, 7);
-        assert(cache[0].queueRank == 7);
-        cache = recordQueueRank(std::move(cache), 3, 12, 0);
-        assert(cache[0].queueRank == 0);
+        const int64_t nowSec = 1700000000LL;
+        const std::vector<DialSample> points = {
+            makeSample("118.74.157.102", 4090, 9077, kDialFailMs, 0),
+            makeSample("118.74.157.102", 4100, 9505, kDialFailMs, 0),
+        };
+        const std::vector<DialSample> cacheAllFail = {
+            makeSample("118.74.157.102", 4090, 9077, kDialFailMs, nowSec - 300),
+            makeSample("118.74.157.102", 4100, 9505, kDialFailMs, nowSec - 300),
+        };
+        // 同 IP、全部点在冷却窗口内均失败 -> 跳过
+        assert(shouldSkipDialProbe(cacheAllFail, points, "118.74.157.102", nowSec));
+        // 换了出口 IP -> 不跳过
+        assert(!shouldSkipDialProbe(cacheAllFail, points, "118.74.157.103", nowSec));
+        // 冷却过期 -> 不跳过
+        assert(!shouldSkipDialProbe(cacheAllFail, points, "118.74.157.102",
+                                    nowSec - 300 + kDialFailCooldownSec + 1));
+        // 其中一个点上次成功 (<999) -> 不跳过
+        auto partialOk = cacheAllFail;
+        partialOk[1].rtt95 = 35;
+        assert(!shouldSkipDialProbe(partialOk, points, "118.74.157.102", nowSec));
+        // 出现缓存里没有的新测速点 -> 不跳过
+        auto morePoints = points;
+        morePoints.push_back(makeSample("118.74.157.102", 4110, 9600, kDialFailMs, 0));
+        assert(!shouldSkipDialProbe(cacheAllFail, morePoints, "118.74.157.102", nowSec));
+        // 空点表 -> 跳过
+        assert(shouldSkipDialProbe(cacheAllFail, {}, "118.74.157.102", nowSec));
     }
 
-    // ---- 8. 旧缓存兼容：只有官方字段的文件仍可读，新字段取默认值 ----
+    // ---- 8. 旧缓存迁移兼容：毫秒 ts 转为秒，丢弃合成假条目，重写为纯净九字段 ----
     {
-        const std::string legacy = R"({"1.2.3.4-3-12":{"ts":1700000000000,"ip":"1.2.3.4",
-            "isp":"电信","country":"CN","province":"山西","city":"太原",
-            "area_type":3,"idc":12,"rtt_95":42}})";
+        const std::string legacy = R"({
+          "1.2.3.4-3-12": {
+            "ts": 1700000000456, "ip": "1.2.3.4",
+            "isp": "电信", "country": "CN", "province": "山西", "city": "太原",
+            "area_type": 3, "idc": 12, "rtt_95": 42,
+            "live_rtt": 20, "live_ts": 1700000001000, "rejects": 2, "queue_rank": 1
+          },
+          "1.2.3.4-4103-0": {
+            "ts": 1700000000456, "ip": "1.2.3.4",
+            "area_type": 4103, "idc": 0, "rtt_95": 25,
+            "live_rtt": 18, "live_ts": 1700000001000
+          }
+        })";
         std::vector<DialSample> back;
         assert(dialCacheFromJson(legacy, back));
         assert(back.size() == 1);
+        assert(back[0].areaType == 3);
+        assert(back[0].idc == 12);
         assert(back[0].rtt95 == 42);
-        assert(back[0].liveRttMs == 0);
-        assert(back[0].lossPermille == -1);
-        assert(back[0].firstFrameMs == -1);
-        assert(back[0].liveOk);
-        assert(back[0].rejects == 0);
-        assert(back[0].queueRank == 0);
-        // 再写回去要带上新字段（老 readers 忽略即可）
+        assert(back[0].ts == 1700000000LL);
         auto root = nlohmann::json::parse(dialCacheToJson(back));
-        assert(root["1.2.3.4-3-12"].contains("live_rtt"));
-        assert(root["1.2.3.4-3-12"].contains("queue_rank"));
+        assert(root["1.2.3.4-3-12"].size() == 9);
+        assert(!root["1.2.3.4-3-12"].contains("live_rtt"));
+        assert(!root["1.2.3.4-3-12"].contains("queue_rank"));
+        assert(!root.contains("1.2.3.4-4103-0"));
     }
 
     // 10. 字段类型异常（null / 错误类型）不能抛未捕获异常
@@ -396,51 +394,15 @@ int main() {
         assert(!resolveDialEndpoint(empty, host, port));
     }
 
-    // 12. pickPreferredAreas：主/备双区域选取与单可信区域回退
+    // 12. mergeDialCache：新测速写入时归一化 ts 并同 key 覆盖
     {
-        const int64_t now = 1700000000000LL;
-        std::vector<DialSample> cache = {
-            makeSample("1.1.1.1", 4090, 9077, 25, now),
-            makeSample("1.1.1.1", 4100, 9505, 42, now),
-            makeSample("1.1.1.1", 4110, 9600, kDialFailMs, now),
-        };
-        int primary = -1;
-        int secondary = -1;
-        int score = 0;
-        pickPreferredAreas(cache, now, primary, secondary, &score);
-        assert(primary == 4090);
-        assert(secondary == 4100);
-        assert(score == 25);
-
-        std::vector<DialSample> single = {makeSample("1.1.1.1", 4090, 9077, 30, now)};
-        pickPreferredAreas(single, now, primary, secondary, &score);
-        assert(primary == 4090);
-        assert(secondary == 0);
-    }
-
-    // 13. mergeDialCache：新测速写入时保留已学习的 live 质量与调度反馈字段
-    {
-        const int64_t now = 1700000000000LL;
-        DialSample prev = makeSample("1.1.1.1", 4090, 9077, 40, now - 5000);
-        prev.liveRttMs = 19;
-        prev.lossPermille = 4;
-        prev.firstFrameMs = 2100;
-        prev.liveOk = true;
-        prev.liveTs = now - 4000;
-        prev.rejects = 1;
-        prev.queueRank = 2;
-
+        const int64_t now = 1700000000LL;
+        DialSample prev = makeSample("1.1.1.1", 4090, 9077, 40, (now - 50) * 1000LL);
         DialSample fresh = makeSample("1.1.1.1", 4090, 9077, 22, now);
         const auto merged = mergeDialCache({prev}, {fresh});
         assert(merged.size() == 1);
         assert(merged[0].rtt95 == 22);
         assert(merged[0].ts == now);
-        assert(merged[0].liveRttMs == 19);
-        assert(merged[0].lossPermille == 4);
-        assert(merged[0].firstFrameMs == 2100);
-        assert(merged[0].liveTs == now - 4000);
-        assert(merged[0].rejects == 1);
-        assert(merged[0].queueRank == 2);
     }
 
     // 14. parseUnionApplyResponse：body / dialpoint 兜底 area_type 与 null 防护
@@ -520,6 +482,7 @@ int main() {
         const auto probed = dialProbe({sample}, 2, 500, nullptr, 1);
         assert(probed.size() == 1);
         assert(probed[0].rtt95 >= 1 && probed[0].rtt95 < kDialFailMs);
+        assert(probed[0].ts >= 1700000000LL && probed[0].ts < 100000000000LL);
 
         ::close(listenFd);
         err.clear();

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -641,25 +642,28 @@ class StyledSurfaceBox : public brls::Box {
     }
 
     void setFocusAccentLabel(brls::Label* label, NVGcolor normalColor, NVGcolor focusedColor) {
-        m_accentLabel = label;
-        m_normalLabelColor = normalColor;
-        m_focusedLabelColor = focusedColor;
-        if (m_accentLabel) {
-            m_accentLabel->setTextColor(isFocused() ? m_focusedLabelColor : m_normalLabelColor);
+        if (!label) {
+            return;
         }
+        m_accentLabels.push_back({label, normalColor, focusedColor});
+        label->setTextColor(isFocused() ? focusedColor : normalColor);
     }
 
     void onFocusGained() override {
         brls::Box::onFocusGained();
-        if (m_accentLabel) {
-            m_accentLabel->setTextColor(m_focusedLabelColor);
+        for (const auto& entry : m_accentLabels) {
+            if (entry.label) {
+                entry.label->setTextColor(entry.focusedColor);
+            }
         }
     }
 
     void onFocusLost() override {
         brls::Box::onFocusLost();
-        if (m_accentLabel) {
-            m_accentLabel->setTextColor(m_normalLabelColor);
+        for (const auto& entry : m_accentLabels) {
+            if (entry.label) {
+                entry.label->setTextColor(entry.normalColor);
+            }
         }
     }
 
@@ -940,9 +944,52 @@ class StyledSurfaceBox : public brls::Box {
     bool m_hasAnimTick = false;
     std::chrono::steady_clock::time_point m_lastAnimTick{};
 
-    brls::Label* m_accentLabel = nullptr;
-    NVGcolor m_normalLabelColor{};
-    NVGcolor m_focusedLabelColor{};
+    struct FocusAccentLabel {
+        brls::Label* label = nullptr;
+        NVGcolor normalColor{};
+        NVGcolor focusedColor{};
+    };
+    std::vector<FocusAccentLabel> m_accentLabels;
+};
+
+/// 锁定基线字号栅格化倍率，让父容器 nvgScale 动画仅由 GPU 矩阵平滑放大字形而不触发逐帧重排抖动。
+class SmoothScaleLabel : public brls::Label {
+  public:
+    using brls::Label::Label;
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style style,
+              brls::FrameContext* ctx) override {
+        const float savedQuality = this->fontQuality;
+        float xform[6]{};
+        nvgCurrentTransform(vg, xform);
+        const float sx = std::sqrt(xform[0] * xform[0] + xform[2] * xform[2]);
+        const float sy = std::sqrt(xform[1] * xform[1] + xform[3] * xform[3]);
+        const float avgScale = (sx + sy) * 0.5f;
+        const float nvgFontScale =
+            std::min(static_cast<float>(static_cast<int>(avgScale / 0.01f + 0.5f)) * 0.01f, 4.0f);
+
+        const float winScale =
+            brls::Application::windowScale > 0.01f ? brls::Application::windowScale : 1.0f;
+        const float baseFontScale =
+            std::min(static_cast<float>(static_cast<int>(winScale / 0.01f + 0.5f)) * 0.01f, 4.0f);
+
+        if (nvgFontScale > 0.01f && std::fabs(nvgFontScale - baseFontScale) > 0.001f) {
+            const float targetScale = savedQuality * baseFontScale;
+            float q = targetScale / nvgFontScale;
+            while (nvgFontScale * q < targetScale) {
+                q = std::nextafter(q, std::numeric_limits<float>::infinity());
+            }
+            this->fontQuality = q;
+        }
+
+        brls::Label::draw(vg, x, y, width, height, style, ctx);
+        this->fontQuality = savedQuality;
+    }
 };
 
 /// 更新进度条控件（圆角轨道 + 主题强调色填充）。

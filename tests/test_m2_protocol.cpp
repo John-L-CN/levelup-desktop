@@ -113,21 +113,49 @@ int main() {
         assert(getFieldString(lf, 8) == stJson);
         assert(getFieldU64(lf, 10) == 65535ULL);
 
-        // Synthetic GameResource: ipv4="203.0.113.10", portBase=123 -> basePort=12300
+        // Synthetic GameResource: ipv4="203.0.113.10", portBase=123 -> basePort=12300,
+        // plus field 9 domain, repeated field 18 spareResourceAddress, and field 23 region
+        std::vector<uint8_t> spare1Pb;
+        appendStringField(spare1Pb, 1, "198.51.100.20");
+        appendVarintField(spare1Pb, 2, 123);
+        appendStringField(spare1Pb, 3, "2001:db8::20");
+        appendStringField(spare1Pb, 4, "dx-spare1.example.com");
+        appendVarintField(spare1Pb, 5, 1);
+
+        std::vector<uint8_t> spare2Pb;
+        appendStringField(spare2Pb, 1, "198.51.100.21");
+        appendVarintField(spare2Pb, 2, 124);
+        appendStringField(spare2Pb, 4, "yd-spare2.example.com");
+
         std::vector<uint8_t> resPb;
         appendStringField(resPb, 1, "203.0.113.10");
         appendVarintField(resPb, 2, 123);
+        appendStringField(resPb, 9, "lt-main.example.com");
         appendStringField(resPb, 10, "a-sess");
         appendStringField(resPb, 11, "v-sess");
         appendStringField(resPb, 12, "c-sess");
+        appendBytesField(resPb, 18, spare1Pb);
+        appendBytesField(resPb, 18, spare2Pb);
+        appendStringField(resPb, 23, "\xE5\x8D\x8E\xE5\x8C\x97\xE5\x9C\xB0\xE5\x8C\xBA");
 
         GameResource gr;
         assert(parseGameResource(resPb.data(), resPb.size(), gr));
         assert(gr.ipv4 == "203.0.113.10");
         assert(gr.basePort == 12300);
+        assert(gr.domain == "lt-main.example.com");
         assert(gr.aSessionId == "a-sess");
         assert(gr.vSessionId == "v-sess");
         assert(gr.cSessionId == "c-sess");
+        assert(gr.region == "\xE5\x8D\x8E\xE5\x8C\x97\xE5\x9C\xB0\xE5\x8C\xBA");
+        assert(gr.spareAddresses.size() == 2);
+        assert(gr.spareAddresses[0].ipv4 == "198.51.100.20");
+        assert(gr.spareAddresses[0].basePort == 12300);
+        assert(gr.spareAddresses[0].ipv6 == "2001:db8::20");
+        assert(gr.spareAddresses[0].domain == "dx-spare1.example.com");
+        assert(gr.spareAddresses[0].addressType == 1);
+        assert(gr.spareAddresses[1].ipv4 == "198.51.100.21");
+        assert(gr.spareAddresses[1].basePort == 12400);
+        assert(gr.spareAddresses[1].domain == "yd-spare2.example.com");
 
         // AllocVPad request & response
         const auto allocReq = buildAllocVPadReq("u-999-tok", "", 0, 2, 1700000000999LL, "AllocVPad_1");
