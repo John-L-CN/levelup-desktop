@@ -277,6 +277,62 @@ int main() {
         std::printf("[ ok ] 全尺寸扫描 %d 组（铺满 / 列数 / 行数 / 卡宽 全部通过）\n", sweep);
     }
 
+    // 14) 分类标签栏横向滚动：小窗口下把选中标签滚到可视区中间
+    {
+        auto report = [](bool ok, const char* name, float got, float want) {
+            if (!ok) {
+                ++g_failures;
+                std::printf("[FAIL] %-46s got=%.1f want=%.1f\n", name, got, want);
+                return;
+            }
+            std::printf("[ ok ] %-46s offset=%.1f\n", name, got);
+        };
+
+        // 640×480：标签条 1200 宽、可视 600 宽（标签放不全）
+        //   选中药丸 left=420 w=120 → 中心 480 → 480-300=180，落在 [0,600] 内
+        const float small = levelup::ui::computeCategoryStripScrollTarget(420.0f, 120.0f, 600.0f, 1200.0f);
+        report(std::fabs(small - 180.0f) < 0.01f, "640x480 · 选中标签居中", small, 180.0f);
+
+        // 选中最左侧标签：偏移夹到下界 0（不会滚出空白）
+        const float first = levelup::ui::computeCategoryStripScrollTarget(8.0f, 80.0f, 600.0f, 1200.0f);
+        report(std::fabs(first - 0.0f) < 0.01f, "640x480 · 最左标签夹到 0", first, 0.0f);
+
+        // 选中最右侧标签：偏移夹到上界 contentW - viewW
+        const float last =
+            levelup::ui::computeCategoryStripScrollTarget(1100.0f, 90.0f, 600.0f, 1200.0f);
+        report(std::fabs(last - 600.0f) < 0.01f, "640x480 · 最右标签夹到上限", last, 600.0f);
+
+        // 800×600 且内容放得下：不滚动
+        const float fit = levelup::ui::computeCategoryStripScrollTarget(300.0f, 90.0f, 800.0f, 780.0f);
+        report(std::fabs(fit - 0.0f) < 0.01f, "800x600 · 放得下不滚动", fit, 0.0f);
+
+        // 布局还没跑完（宽度为 0）：返回 0，不能算出 NaN / inf
+        const float pending = levelup::ui::computeCategoryStripScrollTarget(0.0f, 0.0f, 0.0f, 0.0f);
+        report(pending == 0.0f, "布局未完成 · 安全返回 0", pending, 0.0f);
+
+        // 扫描：任意药丸位置的目标偏移都不许越界 / 出现 NaN
+        int scrollSweep = 0;
+        bool scrollOk = true;
+        for (float viewW : {320.0f, 480.0f, 600.0f, 800.0f, 1280.0f, 1920.0f}) {
+            for (float contentW : {200.0f, 600.0f, 1200.0f, 2600.0f, 5000.0f}) {
+                for (float left = 0.0f; left <= contentW; left += 25.0f) {
+                    const float got = levelup::ui::computeCategoryStripScrollTarget(left, 90.0f, viewW, contentW);
+                    ++scrollSweep;
+                    const float maxOffset = std::max(0.0f, contentW - viewW);
+                    if (!(got >= -0.01f) || got > maxOffset + 0.01f) {
+                        scrollOk = false;
+                    }
+                }
+            }
+        }
+        if (!scrollOk) {
+            ++g_failures;
+            std::printf("[FAIL] 标签栏滚动偏移扫描：出现越界值\n");
+        } else {
+            std::printf("[ ok ] 标签栏滚动偏移扫描 %d 组（始终落在 [0, contentW-viewW]）\n", scrollSweep);
+        }
+    }
+
     if (g_failures != 0) {
         std::printf("\n结果：%d 项失败\n", g_failures);
         return 1;

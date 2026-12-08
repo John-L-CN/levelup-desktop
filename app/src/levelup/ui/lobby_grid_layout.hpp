@@ -66,6 +66,25 @@ inline constexpr float kLobbyKeycapMinW = 24.0f;
 inline constexpr float kLobbyKeycapFont = 12.5f;
 inline constexpr float kLobbyHintFont   = 13.5f;
 
+/// 分类标签栏（横向滚动）的目标滚动偏移：把当前选中的药丸尽量摆到可视区中央。
+///
+/// 小窗口（640×480 / 800×600）或分类很多时，标签条总宽会超过标签栏的可视宽度，
+/// 右侧的「我的收藏」「分类 N」会被裁掉。标签栏是横向滚动的 HScrollingFrame，这里算出
+/// 应该滚到哪一像素：`pillLeft` / `pillWidth` 用药丸在标签条内的实际布局值。
+///
+/// 返回 0 表示内容放得下、不需要滚动；否则结果夹在 [0, contentW - viewW] 内。
+inline float computeCategoryStripScrollTarget(float pillLeft,
+                                              float pillWidth,
+                                              float viewW,
+                                              float contentW) {
+    if (!(viewW > 0.0f) || !(contentW > 0.0f) || contentW <= viewW + 0.5f) {
+        return 0.0f;
+    }
+    const float maxOffset = contentW - viewW;
+    const float pillCenter = pillLeft + std::max(0.0f, pillWidth) * 0.5f;
+    return std::clamp(pillCenter - viewW * 0.5f, 0.0f, maxOffset);
+}
+
 struct LobbyLayoutInput {
     /// Borealis 逻辑尺寸（Application::contentWidth / contentHeight）。
     float contentW = 1280.0f;

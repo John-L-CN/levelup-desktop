@@ -66,6 +66,8 @@ class LevelUpLobbyActivity : public brls::Activity {
     bool displayMetricsChanged() const;
     void rebuildCategoryStrip();
     void rebuildGameGrid();
+    /// 把当前选中的分类药丸滚进可视区（窄屏 / 分类很多时标签栏需要左右滚动）。
+    void scrollCategoryStripToSelected(bool animated);
     std::vector<GameEntry> currentFilteredGames() const;
     bool isFavoriteGame(std::string_view gameId) const;
     bool toggleFavoriteGame(const GameEntry& game);
@@ -138,6 +140,11 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::Box* m_categoryBar = nullptr;
     brls::HScrollingFrame* m_categoryScroll = nullptr;
     brls::Box* m_categoryStrip = nullptr;
+    /// 标签栏里的分类药丸（不含左右肩键胶囊），下标与 m_selectedCategory 对应的一支记在
+    /// m_categorySelectedPill 里；窄屏上靠它把选中项滚到可视区中央，否则后面的标签看不到。
+    std::vector<brls::View*> m_categoryPillViews;
+    size_t m_categorySelectedPill = 0;
+    bool m_categoryScrollPending = false;
     AppleScrollingFrame* m_scrollFrame = nullptr;
     brls::Box* m_footer = nullptr;
     brls::Box* m_hintRow = nullptr;
