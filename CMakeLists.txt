@@ -192,6 +192,39 @@ endif ()
 
 unset(_moonlight_vcpkg_triplet_dir)
 
+# --- 本地 borealis 补丁：通知胶囊贴右上角 -------------------------------------
+# extern/borealis 的上游实现用硬编码 Application::ORIGINAL_WINDOW_WIDTH(1280) 算通知的
+# X 偏移，只有 contentWidth 正好 1280（Switch 掌机/底座）时才真的贴边；PC 放大窗口、4K、
+# 高 DPI 平板上通知会浮到屏幕中间。这里在配置阶段幂等地打补丁，保证 CI / NAS / 本机任何
+# 构建路径都带上修复（没装 python3 就跳过，可手动执行 scripts/patch_borealis_notification_anchor.py）。
+set(LEVELUP_BOREALIS_PATCH_LOG "")
+foreach (_patch_script
+        patch_borealis_notification_anchor.py)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/${_patch_script}")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if (Python3_Interpreter_FOUND)
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/${_patch_script}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/extern/borealis"
+                OUTPUT_VARIABLE _patch_out
+                ERROR_VARIABLE _patch_err
+                RESULT_VARIABLE _patch_rc)
+            string(STRIP "${_patch_out}" _patch_out)
+            if (NOT _patch_rc EQUAL 0)
+                message(WARNING "borealis patch ${_patch_script} failed: ${_patch_err}")
+            else ()
+                string(APPEND LEVELUP_BOREALIS_PATCH_LOG "${_patch_script}: ${_patch_out}; ")
+            endif ()
+        else ()
+            string(APPEND LEVELUP_BOREALIS_PATCH_LOG "${_patch_script}: skipped (no python3); ")
+        endif ()
+    endif ()
+endforeach ()
+if (NOT "${LEVELUP_BOREALIS_PATCH_LOG}" STREQUAL "")
+    message(STATUS "borealis patches -> ${LEVELUP_BOREALIS_PATCH_LOG}")
+endif ()
+
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 add_subdirectory(extern)
 if ((PLATFORM_IOS OR PLATFORM_VISIONOS) AND TARGET borealis)
