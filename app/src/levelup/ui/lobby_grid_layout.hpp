@@ -1,0 +1,199 @@
+#pragma once
+
+// 大厅（云游戏网格）自适应布局计算。
+//
+// 纯逻辑：只吃「逻辑尺寸 + 物理像素尺寸 + UI 缩放」，不依赖 Borealis，
+// 因此可以直接被单测（tests/test_lobby_grid_layout.cpp）覆盖。
+//
+// 设计目标（对应实际反馈）：
+//  1. 每行几个游戏由「当前可用宽度 ÷ 卡片期望宽度」算出来，而不是写死
+//     560/760/1080/1500/1850 这种断点 —— 断点会让 1371 逻辑宽只能排 5 列、
+//     2560 宽的平板只能排 2 列。
+//  2. 卡片宽度反算成“正好填满一行”（cols*cardW + (cols-1)*gap == availW），
+//     消除行尾那一大块空白。
+//  3. 高 DPI 设备（Android 密度、系统缩放把 windowScale 拉高）逻辑宽度会被
+//     压窄，所以额外用物理像素宽兜底：卡片物理像素不许超过 kLobbyMaxCardPhysW，
+//     否则继续加列，避免 2560×1600 的平板只排 2~3 张巨卡。
+//  4. 行数按可用高度自适应：720p 掌机仍是 4 行（保持原布局），竖屏平板 /
+//     超高大屏会多排几行，一屏能多看几款。
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace levelup::ui {
+
+/// 卡片纵横比（竖版封面 228x310）。
+inline constexpr float kLobbyCardAspect = 310.0f / 228.0f;
+
+/// 一屏看着舒服的卡片逻辑宽度，列数就以它为目标算出来。
+inline constexpr float kLobbyPreferredCardW = 224.0f;
+/// 卡片逻辑宽度下限（再窄标题就没法读了）。
+inline constexpr float kLobbyMinCardW = 132.0f;
+/// 卡片逻辑宽度上限（超过就继续加列，而不是把卡片撑成巨无霸）。
+inline constexpr float kLobbyMaxCardW = 260.0f;
+/// 卡片物理像素上限，用于高 DPI（窄逻辑宽 / 大物理宽）设备的兜底加列。
+inline constexpr float kLobbyMaxCardPhysW = 420.0f;
+
+inline constexpr size_t kLobbyMaxCols = 16;
+inline constexpr size_t kLobbyMinRows = 4;
+inline constexpr size_t kLobbyMaxRows = 7;
+
+struct LobbyLayoutInput {
+    /// Borealis 逻辑尺寸（Application::contentWidth / contentHeight）。
+    float contentW = 1280.0f;
+    float contentH = 720.0f;
+    /// 物理像素尺寸（Application::windowWidth / windowHeight），未知传 0。
+    float windowW = 0.0f;
+    float windowH = 0.0f;
+    /// Application::windowScale。
+    float windowScale = 1.0f;
+};
+
+struct LobbyLayoutMetrics {
+    float contentW = 1280.0f;
+    float contentH = 720.0f;
+    float physW = 1280.0f;
+    float physH = 720.0f;
+    float scale = 1.0f;
+
+    size_t cols = 5;
+    size_t rows = 4;
+    size_t gamesPerPage = 20;
+
+    float horizPad = 28.0f;
+    /// 同一行里卡片之间的间隔（行尾不留，所以整行正好铺满）。
+    float colGap = 16.0f;
+    /// 行与行之间的垂直间隔（沿用旧卡片上下 8px 边距 + 行 4px 的观感）。
+    float rowGap = 16.0f;
+
+    float cardW = 228.0f;
+    float cardH = 310.0f;
+    /// cols*cardW + (cols-1)*colGap，用来自检“是否铺满可用宽度”。
+    float gridW = 0.0f;
+
+    float titleFontSize = 17.5f;
+    float tagFontSize = 12.0f;
+
+    bool compactHeader = false;
+    bool showModeBadge = true;
+    bool showFooterHints = true;
+    bool compactCredit = false;
+
+    /// 网格可用宽度（扣掉左右内边距）。
+    float availW() const {
+        return std::max(240.0f, contentW - 2.0f * horizPad);
+    }
+
+    /// 整行是否铺满（允许 1 逻辑像素的浮点误差）。
+    bool fillsWidth() const {
+        return gridW + 1.0f >= availW();
+    }
+
+    /// 卡片在屏上的物理像素宽度。
+    float cardPhysW() const {
+        return cardW * scale;
+    }
+};
+
+inline LobbyLayoutMetrics computeLobbyLayoutMetrics(const LobbyLayoutInput& in) {
+    LobbyLayoutMetrics m;
+
+    m.contentW = (in.contentW > 100.0f) ? in.contentW : 1280.0f;
+    m.contentH = (in.contentH > 100.0f) ? in.contentH : 720.0f;
+    m.scale = (in.windowScale > 0.05f && in.windowScale < 8.0f) ? in.windowScale : 1.0f;
+    m.physW = (in.windowW > 100.0f) ? in.windowW : m.contentW * m.scale;
+    m.physH = (in.windowH > 100.0f) ? in.windowH : m.contentH * m.scale;
+
+    m.compactHeader = m.contentW < 760.0f;
+    m.showModeBadge = m.contentW >= 720.0f;
+    m.showFooterHints = m.contentW >= 960.0f;
+    m.compactCredit = m.contentW < 560.0f;
+
+    m.horizPad = m.compactHeader ? 12.0f : (m.contentW < 1000.0f ? 18.0f : 28.0f);
+    m.colGap = m.compactHeader ? 10.0f : (m.contentW < 1000.0f ? 12.0f : 16.0f);
+    m.rowGap = m.compactHeader ? 12.0f : 16.0f;
+
+    const float availW = m.availW();
+    const float gap = m.colGap;
+
+    // n 列时每张卡片能拿到的逻辑宽度。
+    auto cardWidthForCols = [&](size_t n) -> float {
+        return (availW - static_cast<float>(n - 1) * gap) / static_cast<float>(n);
+    };
+    // “卡片宽度 = cardW”对应的列数：四舍五入 / 向上取整 / 向下取整三种口径。
+    auto colsRound = [&](float cardW) -> size_t {
+        const long long n =
+            std::lround((availW + gap) / std::max(1.0f, cardW + gap));
+        return static_cast<size_t>(std::max<long long>(1, n));
+    };
+    auto colsCeil = [&](float cardW) -> size_t {
+        const long long n = static_cast<long long>(
+            std::ceil((availW + gap) / std::max(1.0f, cardW + gap) - 1e-4f));
+        return static_cast<size_t>(std::max<long long>(1, n));
+    };
+    auto colsFloor = [&](float cardW) -> size_t {
+        const long long n = static_cast<long long>(
+            std::floor((availW + gap) / std::max(1.0f, cardW + gap) + 1e-4f));
+        return static_cast<size_t>(std::max<long long>(1, n));
+    };
+
+    // 1) 以“期望卡片宽度”折算列数。
+    size_t cols = colsRound(kLobbyPreferredCardW);
+
+    // 2) 卡片不能宽过上限：大屏应该多摆几列，而不是把卡片放大。
+    cols = std::max(cols, colsCeil(kLobbyMaxCardW));
+
+    // 3) 高 DPI 兜底：按物理像素判断，卡片物理宽度超过上限就继续加列。
+    {
+        const float gapPhys = gap * m.scale;
+        const float physAvail = std::max(240.0f, m.physW - 2.0f * m.horizPad * m.scale);
+        const float physSlot = std::max(1.0f, kLobbyMaxCardPhysW + gapPhys);
+        const long long physCols =
+            static_cast<long long>(std::ceil((physAvail + gapPhys) / physSlot - 1e-4f));
+        cols = std::max(cols, static_cast<size_t>(std::max<long long>(1, physCols)));
+    }
+
+    // 4) 列数上限：卡片不能窄过可读下限；同时硬限 kLobbyMaxCols。
+    cols = std::min(cols, colsFloor(kLobbyMinCardW));
+    cols = std::min(cols, kLobbyMaxCols);
+    cols = std::max<size_t>(cols, 1);
+
+    // 5) 反算卡片宽度：整行正好铺满（cols*cardW + (cols-1)*gap == availW）。
+    m.cols = cols;
+    m.cardW = cardWidthForCols(cols);
+    m.cardH = std::round(m.cardW * kLobbyCardAspect);
+    m.gridW = m.cardW * static_cast<float>(cols) + static_cast<float>(cols - 1) * gap;
+
+    // 6) 行数：按屏幕可用高度自适应（720p 仍是 4 行，竖屏 / 超高屏会多排）。
+    const float headerH = m.compactHeader ? 52.0f : 64.0f;
+    const float categoryH = m.compactHeader ? 44.0f : 50.0f;
+    const float footerH = m.compactHeader ? 34.0f : 40.0f;
+    const float gridVertPad = 16.0f + 24.0f; // 网格上下内边距
+    const float gridH = std::max(120.0f, m.contentH - headerH - categoryH - footerH - gridVertPad);
+    long long rowsByHeight =
+        static_cast<long long>(std::floor((gridH + m.rowGap) / std::max(1.0f, m.cardH + m.rowGap)));
+    rowsByHeight = std::max<long long>(rowsByHeight, static_cast<long long>(kLobbyMinRows));
+    rowsByHeight = std::min<long long>(rowsByHeight, static_cast<long long>(kLobbyMaxRows));
+    m.rows = static_cast<size_t>(rowsByHeight);
+    m.gamesPerPage = m.cols * m.rows;
+
+    // 7) 卡片里的字号跟着卡片宽度走。
+    if (m.cardW < kLobbyMinCardW + 20.0f) {
+        m.titleFontSize = 13.0f;
+        m.tagFontSize = 10.5f;
+    } else if (m.cardW < 165.0f) {
+        m.titleFontSize = 14.5f;
+        m.tagFontSize = 11.0f;
+    } else if (m.cardW < 200.0f) {
+        m.titleFontSize = 15.5f;
+        m.tagFontSize = 11.5f;
+    } else {
+        m.titleFontSize = 17.5f;
+        m.tagFontSize = 12.0f;
+    }
+
+    return m;
+}
+
+} // namespace levelup::ui

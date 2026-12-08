@@ -1,5 +1,7 @@
 #include "levelup/ui/lobby_activity.hpp"
 
+#include "levelup/ui/lobby_grid_layout.hpp"
+
 #include "levelup/crypto_util.hpp"
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
@@ -318,74 +320,21 @@ CoverTexBounds coverTextureBounds(float frameLogicalWidth) {
     return b;
 }
 
-// 大厅卡片封面控件的参考逻辑尺寸（详情页与动态多列网格以此纵横比计算）
-constexpr float kCardCoverWidth = 228.0f;
-constexpr float kCardCoverHeight = 310.0f;
+// 详情页封面的参考逻辑尺寸（大厅网格尺寸见 lobby_grid_layout.hpp）
 constexpr float kDetailCoverWidth = 195.0f;
 constexpr float kDetailCoverHeight = 264.0f;
 
-struct LobbyLayoutMetrics {
-    float contentW = 1280.0f;
-    float contentH = 720.0f;
-    size_t cols = 5;
-    size_t rows = 4;
-    size_t gamesPerPage = 20;
-    float horizPad = 28.0f;
-    float cardMargin = 8.0f;
-    float cardW = kCardCoverWidth;
-    float cardH = kCardCoverHeight;
-    float titleFontSize = 17.5f;
-    float tagFontSize = 12.0f;
-    bool compactHeader = false;
-    bool showModeBadge = true;
-    bool showFooterHints = true;
-    bool compactCredit = false;
-};
-
+/// 把 Borealis 的当前显示参数喂给纯逻辑布局函数（app/src/levelup/ui/lobby_grid_layout.hpp）。
+/// 列数 / 卡宽 / 行数都不再写死断点：由「可用逻辑宽度 ÷ 期望卡宽」算列，
+/// 再按物理像素兜底（高 DPI 平板不能只排 2 张巨卡），卡片宽度反算成正好铺满一行。
 LobbyLayoutMetrics computeLobbyLayoutMetrics() {
-    LobbyLayoutMetrics m;
-    const float cw = brls::Application::contentWidth;
-    const float ch = brls::Application::contentHeight;
-    m.contentW = (cw > 100.0f) ? cw : 1280.0f;
-    m.contentH = (ch > 100.0f) ? ch : 720.0f;
-
-    m.compactHeader = m.contentW < 760.0f;
-    m.showModeBadge = m.contentW >= 720.0f;
-    m.showFooterHints = m.contentW >= 960.0f;
-    m.compactCredit = m.contentW < 560.0f;
-
-    m.horizPad = m.compactHeader ? 12.0f : (m.contentW < 1000.0f ? 18.0f : 28.0f);
-    m.cardMargin = m.compactHeader ? 5.0f : (m.contentW < 1000.0f ? 6.0f : 8.0f);
-
-    if (m.contentW < 560.0f) {
-        m.cols = 2;
-    } else if (m.contentW < 760.0f) {
-        m.cols = 3;
-    } else if (m.contentW < 1080.0f) {
-        m.cols = 4;
-    } else if (m.contentW < 1500.0f) {
-        m.cols = 5;
-    } else if (m.contentW < 1850.0f) {
-        m.cols = 6;
-    } else {
-        m.cols = 7;
-    }
-
-    m.rows = 4;
-    m.gamesPerPage = m.cols * m.rows;
-
-    const float availGridW = std::max(240.0f, m.contentW - 2.0f * m.horizPad);
-    const float colSlot = availGridW / static_cast<float>(m.cols);
-    m.cardW = std::clamp(colSlot - 2.0f * m.cardMargin, 128.0f, 260.0f);
-    m.cardH = std::round(m.cardW * (kCardCoverHeight / kCardCoverWidth));
-    if (m.cardW < 165.0f) {
-        m.titleFontSize = 14.5f;
-        m.tagFontSize = 11.0f;
-    } else if (m.cardW < 200.0f) {
-        m.titleFontSize = 15.5f;
-        m.tagFontSize = 11.5f;
-    }
-    return m;
+    LobbyLayoutInput in;
+    in.contentW = brls::Application::contentWidth;
+    in.contentH = brls::Application::contentHeight;
+    in.windowW = static_cast<float>(brls::Application::windowWidth);
+    in.windowH = static_cast<float>(brls::Application::windowHeight);
+    in.windowScale = brls::Application::windowScale;
+    return levelup::ui::computeLobbyLayoutMetrics(in);
 }
 
 std::string formatNumberWithCommas(int value) {
@@ -2078,8 +2027,19 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
 
     logInfo("[Lobby] rebuildGameGrid: total=" + std::to_string(games.size()) +
             " cols=" + std::to_string(lm.cols) +
+            " rows=" + std::to_string(lm.rows) +
+            " perPage=" + std::to_string(lm.gamesPerPage) +
             " card=" + std::to_string(static_cast<int>(lm.cardW)) + "x" +
             std::to_string(static_cast<int>(lm.cardH)) +
+            " gap=" + std::to_string(static_cast<int>(lm.colGap)) +
+            " availW=" + std::to_string(static_cast<int>(lm.availW())) +
+            " gridW=" + std::to_string(static_cast<int>(lm.gridW)) +
+            " fill=" + (lm.fillsWidth() ? "yes" : "NO") +
+            " window=" + std::to_string(static_cast<int>(lm.physW)) + "x" +
+            std::to_string(static_cast<int>(lm.physH)) +
+            " content=" + std::to_string(static_cast<int>(lm.contentW)) + "x" +
+            std::to_string(static_cast<int>(lm.contentH)) +
+            " scale=" + std::to_string(lm.scale) +
             " page=" + std::to_string(m_currentPage + 1) + "/" + std::to_string(m_totalPages) +
             " showing=" + std::to_string(endIdx > startIdx ? (endIdx - startIdx) : 0));
 
@@ -2176,16 +2136,19 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
             auto* row = new FocusedLastRowBox();
             row->setHeight(brls::View::AUTO);
             row->setJustifyContent(brls::JustifyContent::FLEX_START);
-            row->setMarginBottom(4.0f);
+            row->setMarginBottom(lm.rowGap);
             std::vector<brls::View*> rowCards;
 
             for (size_t c = 0; c < kCols && (i + c) < endIdx; ++c) {
                 const GameEntry& game = games[i + c];
+                // 行尾不留间隔：cols*cardW + (cols-1)*colGap 正好等于可用宽度，
+                // 这样每行都会铺满，不会在最后一个游戏右边留下一条大空白。
+                const bool lastInRow = (c + 1 >= kCols) || ((i + c + 1) >= endIdx);
 
                 auto* card = new StyledSurfaceBox(brls::Axis::COLUMN);
                 card->setWidth(lm.cardW);
                 card->setHeight(lm.cardH);
-                card->setMargins(lm.cardMargin, lm.cardMargin, lm.cardMargin, lm.cardMargin);
+                card->setMarginRight(lastInRow ? 0.0f : lm.colGap);
                 card->setSurfaceRadius(14.0f);
                 card->setSurfaceColors(pal.cardBg, pal.cardBorder, pal.cardBorderFocused);
                 card->setSurfaceBorderWidth(1.0f);
