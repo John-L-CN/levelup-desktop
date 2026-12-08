@@ -6,6 +6,8 @@ Replaces the borealis demo icons in app/platforms/android-project/app/src/main/r
   mipmap-*/ic_launcher_foreground.png adaptive foreground (108dp canvas)
   mipmap-*/ic_launcher_background.png adaptive background (solid LevelUP dark)
 plus ic_launcher-playstore.png (512px) and the in-app src/main/ic_launcher-playstore.png.
+Also writes the Android TV launcher banner (res/drawable-xhdpi/tv_banner.png, 320x180),
+which Android TV / TV boxes require to list the app on the leanback home screen.
 
 Usage: python scripts/make-android-icons.py
 """
@@ -29,6 +31,9 @@ DENSITIES = {
 
 LEGACY_DP = 48
 ADAPTIVE_DP = 108
+# Android TV expects a 320x180 banner in drawable-xhdpi.
+TV_BANNER_SIZE = (320, 180)
+TV_BANNER_GLYPH_RATIO = 0.58
 # The adaptive foreground must keep its artwork inside the middle 66% of the
 # canvas; the launcher masks the rest.
 FOREGROUND_SAFE_RATIO = 0.46
@@ -91,6 +96,30 @@ def place_glyph(glyph: Image.Image, canvas_px: int, ratio: float, bg_rgb=None, c
     return canvas
 
 
+def make_tv_banner(glyph: Image.Image, bg_rgb) -> Image.Image:
+    """Build the 320x180 leanback banner: icon glyph centred on a soft gradient."""
+    from PIL import ImageDraw  # noqa: F401  (kept for parity with place_glyph)
+
+    width, height = TV_BANNER_SIZE
+    banner = Image.new("RGBA", (width, height), (bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
+
+    # A flat block of the icon background reads as a dead rectangle on the TV
+    # home screen, so lift the top edge slightly and fade back to the icon tone.
+    top_rgb = tuple(min(255, c + 22) for c in bg_rgb)
+    draw = ImageDraw.Draw(banner)
+    for y in range(height):
+        t = y / max(1, height - 1)
+        row = tuple(int(top_rgb[i] + (bg_rgb[i] - top_rgb[i]) * t) for i in range(3))
+        draw.line([(0, y), (width, y)], fill=(row[0], row[1], row[2], 255))
+
+    gw, gh = glyph.size
+    target = int(height * TV_BANNER_GLYPH_RATIO)
+    scale = target / max(gw, gh)
+    scaled = glyph.resize((max(1, int(gw * scale)), max(1, int(gh * scale))), Image.LANCZOS)
+    banner.alpha_composite(scaled, ((width - scaled.width) // 2, (height - scaled.height) // 2))
+    return banner
+
+
 def main() -> None:
     glyph, bg_rgb = extract_glyph()
     print(f"glyph={glyph.size} background=#{bg_rgb[0]:02x}{bg_rgb[1]:02x}{bg_rgb[2]:02x}")
@@ -128,6 +157,12 @@ def main() -> None:
     ):
         store.save(os.path.abspath(path))
     print("playstore: 512px")
+
+    banner_dir = os.path.join(RES, "drawable-xhdpi")
+    os.makedirs(banner_dir, exist_ok=True)
+    make_tv_banner(glyph, bg_rgb).convert("RGB").save(
+        os.path.join(banner_dir, "tv_banner.png"))
+    print(f"tv_banner: {TV_BANNER_SIZE[0]}x{TV_BANNER_SIZE[1]}px")
 
 
 if __name__ == "__main__":
