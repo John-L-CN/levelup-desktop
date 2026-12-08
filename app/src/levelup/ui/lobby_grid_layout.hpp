@@ -32,8 +32,18 @@ inline constexpr float kLobbyPreferredCardW = 224.0f;
 inline constexpr float kLobbyMinCardW = 132.0f;
 /// 卡片逻辑宽度上限（超过就继续加列，而不是把卡片撑成巨无霸）。
 inline constexpr float kLobbyMaxCardW = 260.0f;
-/// 卡片物理像素上限，用于高 DPI（窄逻辑宽 / 大物理宽）设备的兜底加列。
+/// 卡片物理像素上限（掌机 Switch / Android）：沿用既有观感。
+/// Switch 底座 1080p 与 Windows 1080p 的逻辑尺寸完全一样（1280×720 / 1.5x），
+/// 但电视是沙发距离、掌机是另一套预期，所以这里按平台分别给上限。
 inline constexpr float kLobbyMaxCardPhysW = 420.0f;
+/// 卡片物理像素上限（桌面 Windows / Linux / macOS）：大屏要「多排几列」，不是「整体放大」。
+///
+/// 桌面端 auto UI 缩放会先把逻辑宽压到 ~1280（1080p→1.5x、1440p→2.0x、4K→2.5x），
+/// 于是逻辑宽算出来的列数恒在 5 左右 —— 这就是「Windows 大屏每行还是 5 个」的根源。
+/// 桌面用 300 的物理上限，让物理分辨率真正决定列数（物理卡宽 285~375px，
+/// 字号仍跟着 1.5~2.5 倍 UI 缩放走，不会变小）：
+///   1080p → 6 列、1440p → 8 列、4K → 10 列
+inline constexpr float kLobbyDesktopMaxCardPhysW = 300.0f;
 
 inline constexpr size_t kLobbyMaxCols = 16;
 inline constexpr size_t kLobbyMinRows = 4;
@@ -66,6 +76,25 @@ inline constexpr float kLobbyKeycapMinW = 24.0f;
 inline constexpr float kLobbyKeycapFont = 12.5f;
 inline constexpr float kLobbyHintFont   = 13.5f;
 
+/// 分类标签栏（横向滚动）的目标滚动偏移：把当前选中的药丸尽量摆到可视区中央。
+///
+/// 小窗口（640×480 / 800×600）或分类很多时，标签条总宽会超过标签栏的可视宽度，
+/// 右侧的「我的收藏」「分类 N」会被裁掉。标签栏是横向滚动的 HScrollingFrame，这里算出
+/// 应该滚到哪一像素：`pillLeft` / `pillWidth` 用药丸在标签条内的实际布局值。
+///
+/// 返回 0 表示内容放得下、不需要滚动；否则结果夹在 [0, contentW - viewW] 内。
+inline float computeCategoryStripScrollTarget(float pillLeft,
+                                              float pillWidth,
+                                              float viewW,
+                                              float contentW) {
+    if (!(viewW > 0.0f) || !(contentW > 0.0f) || contentW <= viewW + 0.5f) {
+        return 0.0f;
+    }
+    const float maxOffset = contentW - viewW;
+    const float pillCenter = pillLeft + std::max(0.0f, pillWidth) * 0.5f;
+    return std::clamp(pillCenter - viewW * 0.5f, 0.0f, maxOffset);
+}
+
 struct LobbyLayoutInput {
     /// Borealis 逻辑尺寸（Application::contentWidth / contentHeight）。
     float contentW = 1280.0f;
@@ -75,6 +104,9 @@ struct LobbyLayoutInput {
     float windowH = 0.0f;
     /// Application::windowScale。
     float windowScale = 1.0f;
+    /// 卡片物理像素上限：掌机/Android 传 kLobbyMaxCardPhysW（420），
+    /// 桌面（Windows / Linux / macOS）传 kLobbyDesktopMaxCardPhysW（300）让大屏多排几列。
+    float maxCardPhysW = kLobbyMaxCardPhysW;
 };
 
 struct LobbyLayoutMetrics {
@@ -172,11 +204,14 @@ inline LobbyLayoutMetrics computeLobbyLayoutMetrics(const LobbyLayoutInput& in) 
     // 2) 卡片不能宽过上限：大屏应该多摆几列，而不是把卡片放大。
     cols = std::max(cols, colsCeil(kLobbyMaxCardW));
 
-    // 3) 高 DPI 兜底：按物理像素判断，卡片物理宽度超过上限就继续加列。
+    // 3) 高 DPI / 大屏兜底：按物理像素判断，卡片物理宽度超过上限就继续加列。
+    //    上限按平台给（桌面 300 → 大屏多排几列；掌机/Android 420 → 沿用既有观感）。
     {
+        const float maxCardPhysW =
+            (in.maxCardPhysW > 40.0f) ? in.maxCardPhysW : kLobbyMaxCardPhysW;
         const float gapPhys = gap * m.scale;
         const float physAvail = std::max(240.0f, m.physW - 2.0f * m.horizPad * m.scale);
-        const float physSlot = std::max(1.0f, kLobbyMaxCardPhysW + gapPhys);
+        const float physSlot = std::max(1.0f, maxCardPhysW + gapPhys);
         const long long physCols =
             static_cast<long long>(std::ceil((physAvail + gapPhys) / physSlot - 1e-4f));
         cols = std::max(cols, static_cast<size_t>(std::max<long long>(1, physCols)));

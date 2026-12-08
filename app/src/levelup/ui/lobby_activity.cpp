@@ -7,6 +7,7 @@
 #include "levelup/log.hpp"
 #include "levelup/net_readiness.hpp"
 #include "levelup/rumble_switch.hpp"
+#include "levelup/ui/input_swap_defer.hpp"
 #include "levelup/ui/levelup_stream_view.hpp"
 #include "levelup/ui_feedback.hpp"
 #include "levelup/ytcx_client.hpp"
@@ -327,6 +328,10 @@ constexpr float kDetailCoverHeight = 264.0f;
 /// 把 Borealis 的当前显示参数喂给纯逻辑布局函数（app/src/levelup/ui/lobby_grid_layout.hpp）。
 /// 列数 / 卡宽 / 行数都不再写死断点：由「可用逻辑宽度 ÷ 期望卡宽」算列，
 /// 再按物理像素兜底（高 DPI 平板不能只排 2 张巨卡），卡片宽度反算成正好铺满一行。
+///
+/// 桌面端（Windows / Linux / macOS）的 auto UI 缩放会把逻辑宽压在 ~1280，
+/// 光看逻辑宽永远是 5 列 → 「大屏只是整体放大」。所以桌面传更紧的物理卡宽上限
+/// （300px），让 1080p / 1440p / 4K 分别排 6 / 8 / 10 列；掌机与 Android 沿用 420px。
 LobbyLayoutMetrics computeLobbyLayoutMetrics() {
     LobbyLayoutInput in;
     in.contentW = brls::Application::contentWidth;
@@ -334,6 +339,11 @@ LobbyLayoutMetrics computeLobbyLayoutMetrics() {
     in.windowW = static_cast<float>(brls::Application::windowWidth);
     in.windowH = static_cast<float>(brls::Application::windowHeight);
     in.windowScale = brls::Application::windowScale;
+#if defined(__SWITCH__) || defined(PLATFORM_ANDROID)
+    in.maxCardPhysW = kLobbyMaxCardPhysW;
+#else
+    in.maxCardPhysW = kLobbyDesktopMaxCardPhysW;
+#endif
     return levelup::ui::computeLobbyLayoutMetrics(in);
 }
 
@@ -606,9 +616,9 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     levelup::feedback::applyConfig(
         m_cfg.uiSoundEnabled, m_cfg.uiHapticEnabled, m_cfg.rumbleEnabled, m_cfg.rumbleStrength);
 #ifdef __SWITCH__
-    brls::Application::setSwapInputKeys(isUiXboxAbxy(m_cfg.abxyLayoutMode));
+    applySwapInputKeysNow(isUiXboxAbxy(m_cfg.abxyLayoutMode));
 #else
-    brls::Application::setSwapInputKeys(m_cfg.abxyLayoutMode == AppConfig::kAbxyBothXbox);
+    applySwapInputKeysNow(m_cfg.abxyLayoutMode == AppConfig::kAbxyBothXbox);
     brls::Application::setUiScalePercent(m_cfg.uiScalePercent);
 #endif
     if (m_cfg.deviceId.empty()) {
@@ -1116,6 +1126,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
         }
         if (isForegroundActivity()) {
             flushReadyCovers(2);
+            // 标签栏重建 / 换分辨率后要等一帧布局才知道药丸的真实宽度，所以放到这里做。
+            if (m_categoryScrollPending) {
+                scrollCategoryStripToSelected(false);
+            }
         }
         if (!isForegroundActivity()) {
             return;
@@ -1406,6 +1420,8 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
         const float stripPadY = compact ? 9.0f : 12.0f;
         m_categoryStrip->setPadding(stripPadY, 0.0f, stripPadY, 0.0f);
     }
+    // 可视宽度变了，重新把选中的标签滚回可视区（窄屏上标签栏是左右滚动的）。
+    m_categoryScrollPending = true;
     if (m_footer) {
         m_footer->setHeight(compact ? kLobbyFooterHCompact : kLobbyFooterH);
         m_footer->setPadding(0.0f, lm.horizPad, 0.0f, lm.horizPad);
@@ -1807,6 +1823,7 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
     }
     const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
     m_categoryStrip->clearViews();
+    m_categoryPillViews.clear();
 
     // 分类药丸尺寸（大屏默认档，窄屏收一档）；数字统一来自 lobby_grid_layout.hpp，
     // 与 computeLobbyLayoutMetrics 的高度预算保持一致。
@@ -1866,6 +1883,7 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
     addShoulderCap("LB", -1, 0.0f, 8.0f);
 #endif
 
+    size_t selectedPill = 0;
     for (const auto& p : pills) {
         const bool active = (m_selectedCategory == p.id) && m_searchQuery.empty();
         auto* pill = new StyledSurfaceBox(brls::Axis::ROW);
@@ -1905,6 +1923,10 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
             brls::TapGestureConfig(false, brls::SOUND_NONE, brls::SOUND_TOUCH_UNFOCUS, brls::SOUND_FOCUS_SIDEBAR)));
 
         m_categoryStrip->addView(pill);
+        if (active) {
+            selectedPill = m_categoryPillViews.size();
+        }
+        m_categoryPillViews.push_back(pill);
     }
 
 #ifdef __SWITCH__
@@ -1912,6 +1934,36 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
 #else
     addShoulderCap("RB", 1, 4.0f, 0.0f);
 #endif
+
+    // 窄屏 / 分类很多时标签栏会超出可视宽度：记下选中药丸，等这一帧布局跑完后
+    // 由 run loop 订阅把它滚到中间，保证「我的收藏」「分类 N」这些右侧标签不至于看不见。
+    m_categorySelectedPill = selectedPill;
+    m_categoryScrollPending = true;
+}
+
+void LevelUpLobbyActivity::scrollCategoryStripToSelected(bool animated) {
+    if (!m_categoryScroll || !m_categoryStrip) {
+        m_categoryScrollPending = false;
+        return;
+    }
+    if (m_categoryPillViews.empty()) {
+        m_categoryScrollPending = false;
+        return;
+    }
+    const size_t idx = std::min(m_categorySelectedPill, m_categoryPillViews.size() - 1);
+    brls::View* pill = m_categoryPillViews[idx];
+    const float viewW = m_categoryScroll->getWidth();
+    // HScrollingFrame::getContentWidth() 是私有的，内容宽度就是内容视图（标签条）自身的宽度。
+    const float contentW = m_categoryStrip->getWidth();
+    // 布局（yoga）还没算完时先留着 pending，下一帧再试。
+    if (!pill || viewW <= 1.0f || contentW <= 1.0f || pill->getWidth() <= 1.0f) {
+        return;
+    }
+    m_categoryScrollPending = false;
+
+    const float target =
+        computeCategoryStripScrollTarget(pill->getLocalX(), pill->getWidth(), viewW, contentW);
+    m_categoryScroll->setContentOffsetX(target, animated);
 }
 
 std::vector<GameEntry> LevelUpLobbyActivity::currentFilteredGames() const {
@@ -4391,9 +4443,9 @@ void LevelUpLobbyActivity::openSettingsModal() {
             m_cfg.abxyLayoutMode =
                 on ? AppConfig::kAbxyBothXbox : AppConfig::kAbxySwitch;
             m_store.saveConfig(m_cfg);
-            brls::sync([on]() {
-                brls::Application::setSwapInputKeys(on);
-            });
+            // 必须延迟到确认键松开后再切换映射，否则同一颗按键会在下一帧被当成
+            // 「返回」把设置面板当场关掉（见 input_swap_defer.hpp 的说明）。
+            requestSwapInputKeysDeferred(on);
         });
     list->addView(swapAbxyCell);
 #endif
@@ -4418,9 +4470,8 @@ void LevelUpLobbyActivity::openSettingsModal() {
             m_cfg.abxyLayoutMode = normalizeAbxyLayoutMode(idx);
             m_store.saveConfig(m_cfg);
             const bool swapUi = isUiXboxAbxy(m_cfg.abxyLayoutMode);
-            brls::sync([swapUi]() {
-                brls::Application::setSwapInputKeys(swapUi);
-            });
+            // 同「按键翻转」：等动作键松开再切映射，避免确认键被当成返回。
+            requestSwapInputKeysDeferred(swapUi);
         });
     list->addView(abxyCell);
 
@@ -4494,6 +4545,25 @@ void LevelUpLobbyActivity::openSettingsModal() {
         });
     list->addView(androidSurfaceCell);
 #endif
+
+    // 退出游戏：直接结束进程（走 borealis 的 quit → mainLoop 返回 → main 里统一收尾），
+    // 不做二次确认，所以刻意放在设置列表最末尾的独立分组里，避免和常用项相邻误触。
+    addSectionTitle("应用", 14.0f);
+
+    auto* quitCell =
+        new ApplePillButton("退出游戏", AppleButtonTone::Destructive, pal, 48.0f, 13.0f);
+    quitCell->registerClickAction([alive, closeModal](brls::View*) {
+        if (!alive->load()) {
+            return true;
+        }
+        logInfo("[Lobby] 设置面板：用户选择退出游戏");
+        // 先关掉模态（popActivity 由 brls::sync 排队），再让主循环退出；
+        // 两个 sync 任务按入队顺序执行，模态不会残留在活动栈上。
+        closeModal();
+        brls::sync([]() { brls::Application::quit(); });
+        return true;
+    });
+    list->addView(quitCell);
 
     scroll->setContentView(list);
     panel->addView(scroll);

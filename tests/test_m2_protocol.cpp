@@ -46,6 +46,9 @@ int main() {
             R"({"screen":"3040*1904","os":"16","sdkVersion":36,"deviceId":"0123456789abcdef0123456789abcdef")";
         assert(ci.rfind(expectedPrefix, 0) == 0);
         assert(ci.find(R"("ipAddressIpv4":"","ipAddress":""})") != std::string::npos);
+        // 设备报文里的 model / device 必须是本客户端的机型标识 dxlinuxtv
+        assert(ci.find(R"("model":"dxlinuxtv")") != std::string::npos);
+        assert(ci.find(R"("device":"dxlinuxtv")") != std::string::npos);
 
         Credentials cred;
         cred.sessionKey = "test_sess_key";
@@ -86,6 +89,7 @@ int main() {
     // 4. ProtoLite CGMessage + BuildLaunchGameProto + GameResource + AllocVPad + HeartbeatRsp
     {
         const auto devJson = buildDeviceInfoJson(1280, 720);
+        assert(devJson.find(R"("model":"dxlinuxtv")") != std::string::npos);
         const auto stJson = buildStreamInfoJson(1280, 720, 60, 274, 3, true);
         assert(stJson.find(R"("clientSupportHevc":0)") != std::string::npos);
         assert(stJson.find(R"("vibration":true)") != std::string::npos);
