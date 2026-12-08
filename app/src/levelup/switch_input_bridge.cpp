@@ -396,6 +396,25 @@ void TouchMouseProcessor::setOverlayRects(bool visible, TouchHitRect leftBtn, To
     m_rightBtn = rightBtn;
 }
 
+void TouchMouseProcessor::setViewportSize(uint32_t width, uint32_t height) {
+    m_viewW = std::max<uint32_t>(1U, width);
+    m_viewH = std::max<uint32_t>(1U, height);
+}
+
+void TouchMouseProcessor::setVideoRect(float x, float y, float w, float h) {
+    if (w > 0.0f && h > 0.0f) {
+        m_videoX = x;
+        m_videoY = y;
+        m_videoW = w;
+        m_videoH = h;
+    } else {
+        m_videoX = 0.0f;
+        m_videoY = 0.0f;
+        m_videoW = 0.0f;
+        m_videoH = 0.0f;
+    }
+}
+
 void TouchMouseProcessor::reset(int64_t nowMs, const SendPacketFn& sendFn, const NextSeqFn& nextSeq) {
     if (m_clickActive && sendFn && nextSeq) {
         sendFn(buildMouseClickAt(nextSeq(), static_cast<uint64_t>(nowMs),
@@ -476,8 +495,10 @@ void TouchMouseProcessor::process(const TouchPoint* touches,
         return;
     }
 
-    const uint32_t x0 = std::clamp<uint32_t>(touches[0].x, 0, 1280);
-    const uint32_t y0 = std::clamp<uint32_t>(touches[0].y, 0, 720);
+    const uint32_t viewW = std::max<uint32_t>(1U, m_viewW);
+    const uint32_t viewH = std::max<uint32_t>(1U, m_viewH);
+    const uint32_t x0 = std::clamp<uint32_t>(touches[0].x, 0, viewW);
+    const uint32_t y0 = std::clamp<uint32_t>(touches[0].y, 0, viewH);
 
     if (!m_clickActive && !m_trackpadActive && m_overlayVisible) {
         const float fx = static_cast<float>(x0);
@@ -489,8 +510,17 @@ void TouchMouseProcessor::process(const TouchPoint* touches,
     }
 
     if (m_mode == TouchMouseMode::Click) {
-        const uint16_t nx = static_cast<uint16_t>((x0 * 65535U) / 1280U);
-        const uint16_t ny = static_cast<uint16_t>((y0 * 65535U) / 720U);
+        uint16_t nx = 0;
+        uint16_t ny = 0;
+        if (m_videoW > 0.0f && m_videoH > 0.0f) {
+            const float fx = std::clamp((static_cast<float>(x0) - m_videoX) / m_videoW, 0.0f, 1.0f);
+            const float fy = std::clamp((static_cast<float>(y0) - m_videoY) / m_videoH, 0.0f, 1.0f);
+            nx = static_cast<uint16_t>(std::lround(fx * 65535.0f));
+            ny = static_cast<uint16_t>(std::lround(fy * 65535.0f));
+        } else {
+            nx = static_cast<uint16_t>((static_cast<uint64_t>(x0) * 65535ULL) / viewW);
+            ny = static_cast<uint16_t>((static_cast<uint64_t>(y0) * 65535ULL) / viewH);
+        }
         if (!m_clickActive) {
             m_clickActive = true;
             m_lastClickX = nx;
@@ -514,7 +544,7 @@ void TouchMouseProcessor::process(const TouchPoint* touches,
     // Trackpad mode: single-finger drag = relative move, tap = left click,
     // two-finger tap = right click, two-finger vertical drag = mouse wheel.
     if (count >= 2) {
-        const uint32_t y1 = std::clamp<uint32_t>(touches[1].y, 0, 720);
+        const uint32_t y1 = std::clamp<uint32_t>(touches[1].y, 0, viewH);
         const float avgY = (static_cast<float>(y0) + static_cast<float>(y1)) * 0.5f;
         if (!m_trackpadActive) {
             m_trackpadActive = true;
@@ -526,7 +556,8 @@ void TouchMouseProcessor::process(const TouchPoint* touches,
             m_twoFingerPrevY = avgY;
         } else {
             const float dy = avgY - m_twoFingerPrevY;
-            if (std::fabs(dy) >= 28.0f) {
+            const float scrollThreshold = std::max(16.0f, 28.0f * (static_cast<float>(viewH) / 720.0f));
+            if (std::fabs(dy) >= scrollThreshold) {
                 m_twoFingerScrolled = true;
                 const int dir = (dy > 0.0f) ? -1 : 1;
                 if (sendFn && nextSeq) {
@@ -564,15 +595,17 @@ void TouchMouseProcessor::process(const TouchPoint* touches,
         const int totalDist = std::max(
             std::abs(static_cast<int>(x0) - static_cast<int>(m_startX)),
             std::abs(static_cast<int>(y0) - static_cast<int>(m_startY)));
-        if (totalDist >= 10) {
+        const float moveThreshold = std::max(6.0f, 10.0f * (static_cast<float>(viewW) / 1280.0f));
+        if (static_cast<float>(totalDist) >= moveThreshold) {
             m_trackpadMoved = true;
         }
     }
 
     if (m_trackpadMoved && (dxRaw != 0 || dyRaw != 0)) {
-        constexpr float kTrackpadSensitivity = 1.5f;
-        m_accumX += static_cast<float>(dxRaw) * kTrackpadSensitivity;
-        m_accumY += static_cast<float>(dyRaw) * kTrackpadSensitivity;
+        const float sensX = 1.5f * (1280.0f / static_cast<float>(viewW));
+        const float sensY = 1.5f * (720.0f / static_cast<float>(viewH));
+        m_accumX += static_cast<float>(dxRaw) * sensX;
+        m_accumY += static_cast<float>(dyRaw) * sensY;
         int ix = static_cast<int>(std::trunc(m_accumX));
         int iy = static_cast<int>(std::trunc(m_accumY));
         if (ix != 0 || iy != 0) {
@@ -646,6 +679,7 @@ void SwitchInputBridge::stop() {
             fn(buildGamepadPacket(nextSeq(), ts, vpad2, zero, 1));
         }
     }
+    resetExternalTouches();
 }
 
 void SwitchInputBridge::setPaused(bool paused) {
@@ -666,6 +700,7 @@ void SwitchInputBridge::setPaused(bool paused) {
                 fn(buildGamepadPacket(nextSeq(), ts, vpad2, zero, activeCount));
             }
         }
+        resetExternalTouches();
     }
 }
 
@@ -718,6 +753,64 @@ void SwitchInputBridge::setOverlayButtonRects(bool visible, TouchHitRect leftBtn
     m_overlayButtonsVisible = visible;
     m_overlayLeftBtn = leftBtn;
     m_overlayRightBtn = rightBtn;
+}
+
+void SwitchInputBridge::processExternalTouches(const TouchPoint* touches,
+                                               size_t count,
+                                               uint32_t viewW,
+                                               uint32_t viewH,
+                                               float videoX,
+                                               float videoY,
+                                               float videoW,
+                                               float videoH) {
+    auto sendPkt = [this](const std::vector<uint8_t>& pkt) -> bool {
+        SendPacketFn fn;
+        {
+            std::lock_guard lock(m_cbMu);
+            fn = m_sendFn;
+        }
+        return fn ? fn(pkt) : false;
+    };
+    auto seqFn = [this]() -> uint32_t { return nextSeq(); };
+    const int64_t nowMs = unixMillisNow();
+
+    std::lock_guard extLock(m_extTouchMu);
+    if (!m_running.load() || m_paused.load()) {
+        m_extTouchProc.reset(nowMs, sendPkt, seqFn);
+        return;
+    }
+
+    bool ovVisible = false;
+    TouchHitRect leftBtn{};
+    TouchHitRect rightBtn{};
+    {
+        std::lock_guard rectLock(m_overlayRectMu);
+        ovVisible = m_overlayButtonsVisible;
+        leftBtn = m_overlayLeftBtn;
+        rightBtn = m_overlayRightBtn;
+    }
+
+    m_extTouchProc.setViewportSize(viewW, viewH);
+    m_extTouchProc.setVideoRect(videoX, videoY, videoW, videoH);
+    m_extTouchProc.setOverlayRects(ovVisible, leftBtn, rightBtn);
+    m_extTouchProc.setMode(m_touchMouseMode.load(), nowMs, sendPkt, seqFn);
+    m_extTouchProc.process(touches, count, nowMs, sendPkt, seqFn);
+}
+
+void SwitchInputBridge::resetExternalTouches() {
+    auto sendPkt = [this](const std::vector<uint8_t>& pkt) -> bool {
+        SendPacketFn fn;
+        {
+            std::lock_guard lock(m_cbMu);
+            fn = m_sendFn;
+        }
+        return fn ? fn(pkt) : false;
+    };
+    auto seqFn = [this]() -> uint32_t { return nextSeq(); };
+    const int64_t nowMs = unixMillisNow();
+
+    std::lock_guard extLock(m_extTouchMu);
+    m_extTouchProc.reset(nowMs, sendPkt, seqFn);
 }
 
 void SwitchInputBridge::workerLoop() {

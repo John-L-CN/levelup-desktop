@@ -4483,6 +4483,17 @@ void LevelUpLobbyActivity::openSettingsModal() {
         });
     list->addView(gyroInvertCell);
 #endif
+#if defined(PLATFORM_ANDROID)
+    auto* androidSurfaceCell = new AppleToggleRow(
+        "MediaCodec 零拷贝渲染 (Surface)",
+        Settings::instance().use_android_surface(),
+        pal,
+        [](bool on) {
+            Settings::instance().set_use_android_surface(on);
+            Settings::instance().save();
+        });
+    list->addView(androidSurfaceCell);
+#endif
 
     scroll->setContentView(list);
     panel->addView(scroll);

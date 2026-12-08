@@ -34,6 +34,7 @@ int initializeAndroidMediaCodecHardwareDevice(AndroidMediaCodecState& state,
 											  AVBufferRef*& hw_device_ctx,
 											  int width,
 											  int height);
+void updateAndroidMediaCodecSurfaceSize(int width, int height);
 void cleanupAndroidMediaCodecState(AndroidMediaCodecState& state);
 bool useAndroidDirectHardwareFrames(bool hw_decode_active);
 #endif

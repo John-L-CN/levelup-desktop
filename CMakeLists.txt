@@ -602,6 +602,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
         app/src/streaming/ffmpeg
         app/src/streaming/switch
         app/src/streaming/video
+        app/src/streaming/video/Android
         app/src/streaming/video/D3D11
         app/src/streaming/video/deko3d
         app/src/streaming/video/OpenGL

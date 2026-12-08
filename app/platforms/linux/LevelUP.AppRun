@@ -15,6 +15,41 @@ if [ -d "${APPDIR}/usr/lib" ]; then
     export LD_LIBRARY_PATH
 fi
 
+if [ -d "${APPDIR}/usr/lib/ffmpeg-fallback" ]; then
+    use_fallback=0
+    if [ "${LEVELUP_USE_BUNDLED_FFMPEG:-0}" = "1" ]; then
+        use_fallback=1
+    elif command -v ldd >/dev/null 2>&1; then
+        ldd_out=$(LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" ldd "${APPDIR}/usr/bin/LevelUP" 2>&1 || true)
+        if [ -z "$ldd_out" ]; then
+            use_fallback=1
+        else
+            case "$ldd_out" in
+                *"not found"*|*"cannot open"*|*"undefined symbol"*)
+                    use_fallback=1
+                    ;;
+                *"libavcodec"*)
+                    use_fallback=0
+                    ;;
+                *)
+                    use_fallback=1
+                    ;;
+            esac
+        fi
+    else
+        use_fallback=1
+    fi
+
+    if [ "$use_fallback" -eq 1 ]; then
+        if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+            LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:${APPDIR}/usr/lib/ffmpeg-fallback"
+        else
+            LD_LIBRARY_PATH="${APPDIR}/usr/lib/ffmpeg-fallback"
+        fi
+        export LD_LIBRARY_PATH
+    fi
+fi
+
 if [ -d "${APPDIR}/usr/share/LevelUP/resources" ]; then
     cd "${APPDIR}/usr/share/LevelUP"
 fi

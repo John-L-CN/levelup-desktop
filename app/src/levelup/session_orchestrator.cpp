@@ -1324,6 +1324,21 @@ void SessionOrchestrator::setOverlayButtonRects(bool visible,
     m_input.setOverlayButtonRects(visible, leftBtn, rightBtn);
 }
 
+void SessionOrchestrator::processExternalTouches(const input::TouchPoint* touches,
+                                                 size_t count,
+                                                 uint32_t viewW,
+                                                 uint32_t viewH,
+                                                 float videoX,
+                                                 float videoY,
+                                                 float videoW,
+                                                 float videoH) {
+    m_input.processExternalTouches(touches, count, viewW, viewH, videoX, videoY, videoW, videoH);
+}
+
+void SessionOrchestrator::resetExternalTouches() {
+    m_input.resetExternalTouches();
+}
+
 bool SessionOrchestrator::sendTextInput(std::string_view utf8Text) {
     if (utf8Text.empty()) {
         return false;

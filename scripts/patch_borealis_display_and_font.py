@@ -7,6 +7,7 @@ import pathlib
 import sys
 
 SENTINEL = "LEVELUP_DISPLAY_AND_FONT_PATCH"
+ANDROID_TRANSPARENT_SENTINEL = "LEVELUP_ANDROID_TRANSPARENT_WINDOW_PATCH"
 
 
 def patch_file(path: pathlib.Path, replacements: list[tuple[str, str]], label: str) -> str:
@@ -914,6 +915,28 @@ static void queryDisplayMetrics(SDL_Window* window, double currentScaleFactor, f
     )
 
 
+def patch_sdl_video_android_transparent(borealis_lib: pathlib.Path) -> str:
+    path = borealis_lib / "lib/platforms/sdl/sdl_video.cpp"
+    if not path.is_file():
+        return "sdl_video.cpp(android_transparent): skipped (missing)"
+    text = path.read_text(encoding="utf-8")
+    if ANDROID_TRANSPARENT_SENTINEL in text:
+        return "sdl_video.cpp(android_transparent): already patched"
+    old = """#if defined(__SDL3__)
+    SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;"""
+    new = """#if defined(__SDL3__)
+    SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#if defined(ANDROID)
+    // """ + ANDROID_TRANSPARENT_SENTINEL + """: allow SurfaceFlinger to composite
+    // translucent GL overlay above the MediaCodec SurfaceView (EGL_PRESENT_OPAQUE_EXT = EGL_FALSE).
+    windowFlags |= SDL_WINDOW_TRANSPARENT;
+#endif"""
+    if old not in text:
+        raise RuntimeError(f"sdl_video.cpp(android_transparent): anchor not found in {path}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return "sdl_video.cpp(android_transparent): patched"
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch_borealis_display_and_font.py <borealis/library>", file=sys.stderr)
@@ -929,6 +952,7 @@ def main() -> int:
         patch_application_hpp(borealis_lib),
         patch_application_cpp(borealis_lib),
         patch_sdl_video(borealis_lib),
+        patch_sdl_video_android_transparent(borealis_lib),
     ]
     print("; ".join(results))
     return 0

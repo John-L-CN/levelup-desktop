@@ -114,6 +114,15 @@ class SessionOrchestrator {
     void setGyroInvertY(bool invert);
     void setDualPadAuto(bool enabled);
     void setOverlayButtonRects(bool visible, input::TouchHitRect leftBtn, input::TouchHitRect rightBtn);
+    void processExternalTouches(const input::TouchPoint* touches,
+                                size_t count,
+                                uint32_t viewW,
+                                uint32_t viewH,
+                                float videoX = 0.0f,
+                                float videoY = 0.0f,
+                                float videoW = 0.0f,
+                                float videoH = 0.0f);
+    void resetExternalTouches();
     bool sendTextInput(std::string_view utf8Text);
     bool sendMouseMoveRelative(int16_t dx, int16_t dy);
     bool sendMouseMoveAbsolute(uint16_t x, uint16_t y);

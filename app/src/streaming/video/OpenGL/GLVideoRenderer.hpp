@@ -28,14 +28,17 @@ class GLVideoRenderer : public IVideoRenderer {
     void draw(NVGcontext* vg, int width, int height, AVFrame* frame, int imageFormat) override;
 
     VideoRenderStats* video_render_stats() override;
+    void invalidateHardwareResources() override;
 
   private:
+    void resetResources();
     void bindTexture(int id);
     void initialize(AVFrame* frame);
     void checkAndInitialize(int width, int height, AVFrame* frame);
     void checkAndUpdateScale(int width, int height, AVFrame* frame);
 
     bool m_is_initialized = false;
+    int m_pixel_format = AV_PIX_FMT_NONE;
     GLuint m_texture_id[PLANES_NUM_MAX] = {0, 0, 0};
     GLint m_texture_uniform[PLANES_NUM_MAX];
     GLuint m_shader_program = 0;
@@ -56,8 +59,8 @@ class GLVideoRenderer : public IVideoRenderer {
     VideoRenderStats m_video_render_stats_cache = {};
 
     int currentFrameTypePlanesNum = 0;
-    const int (*currentPlanes)[5];
-    int currentFormat;
+    const int (*currentPlanes)[5] = nullptr;
+    int currentFormat = 0;
 };
 
 #endif // USE_GL_RENDERER

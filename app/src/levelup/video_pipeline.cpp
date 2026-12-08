@@ -3,7 +3,7 @@
 #include "levelup/crypto_util.hpp"
 #include "levelup/log.hpp"
 
-#if defined(PLATFORM_ANDROID)
+#if !defined(LEVELUP_HOST_TEST)
 #include "Settings.hpp"
 #endif
 
@@ -18,6 +18,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/pixdesc.h>
 #if defined(PLATFORM_ANDROID)
 #include <libavcodec/jni.h>
 #include <libavutil/mem.h>
@@ -32,9 +33,29 @@ extern "C" {
 #if !defined(__SWITCH__)
 #include "FFmpegVideoDecoderPlatformHelpers.hpp"
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
+#include <unistd.h>
 #include "FFmpegVideoDecoderLinuxHelpers.hpp"
 #endif
 #endif
+#endif
+
+#if !defined(LEVELUP_HOST_TEST)
+namespace {
+
+int softwareDecodeThreadCount() {
+    return std::clamp<int>(static_cast<int>(std::thread::hardware_concurrency()), 2, 4);
+}
+
+bool envHwDecodeEnabled() {
+    const char* env = std::getenv("LEVELUP_HW_DECODE");
+    if (env != nullptr && env[0] != '\0') {
+        const char c = env[0];
+        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+    return true;
+}
+
+} // namespace
 #endif
 
 #if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_ANDROID)
@@ -117,56 +138,128 @@ bool shouldUseAndroidSurface() {
 #if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_DESKTOP) && defined(__linux__)
 namespace {
 
-// FFmpeg only reaches the V4L2 mem2mem VPU decoders (Raspberry Pi, Amlogic,
-// Rockchip, Allwinner, ...) by codec *name*; avcodec_find_decoder(AV_CODEC_ID_H264)
-// always returns the software decoder. On ARM Linux boards that wrapper is the
-// only usable hardware path, because VAAPI/CUDA/VDPAU do not exist there
-// (see FFmpegVideoDecoderLinuxHelpers.cpp).
-//
-//   LEVELUP_H264_DECODER=<name>   force a specific hardware decoder (h264_rkmpp, ...)
-//   LEVELUP_H264_V4L2M2M=0        opt out of the ARM default
-const char* linuxHardwareDecoderName(bool wantHevc) {
+std::string linuxForcedDecoderEnv(bool wantHevc) {
     if (wantHevc) {
         const char* forcedHevc = std::getenv("LEVELUP_HEVC_DECODER");
         if (forcedHevc != nullptr && forcedHevc[0] != '\0') {
             return forcedHevc;
         }
         // Keep the legacy override usable for HEVC too, so one knob can pin any
-        // vendor wrapper (hevc_rkmpp, hevc_v4l2m2m, ...).
+        // vendor wrapper (hevc_rkmpp, hevc_nvv4l2dec, hevc_v4l2m2m, ...).
         const char* legacy = std::getenv("LEVELUP_H264_DECODER");
         if (legacy != nullptr && legacy[0] != '\0' && std::strstr(legacy, "hevc") != nullptr) {
             return legacy;
         }
-        return "hevc_v4l2m2m";
+        return {};
     }
     const char* forced = std::getenv("LEVELUP_H264_DECODER");
     if (forced != nullptr && forced[0] != '\0') {
         return forced;
     }
-    return "h264_v4l2m2m";
+    return {};
 }
 
-bool linuxHardwareDecoderWanted() {
-    const char* forced = std::getenv("LEVELUP_H264_DECODER");
-    if (forced != nullptr && forced[0] != '\0') {
-        return true;
-    }
+int linuxV4l2OverrideEnv() {
     const char* optOut = std::getenv("LEVELUP_H264_V4L2M2M");
-    if (optOut != nullptr && optOut[0] != '\0') {
-        const char c = optOut[0];
-        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    if (optOut == nullptr || optOut[0] == '\0') {
+        return -1;
     }
-#if defined(__aarch64__) || defined(__arm__)
-    return true;
-#else
-    return false;
-#endif
+    const char c = optOut[0];
+    return (c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F') ? 0 : 1;
+}
+
+AVHWDeviceType mapLinuxHwApi(levelup::video::LinuxHwApi api) {
+    switch (api) {
+    case levelup::video::LinuxHwApi::Vaapi:
+        return AV_HWDEVICE_TYPE_VAAPI;
+    case levelup::video::LinuxHwApi::Cuda:
+        return AV_HWDEVICE_TYPE_CUDA;
+    case levelup::video::LinuxHwApi::Vdpau:
+        return AV_HWDEVICE_TYPE_VDPAU;
+    default:
+        return AV_HWDEVICE_TYPE_NONE;
+    }
+}
+
+AVPixelFormat selectLinuxNamedWrapperFormat(AVCodecContext* ctx, const AVPixelFormat* formats) {
+    if (formats == nullptr) {
+        return AV_PIX_FMT_NONE;
+    }
+    for (const AVPixelFormat* p = formats; *p != AV_PIX_FMT_NONE; ++p) {
+        if (*p == AV_PIX_FMT_NV12) {
+            return *p;
+        }
+    }
+    for (const AVPixelFormat* p = formats; *p != AV_PIX_FMT_NONE; ++p) {
+        if (*p == AV_PIX_FMT_YUV420P) {
+            return *p;
+        }
+    }
+    for (const AVPixelFormat* p = formats; *p != AV_PIX_FMT_NONE; ++p) {
+        const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(*p);
+        if (desc != nullptr && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) == 0) {
+            return *p;
+        }
+    }
+    return avcodec_default_get_format(ctx, formats);
 }
 
 } // namespace
 #endif
 
 namespace levelup::video {
+
+std::vector<LinuxDecoderCandidate> buildLinuxDecoderCandidates(const LinuxDecoderProbeOptions& opt) {
+    std::vector<LinuxDecoderCandidate> out;
+    auto pushNamed = [&](const std::string& name, const std::string& label) {
+        if (name.empty()) {
+            return;
+        }
+        for (const auto& existing : out) {
+            if (existing.kind == LinuxDecoderKind::NamedWrapper && existing.codecName == name) {
+                return;
+            }
+        }
+        out.push_back(LinuxDecoderCandidate{LinuxDecoderKind::NamedWrapper, name, LinuxHwApi::None, label});
+    };
+    auto pushHwDevice = [&](LinuxHwApi api, const std::string& label) {
+        out.push_back(LinuxDecoderCandidate{LinuxDecoderKind::HwDevice, "", api, label});
+    };
+
+    if (!opt.forcedDecoder.empty()) {
+        pushNamed(opt.forcedDecoder, opt.forcedDecoder);
+    }
+
+    if (opt.hwDecodeEnabled) {
+        if (opt.isArm) {
+            if (opt.isH265) {
+                pushNamed("hevc_nvv4l2dec", "NVV4L2");
+                pushNamed("hevc_nvv4l2", "NVV4L2");
+                pushNamed("hevc_nvmpi", "NVMPI");
+                pushNamed("hevc_rkmpp", "RKMPP");
+            } else {
+                pushNamed("h264_nvv4l2dec", "NVV4L2");
+                pushNamed("h264_nvv4l2", "NVV4L2");
+                pushNamed("h264_nvmpi", "NVMPI");
+                pushNamed("h264_rkmpp", "RKMPP");
+            }
+        }
+
+        pushHwDevice(LinuxHwApi::Vaapi, "VAAPI");
+        pushHwDevice(LinuxHwApi::Cuda, "CUDA");
+        pushHwDevice(LinuxHwApi::Vdpau, "VDPAU");
+
+        const bool wantV4l2 =
+            (opt.v4l2Override == 1) ||
+            (opt.v4l2Override == -1 && opt.isArm && !opt.hasTegraNvdecNode);
+        if (wantV4l2) {
+            pushNamed(opt.isH265 ? "hevc_v4l2m2m" : "h264_v4l2m2m", "V4L2");
+        }
+    }
+
+    out.push_back(LinuxDecoderCandidate{LinuxDecoderKind::Software, "", LinuxHwApi::None, "SW"});
+    return out;
+}
 
 CroppedUvResult computeCroppedUvTransform(int codedWidth,
                                           int codedHeight,
@@ -292,7 +385,9 @@ void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
     m_keyRequests.store(0);
     m_queueFullDrops.store(0);
     m_decodeTimeUs.store(0);
-    m_width.store(initialWidth);
+    m_androidSurfaceDirect.store(false, std::memory_order_relaxed);
+    m_androidReopenHw.store(false, std::memory_order_relaxed);
+    setActiveDecoderInfo(false, "");
 
 #if !defined(LEVELUP_HOST_TEST)
     Settings::instance().set_frames_queue_size(2);
@@ -361,6 +456,12 @@ void VideoPipeline::setPaused(bool paused) {
             std::lock_guard lock(m_queueMu);
             m_frameQueue.clear();
         }
+#if defined(PLATFORM_ANDROID)
+        if (m_androidSurfaceDirect.load(std::memory_order_relaxed)) {
+            m_androidReopenHw.store(true, std::memory_order_relaxed);
+            m_queueCv.notify_all();
+        }
+#endif
         logInfo("[Video] background power-save: decoding paused");
     } else {
         {
@@ -597,6 +698,12 @@ void VideoPipeline::watchdogLoop() {
     }
 }
 
+void VideoPipeline::setActiveDecoderInfo(bool hw, std::string label) {
+    std::lock_guard lock(m_decInfoMu);
+    m_hardwareDecode = hw;
+    m_decoderLabel = std::move(label);
+}
+
 PipelineStatsSnapshot VideoPipeline::stats() const {
     PipelineStatsSnapshot snap;
     {
@@ -623,6 +730,11 @@ PipelineStatsSnapshot VideoPipeline::stats() const {
     snap.width = m_width.load();
     snap.height = m_height.load();
     snap.androidSurfaceDirect = m_androidSurfaceDirect.load(std::memory_order_relaxed);
+    {
+        std::lock_guard lock(m_decInfoMu);
+        snap.hardwareDecode = m_hardwareDecode;
+        snap.decoderLabel = m_decoderLabel;
+    }
     return snap;
 }
 
@@ -671,10 +783,18 @@ void VideoPipeline::decodeLoop() {
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
     ffmpeg::decoder::D3D11State d3d11State{};
     bool zeroCopyActive = false;
+    bool d3d11Failed = false;
+    bool d3d11LabelResolved = false;
+    bool d3d11RuntimeFallbackNeeded = false;
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
     ffmpeg::decoder::LinuxHardwareState linuxHwState{};
-    bool linuxHwFailed = false;
-    bool linuxV4l2Failed = false;
+    std::vector<LinuxDecoderCandidate> linuxCandidates;
+    bool linuxCandidatesBuilt = false;
+    bool linuxCandidatesH265 = false;
+    size_t linuxCandidateIdx = 0;
+    LinuxDecoderCandidate activeLinuxCand{};
+    bool linuxRuntimeFallbackNeeded = false;
+    int linuxHwRebuilds = 0;
 #elif defined(PLATFORM_ANDROID)
     bool androidMediaCodecFailed = false;
     bool androidMediaCodecNoLowDelay = false;
@@ -683,6 +803,9 @@ void VideoPipeline::decodeLoop() {
     const bool androidSurfaceWanted = shouldUseAndroidSurface();
     bool androidSurfaceFailed = false;
     bool androidSurfaceDirect = false;
+    int androidWaitParamFrames = 0;
+    int lastAndroidSurfaceW = 0;
+    int lastAndroidSurfaceH = 0;
 #endif
 
     auto closeCodec = [&]() {
@@ -701,6 +824,10 @@ void VideoPipeline::decodeLoop() {
                 // and stopped draw(), so cleaning AVFrameHolder here before freeing NVDEC is safe.
                 AVFrameHolder::instance().cleanup();
             }
+#if defined(PLATFORM_ANDROID)
+            // Ensure no AVFrame holding AVMediaCodecBuffer* outlives codecCtx.
+            AVFrameHolder::instance().cleanup();
+#endif
             avcodec_free_context(&codecCtx);
             codecCtx = nullptr;
         }
@@ -714,33 +841,157 @@ void VideoPipeline::decodeLoop() {
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
         ffmpeg::decoder::resetD3D11State(d3d11State);
         zeroCopyActive = false;
+        d3d11LabelResolved = false;
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
         ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
+        activeLinuxCand = {};
 #elif defined(PLATFORM_ANDROID)
         ffmpeg::decoder::cleanupAndroidMediaCodecState(androidMediaCodecState);
         androidSurfaceDirect = false;
+        lastAndroidSurfaceW = 0;
+        lastAndroidSurfaceH = 0;
         m_androidSurfaceDirect.store(false, std::memory_order_relaxed);
 #endif
     };
 
-    std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
-        closeCodec();
-        const bool isH265 = (this->codec() == VideoCodec::H265);
-        const AVCodec* codec = nullptr;
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
-        bool viaLinuxHardwareDecoder = false;
-        if (!linuxV4l2Failed && linuxHardwareDecoderWanted()) {
-            const char* hwDecoderName = linuxHardwareDecoderName(isH265);
-            codec = avcodec_find_decoder_by_name(hwDecoderName);
-            viaLinuxHardwareDecoder = (codec != nullptr);
-            if (!viaLinuxHardwareDecoder) {
-                logInfo(std::string("[Video] hardware H.264 decoder '") + hwDecoderName +
-                        "' is not present in this FFmpeg build; using software H.264");
-            }
+    auto ensureLinuxCandidates = [&](bool wantHevc) {
+        if (linuxCandidatesBuilt && linuxCandidatesH265 == wantHevc) {
+            return;
         }
-#elif defined(PLATFORM_ANDROID)
+        if (linuxCandidatesBuilt && linuxCandidatesH265 != wantHevc) {
+            closeHw();
+        }
+        LinuxDecoderProbeOptions probe;
+        probe.isH265 = wantHevc;
+#if defined(__aarch64__) || defined(__arm__)
+        probe.isArm = true;
+#else
+        probe.isArm = false;
+#endif
+        probe.hwDecodeEnabled = envHwDecodeEnabled() && Settings::instance().use_hw_decoding();
+        probe.hasTegraNvdecNode = (::access("/dev/nvhost-nvdec", F_OK) == 0);
+        probe.forcedDecoder = linuxForcedDecoderEnv(wantHevc);
+        probe.v4l2Override = linuxV4l2OverrideEnv();
+        linuxCandidates = buildLinuxDecoderCandidates(probe);
+        linuxCandidatesBuilt = true;
+        linuxCandidatesH265 = wantHevc;
+        linuxCandidateIdx = 0;
+        linuxRuntimeFallbackNeeded = false;
+        linuxHwRebuilds = 0;
+    };
+#endif
+
+    std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
+        const bool isH265 = (this->codec() == VideoCodec::H265);
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        ensureLinuxCandidates(isH265);
+        auto tryOpenLinuxCandidate = [&](const LinuxDecoderCandidate& cand) -> bool {
+            closeCodec();
+            const AVCodec* candidateCodec = nullptr;
+            if (cand.kind == LinuxDecoderKind::NamedWrapper) {
+                candidateCodec = avcodec_find_decoder_by_name(cand.codecName.c_str());
+                if (!candidateCodec) {
+                    logInfo("[Video] Linux decoder '" + cand.codecName +
+                            "' is not present in this FFmpeg build");
+                    return false;
+                }
+            } else {
+                candidateCodec = avcodec_find_decoder(isH265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+                if (!candidateCodec) {
+                    logError(isH265 ? "[Video] AV_CODEC_ID_HEVC decoder not found"
+                                    : "[Video] AV_CODEC_ID_H264 decoder not found");
+                    return false;
+                }
+            }
+
+            if (cand.kind != LinuxDecoderKind::HwDevice && hwDeviceCtx) {
+                av_buffer_unref(&hwDeviceCtx);
+                hwDeviceCtx = nullptr;
+                ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
+            }
+
+            if (cand.kind == LinuxDecoderKind::HwDevice) {
+                const AVHWDeviceType wantType = mapLinuxHwApi(cand.hwApi);
+                if (!hwDeviceCtx || linuxHwState.deviceType != wantType) {
+                    const int err = ffmpeg::decoder::initializeLinuxHardwareDeviceByType(
+                        linuxHwState, candidateCodec, wantType, hwDeviceCtx);
+                    if (err < 0 || !hwDeviceCtx) {
+                        return false;
+                    }
+                }
+            }
+
+            codecCtx = avcodec_alloc_context3(candidateCodec);
+            if (!codecCtx) {
+                return false;
+            }
+            codecCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
+            codecCtx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL | AV_CODEC_FLAG2_FAST;
+            codecCtx->width = w;
+            codecCtx->height = h;
+
+            if (cand.kind == LinuxDecoderKind::NamedWrapper) {
+                codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                codecCtx->thread_type = FF_THREAD_SLICE;
+                codecCtx->thread_count = 1;
+                codecCtx->get_format = &selectLinuxNamedWrapperFormat;
+            } else if (cand.kind == LinuxDecoderKind::HwDevice) {
+                codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+                ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
+                codecCtx->thread_type = FF_THREAD_FRAME;
+                codecCtx->thread_count = 1;
+            } else {
+                // Software fallback: leave AV_CODEC_FLAG_LOW_DELAY unset so FF_THREAD_FRAME stays active.
+                codecCtx->thread_type = FF_THREAD_FRAME;
+                codecCtx->thread_count = softwareDecodeThreadCount();
+            }
+
+            const int openErr = avcodec_open2(codecCtx, candidateCodec, nullptr);
+            if (openErr < 0) {
+                char ebuf[128]{};
+                av_strerror(openErr, ebuf, sizeof(ebuf));
+                logWarn("[Video] " + cand.label +
+                        (cand.codecName.empty() ? std::string("") : (" (" + cand.codecName + ")")) +
+                        " avcodec_open2 failed: " + ebuf);
+                if (cand.kind == LinuxDecoderKind::HwDevice) {
+                    closeHw();
+                } else {
+                    closeCodec();
+                }
+                return false;
+            }
+
+            activeLinuxCand = cand;
+            if (cand.kind == LinuxDecoderKind::Software) {
+                setActiveDecoderInfo(false, "SW(" + std::to_string(codecCtx->thread_count) + "T)");
+                logInfo(std::string("[Video] Linux software decoder active: ") +
+                        (isH265 ? "H.265" : "H.264") + " (FF_THREAD_FRAME, threads=" +
+                        std::to_string(codecCtx->thread_count) + ")");
+            } else {
+                setActiveDecoderInfo(true, cand.label);
+                logInfo("[Video] Linux hardware decoder active: " + cand.label +
+                        (cand.codecName.empty() ? std::string("") : (" (" + cand.codecName + ")")));
+            }
+            logInfo(std::string("[Video] ") + (isH265 ? "H.265" : "H.264") + " decoder opened " +
+                    std::to_string(w) + "x" + std::to_string(h));
+            return true;
+        };
+
+        while (linuxCandidateIdx < linuxCandidates.size()) {
+            if (tryOpenLinuxCandidate(linuxCandidates[linuxCandidateIdx])) {
+                return true;
+            }
+            linuxCandidateIdx++;
+        }
+        return false;
+#else
+        closeCodec();
+        const AVCodec* codec = nullptr;
+#if defined(PLATFORM_ANDROID)
         usingAndroidMediaCodec = false;
-        if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec()) {
+        if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec() && envHwDecodeEnabled()) {
             ensureAndroidFFmpegJavaVm();
             codec = avcodec_find_decoder_by_name(isH265 ? "hevc_mediacodec" : "h264_mediacodec");
             usingAndroidMediaCodec = (codec != nullptr);
@@ -764,15 +1015,6 @@ void VideoPipeline::decodeLoop() {
             return false;
         }
         codecCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
-#if defined(PLATFORM_ANDROID)
-        if ((usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) || !usingAndroidMediaCodec) {
-            if (usingAndroidMediaCodec) {
-                codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-            }
-        }
-#else
-        codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-#endif
         codecCtx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL | AV_CODEC_FLAG2_FAST;
         codecCtx->width = w;
         codecCtx->height = h;
@@ -788,6 +1030,7 @@ void VideoPipeline::decodeLoop() {
                 return false;
             }
         }
+        codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
         codecCtx->thread_type = FF_THREAD_FRAME;
         codecCtx->thread_count = 1;
         codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
@@ -795,51 +1038,35 @@ void VideoPipeline::decodeLoop() {
 #elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
         ffmpeg::decoder::resetD3D11State(d3d11State);
         ffmpeg::decoder::prepareD3D11Setup(d3d11State, 0);
-        if (!hwDeviceCtx) {
-            const int err = ffmpeg::decoder::initializeD3D11HardwareDevice(d3d11State, hwDeviceCtx);
-            if (err < 0) {
-                logWarn("[Video] D3D11VA hardware device unavailable; falling back to software H.264");
-                hwDeviceCtx = nullptr;
+        if (!d3d11Failed && envHwDecodeEnabled()) {
+            if (!hwDeviceCtx) {
+                const int err = ffmpeg::decoder::initializeD3D11HardwareDevice(d3d11State, hwDeviceCtx);
+                if (err < 0) {
+                    logWarn("[Video] D3D11VA hardware device unavailable; falling back to software decode");
+                    d3d11Failed = true;
+                    hwDeviceCtx = nullptr;
+                }
             }
+        } else if (hwDeviceCtx) {
+            av_buffer_unref(&hwDeviceCtx);
+            hwDeviceCtx = nullptr;
         }
-        if (hwDeviceCtx) {
+        if (hwDeviceCtx && !d3d11Failed) {
+            codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
             codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
             ffmpeg::decoder::configureD3D11DecoderContext(d3d11State, codecCtx);
             codecCtx->thread_type = FF_THREAD_FRAME;
             codecCtx->thread_count = 1;
         } else {
-            codecCtx->thread_type = FF_THREAD_SLICE;
-            codecCtx->thread_count = 4;
-        }
-#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
-        ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
-        if (viaLinuxHardwareDecoder) {
-            // The V4L2 mem2mem wrapper decodes on the VPU and hands back NV12 in
-            // system memory, which GLVideoRenderer already uploads directly
-            // (it honours frame->linesize through GL_UNPACK_ROW_LENGTH).
-            codecCtx->thread_type = FF_THREAD_SLICE;
-            codecCtx->thread_count = 1;
-            codecCtx->pix_fmt = AV_PIX_FMT_NV12;
-        } else {
-            if (!hwDeviceCtx && !linuxHwFailed) {
-                const int err = ffmpeg::decoder::initializeLinuxHardwareDevice(linuxHwState, codec, hwDeviceCtx);
-                if (err < 0) {
-                    logWarn("[Video] Linux hardware decoding unavailable; falling back to software H.264");
-                    hwDeviceCtx = nullptr;
-                }
-            }
-            if (hwDeviceCtx && !linuxHwFailed) {
-                codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
-                ffmpeg::decoder::configureLinuxDecoderContext(linuxHwState, codecCtx);
-                codecCtx->thread_type = FF_THREAD_FRAME;
-                codecCtx->thread_count = 1;
-            } else {
-                codecCtx->thread_type = FF_THREAD_SLICE;
-                codecCtx->thread_count = 4;
-            }
+            // Software fallback: keep AV_CODEC_FLAG_LOW_DELAY unset so FF_THREAD_FRAME works.
+            codecCtx->thread_type = FF_THREAD_FRAME;
+            codecCtx->thread_count = softwareDecodeThreadCount();
         }
 #elif defined(PLATFORM_ANDROID)
         if (usingAndroidMediaCodec) {
+            if (!androidMediaCodecNoLowDelay) {
+                codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+            }
             if (!curExtradata.empty()) {
                 codecCtx->extradata = static_cast<uint8_t*>(
                     av_mallocz(curExtradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
@@ -873,11 +1100,11 @@ void VideoPipeline::decodeLoop() {
         } else {
             // Software fallback on Android: frame threading scales across cores on 1-slice streams.
             codecCtx->thread_type = FF_THREAD_FRAME;
-            codecCtx->thread_count = 4;
+            codecCtx->thread_count = softwareDecodeThreadCount();
         }
 #else
-        codecCtx->thread_type = FF_THREAD_SLICE;
-        codecCtx->thread_count = 4;
+        codecCtx->thread_type = FF_THREAD_FRAME;
+        codecCtx->thread_count = softwareDecodeThreadCount();
 #endif
 
         const int openErr = avcodec_open2(codecCtx, codec, nullptr);
@@ -887,11 +1114,18 @@ void VideoPipeline::decodeLoop() {
             logError(std::string("[Video] avcodec_open2 failed: ") + ebuf);
             closeCodec();
 #if defined(PLATFORM_ANDROID)
+            if (usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) {
+                logWarn(std::string("[Video] ") + (isH265 ? "hevc_mediacodec" : "h264_mediacodec") +
+                        " open failed with LOW_DELAY; retrying without LOW_DELAY");
+                androidMediaCodecNoLowDelay = true;
+                return openCodec(w, h);
+            }
             if (androidSurfaceDirect && !androidSurfaceFailed) {
-                logWarn("[Video] h264_mediacodec surface (zero-copy) open failed; retrying "
-                        "with ByteBuffer mode");
+                logWarn(std::string("[Video] ") + (isH265 ? "hevc_mediacodec" : "h264_mediacodec") +
+                        " surface (zero-copy) open failed; retrying with ByteBuffer mode");
                 androidSurfaceFailed = true;
                 androidSurfaceDirect = false;
+                androidMediaCodecNoLowDelay = false;
                 ffmpeg::decoder::cleanupAndroidMediaCodecState(androidMediaCodecState);
                 if (hwDeviceCtx) {
                     av_buffer_unref(&hwDeviceCtx);
@@ -899,71 +1133,78 @@ void VideoPipeline::decodeLoop() {
                 }
                 return openCodec(w, h);
             }
-            if (usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) {
-                logWarn("[Video] h264_mediacodec open failed with LOW_DELAY; retrying without LOW_DELAY");
-                androidMediaCodecNoLowDelay = true;
-                return openCodec(w, h);
-            }
             if (usingAndroidMediaCodec && !androidMediaCodecFailed) {
-                logWarn("[Video] h264_mediacodec could not be opened; falling back to software H.264");
+                logWarn(std::string("[Video] ") + (isH265 ? "hevc_mediacodec" : "h264_mediacodec") +
+                        " could not be opened; falling back to software decode");
                 androidMediaCodecFailed = true;
                 usingAndroidMediaCodec = false;
                 return openCodec(w, h);
             }
-#endif
-#if defined(__linux__) && defined(PLATFORM_DESKTOP)
-            if (viaLinuxHardwareDecoder) {
-                logWarn(std::string("[Video] ") + linuxHardwareDecoderName(isH265) +
-                        " could not be opened (no usable /dev/video* node?); "
-                        "falling back to software decode");
-                linuxV4l2Failed = true;
-                return openCodec(w, h);
-            }
-            if (hwDeviceCtx && !linuxHwFailed) {
-                linuxHwFailed = true;
+#elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
+            if (hwDeviceCtx && !d3d11Failed) {
+                logWarn("[Video] D3D11VA avcodec_open2 failed; falling back to software decode");
+                d3d11Failed = true;
                 closeHw();
                 return openCodec(w, h);
             }
 #endif
             return false;
         }
-#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+#if defined(__SWITCH__)
+        setActiveDecoderInfo(true, "NVDEC");
+#elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
         zeroCopyActive = ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
-#endif
-#if defined(__linux__) && defined(PLATFORM_DESKTOP)
-        if (viaLinuxHardwareDecoder) {
-            logInfo(std::string("[Video] V4L2 hardware decoder active: ") +
-                    linuxHardwareDecoderName(isH265));
+        d3d11LabelResolved = false;
+        if (hwDeviceCtx && !d3d11Failed) {
+            setActiveDecoderInfo(true, zeroCopyActive ? "D3D11" : "D3D11(Copy)");
+        } else {
+            setActiveDecoderInfo(false, "SW(" + std::to_string(codecCtx->thread_count) + "T)");
         }
 #elif defined(PLATFORM_ANDROID)
         if (usingAndroidMediaCodec) {
             if (androidSurfaceDirect) {
-                logInfo(std::string("[Video] Android hardware decoder active: h264_mediacodec/"
-                                    "hevc_mediacodec picked ") +
+                logInfo(std::string("[Video] Android hardware decoder active: ") +
                         (isH265 ? "hevc_mediacodec (Surface zero-copy)" : "h264_mediacodec (Surface zero-copy)"));
             } else {
                 logInfo(std::string("[Video] Android hardware decoder active: ") +
                         (isH265 ? "hevc_mediacodec (ByteBuffer)" : "h264_mediacodec (ByteBuffer)"));
             }
+            setActiveDecoderInfo(true, androidSurfaceDirect ? "MediaCodec(Surface)" : "MediaCodec(Buf)");
         } else {
             logInfo(std::string("[Video] Android software decoder active: ") +
-                    (isH265 ? "HEVC (FF_THREAD_FRAME, threads=4)" : "H.264 (FF_THREAD_FRAME, threads=4)"));
+                    (isH265 ? "HEVC" : "H.264") + " (FF_THREAD_FRAME, threads=" +
+                    std::to_string(codecCtx->thread_count) + ")");
+            setActiveDecoderInfo(false, "SW(" + std::to_string(codecCtx->thread_count) + "T)");
         }
         m_androidSurfaceDirect.store(androidSurfaceDirect, std::memory_order_relaxed);
+#else
+        setActiveDecoderInfo(false, "SW(" + std::to_string(codecCtx->thread_count) + "T)");
 #endif
         logInfo(std::string("[Video] ") + (isH265 ? "H.265" : "H.264") + " decoder opened " +
                 std::to_string(w) + "x" + std::to_string(h));
         return true;
+#endif
     };
 
     while (m_running.load()) {
         FrameItem item;
         {
             std::unique_lock lock(m_queueMu);
-            m_queueCv.wait(lock, [this]() { return !m_running.load() || !m_frameQueue.empty(); });
+            m_queueCv.wait(lock, [this]() {
+                return !m_running.load() || !m_frameQueue.empty() ||
+                       m_androidReopenHw.load(std::memory_order_relaxed);
+            });
             if (!m_running.load()) break;
-            item = std::move(m_frameQueue.front());
-            m_frameQueue.pop_front();
+            if (!m_frameQueue.empty()) {
+                item = std::move(m_frameQueue.front());
+                m_frameQueue.pop_front();
+            }
+        }
+        if (m_androidReopenHw.exchange(false, std::memory_order_relaxed)) {
+            closeHw();
+        }
+        if (item.annexb.empty()) {
+            continue;
         }
 
         bool needKeyNow = false;
@@ -977,6 +1218,9 @@ void VideoPipeline::decodeLoop() {
         }
 
         const bool isH265Frame = (this->codec() == VideoCodec::H265);
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        ensureLinuxCandidates(isH265Frame);
+#endif
         std::vector<uint8_t> sps;
         // H.265 dimension parsing is intentionally not implemented: the decoder
         // reads VPS/SPS itself and the pipeline falls back to the negotiated
@@ -1003,6 +1247,17 @@ void VideoPipeline::decodeLoop() {
         }
 
         if (!codecCtx) {
+#if defined(PLATFORM_ANDROID)
+            if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec() && envHwDecodeEnabled() &&
+                curExtradata.empty() && androidWaitParamFrames < 60) {
+                if (androidWaitParamFrames == 0) {
+                    logInfo("[Video] Android MediaCodec waiting for SPS/PPS extradata before opening");
+                    requestRecoveryKeyFrame("awaiting Android MediaCodec extradata");
+                }
+                ++androidWaitParamFrames;
+                continue;
+            }
+#endif
             int initW = m_width.load() > 0 ? m_width.load() : 1280;
             int initH = m_height.load() > 0 ? m_height.load() : 720;
             if (hasSps) {
@@ -1053,18 +1308,24 @@ void VideoPipeline::decodeLoop() {
                     AVFrameHolder::instance().recycleWriteFrame(frame);
                     return r;
                 }
-#if defined(PLATFORM_ANDROID)
-                // Surface (zero-copy) mode: MediaCodec already composited this
-                // frame into the platform surface, so there are no CPU pixels to
-                // hand to the GL uploader — just return the slot to the pool.
-                if (androidSurfaceDirect && frame->format == AV_PIX_FMT_MEDIACODEC) {
-                    if (frame->width > 0 && frame->height > 0) {
-                        m_width.store(frame->width);
-                        m_height.store(frame->height);
-                    }
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+                if (activeLinuxCand.kind == LinuxDecoderKind::HwDevice &&
+                    linuxHwState.softwareFallbackSelected) {
+                    logWarn("[Video] Linux " + activeLinuxCand.label +
+                            " fell back to single-thread software format; switching to next candidate");
                     AVFrameHolder::instance().recycleWriteFrame(frame);
-                    outCount++;
-                    continue;
+                    linuxRuntimeFallbackNeeded = true;
+                    return AVERROR(ENOSYS);
+                }
+#endif
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+                const bool frameWasD3D11Hw = (frame->format == AV_PIX_FMT_D3D11 && frame->hw_frames_ctx != nullptr);
+                if (hwDeviceCtx && !d3d11Failed && !frameWasD3D11Hw) {
+                    logWarn("[Video] D3D11VA fell back to single-thread software format; reopening multi-threaded software decoder");
+                    AVFrameHolder::instance().recycleWriteFrame(frame);
+                    d3d11Failed = true;
+                    d3d11RuntimeFallbackNeeded = true;
+                    return AVERROR(ENOSYS);
                 }
 #endif
 #if !defined(__SWITCH__)
@@ -1072,6 +1333,8 @@ void VideoPipeline::decodeLoop() {
                 if (frame->hw_frames_ctx != nullptr) {
 #if defined(_WIN32) && defined(USE_D3D11_RENDERER)
                     needsCpuTransfer = !ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+#elif defined(PLATFORM_ANDROID)
+                    needsCpuTransfer = (frame->format != AV_PIX_FMT_MEDIACODEC);
 #else
                     needsCpuTransfer = true;
 #endif
@@ -1085,16 +1348,52 @@ void VideoPipeline::decodeLoop() {
                     if (txErr >= 0) {
                         txErr = av_hwframe_transfer_data(hwTransferScratch, frame, 0);
                     }
+                    if (txErr < 0) {
+                        AVFrameHolder::instance().recycleWriteFrame(frame);
+                        linuxRuntimeFallbackNeeded = true;
+                        return txErr;
+                    }
 #else
                     txErr = av_hwframe_transfer_data(hwTransferScratch, frame, 0);
-#endif
                     if (txErr < 0) {
                         AVFrameHolder::instance().recycleWriteFrame(frame);
                         return txErr;
                     }
+#endif
                     av_frame_copy_props(hwTransferScratch, frame);
                     av_frame_unref(frame);
                     av_frame_move_ref(frame, hwTransferScratch);
+                }
+#endif
+#if defined(_WIN32) && defined(USE_D3D11_RENDERER)
+                if (!d3d11LabelResolved) {
+                    d3d11LabelResolved = true;
+                    zeroCopyActive = ffmpeg::decoder::useD3D11ZeroCopyHolder(d3d11State);
+                    if (frameWasD3D11Hw) {
+                        setActiveDecoderInfo(true, zeroCopyActive ? "D3D11" : "D3D11(Copy)");
+                    } else {
+                        setActiveDecoderInfo(false, "SW(" + std::to_string(codecCtx->thread_count) + "T)");
+                    }
+                }
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+                if (frame->format != AV_PIX_FMT_NV12 &&
+                    frame->format != AV_PIX_FMT_YUV420P &&
+                    frame->format != AV_PIX_FMT_P010) {
+                    const char* fmtName = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame->format));
+                    logWarn(std::string("[Video] Linux decoder output unsupported pixel format: ") +
+                            (fmtName ? fmtName : std::to_string(frame->format)));
+                    AVFrameHolder::instance().recycleWriteFrame(frame);
+                    linuxRuntimeFallbackNeeded = true;
+                    return AVERROR(ENOSYS);
+                }
+#elif defined(PLATFORM_ANDROID)
+                if (androidSurfaceDirect && frame->format == AV_PIX_FMT_MEDIACODEC) {
+                    if (frame->width > 0 && frame->height > 0 &&
+                        (frame->width != lastAndroidSurfaceW || frame->height != lastAndroidSurfaceH)) {
+                        lastAndroidSurfaceW = frame->width;
+                        lastAndroidSurfaceH = frame->height;
+                        ffmpeg::decoder::updateAndroidMediaCodecSurfaceSize(frame->width, frame->height);
+                    }
                 }
 #endif
                 if (frame->width > 0 && frame->height > 0) {
@@ -1125,6 +1424,38 @@ void VideoPipeline::decodeLoop() {
                 decodeErr = true;
             }
         }
+
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if (linuxRuntimeFallbackNeeded && linuxCandidateIdx + 1 < linuxCandidates.size()) {
+            logWarn("[Video] Linux decoder '" + activeLinuxCand.label +
+                    "' failed at runtime; advancing to next candidate");
+            linuxCandidateIdx++;
+            linuxRuntimeFallbackNeeded = false;
+            linuxHwRebuilds = 0;
+            closeHw();
+            m_decoderResets.fetch_add(1);
+            {
+                std::lock_guard rtpLock(m_rtpMu);
+                m_depack.markLoss();
+                m_depack265.markLoss();
+            }
+            requestRecoveryKeyFrame("Linux HW decoder fallback");
+            continue;
+        }
+#elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
+        if (d3d11RuntimeFallbackNeeded) {
+            d3d11RuntimeFallbackNeeded = false;
+            closeHw();
+            m_decoderResets.fetch_add(1);
+            {
+                std::lock_guard rtpLock(m_rtpMu);
+                m_depack.markLoss();
+                m_depack265.markLoss();
+            }
+            requestRecoveryKeyFrame("D3D11VA runtime fallback");
+            continue;
+        }
+#endif
 
         const int totalOut = std::max(0, drained) + std::max(0, drained2);
         if (decodeErr) {
@@ -1168,13 +1499,51 @@ void VideoPipeline::decodeLoop() {
         } else if (act == SelfHealPolicy::WatchdogAction::RebuildAndRequestKey) {
             logError("[NVDEC] rebuilding hardware decoder & requesting IDR after repeated failure");
 #if defined(PLATFORM_ANDROID)
-            if (usingAndroidMediaCodec && !m_firstFrameFired.load()) {
-                logWarn("[Video] h264_mediacodec failed before first frame; switching to software H.264");
+            if (androidSurfaceDirect && !m_firstFrameFired.load()) {
+                logWarn(std::string("[Video] ") +
+                        (isH265Frame ? "hevc_mediacodec" : "h264_mediacodec") +
+                        " Surface failed before first frame; falling back to ByteBuffer mode");
+                androidSurfaceFailed = true;
+                androidSurfaceDirect = false;
+                androidMediaCodecNoLowDelay = false;
+                closeHw();
+            } else if (usingAndroidMediaCodec && !m_firstFrameFired.load()) {
+                logWarn(std::string("[Video] ") +
+                        (isH265Frame ? "hevc_mediacodec" : "h264_mediacodec") +
+                        " failed before first frame; switching to software " +
+                        (isH265Frame ? "H.265" : "H.264"));
                 androidMediaCodecFailed = true;
                 usingAndroidMediaCodec = false;
+                closeHw();
+            } else {
+                closeCodec();
             }
-#endif
+#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
+            if (linuxCandidateIdx + 1 < linuxCandidates.size()) {
+                linuxHwRebuilds++;
+                if (!m_firstFrameFired.load() || linuxHwRebuilds >= 2) {
+                    logWarn("[Video] Linux decoder '" + activeLinuxCand.label +
+                            "' failed repeatedly; advancing to next candidate");
+                    linuxCandidateIdx++;
+                    linuxHwRebuilds = 0;
+                    closeHw();
+                } else {
+                    closeCodec();
+                }
+            } else {
+                closeCodec();
+            }
+#elif defined(_WIN32) && defined(USE_D3D11_RENDERER)
+            if (hwDeviceCtx && !d3d11Failed && !m_firstFrameFired.load()) {
+                logWarn("[Video] D3D11VA failed before first frame; falling back to software decode");
+                d3d11Failed = true;
+                closeHw();
+            } else {
+                closeCodec();
+            }
+#else
             closeCodec();
+#endif
             m_decoderResets.fetch_add(1);
             {
                 std::lock_guard rtpLock(m_rtpMu);

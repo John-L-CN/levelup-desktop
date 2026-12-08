@@ -248,6 +248,17 @@ int initializeAndroidMediaCodecHardwareDevice(AndroidMediaCodecState& state,
     return 0;
 }
 
+void updateAndroidMediaCodecSurfaceSize(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (env == nullptr) {
+        return;
+    }
+    callSurfaceSizeUpdate(env, width, height);
+}
+
 void cleanupAndroidMediaCodecState(AndroidMediaCodecState& state) {
     if (state.surfaceGlobalRef == nullptr) {
         return;

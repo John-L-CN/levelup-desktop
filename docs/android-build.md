@@ -83,7 +83,7 @@ unzip -p <apk> lib/arm64-v8a/libMoonlight.so | strings | grep -c -E 'ytcx|union/
 | 屏幕方向 | `android:screenOrientation="sensorLandscape"`；`configChanges` 已含 `orientation\|screenSize`，旋转不重建 Activity |
 | 无触摸设备 | `android.hardware.touchscreen` / `android.hardware.gamepad` / `android.software.leanback` 全部 `required="false"`，没有触摸屏的盒子也能安装 |
 | 遥控器映射 | 遥控器发的是 Android keycode，SDL3 转成 scancode 后由 Borealis 消费：`DPAD_UP/DOWN/LEFT/RIGHT → 方向键`、`DPAD_CENTER → SDL_SCANCODE_RETURN → 确认`、`BACK / ESCAPE → 返回`、`MENU → X`。因此遥控器无需额外适配 |
-| 硬解 | LevelUp 串流链路走 `video_pipeline` 的 `h264_mediacodec`，默认 **MediaCodec Surface 零拷贝**：解码帧由 `PlatformUtils` 装的 SurfaceView 直接呈现，不过 CPU；拿不到 Surface 时自动回退 ByteBuffer 模式（VPU 解出 NV12 → GL 上传）。用 `config.json` 的 `android_surface_direct: false` 或环境变量 `LEVELUP_ANDROID_SURFACE=0` 可强制回退 |
+| 硬解 | LevelUp 串流链路走 `video_pipeline` 的 `h264_mediacodec` / `hevc_mediacodec`，默认 **MediaCodec Surface 零拷贝**：`video_pipeline` 将 `AV_PIX_FMT_MEDIACODEC` 帧推入 `AVFrameHolder`，由 `AndroidMediaCodecVideoRenderer` 调用 `av_mediacodec_release_buffer(buffer, 1)` 直接渲染到 `PlatformUtils` 安装的 `SurfaceView`；拿不到 Surface 或开启失败时自动回退 ByteBuffer 模式（VPU 解出 NV12 → GL 上传），再失败则回退多线程 `FF_THREAD_FRAME` 软解。用 `config.json` 的 `android_surface_direct: false` 或环境变量 `LEVELUP_ANDROID_SURFACE=0` 可强制回退 |
 
 侧载方式（电视上一般没有 Play 商店）：
 
