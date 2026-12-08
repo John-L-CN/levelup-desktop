@@ -4,6 +4,22 @@ plugins {
 
 def buildWithCMake = project.hasProperty('BUILD_WITH_CMAKE');
 
+// 版本号唯一来源：仓库根 CMakeLists.txt 的 LEVELUP_VERSION（必须与对外发布的 git tag 对齐）。
+// 以前这里写死 versionName "0.4.13" / versionCode 3，APK 装到机器上显示的还是老版本号。
+def levelupVersion = "0.0.0"
+def levelupRootCmake = new File(project.projectDir, "../../../../CMakeLists.txt")
+if (levelupRootCmake.exists()) {
+    def versionMatch = levelupRootCmake.text =~ /set\(LEVELUP_VERSION\s+"([^"]+)"\)/
+    if (versionMatch.find()) {
+        levelupVersion = versionMatch.group(1)
+    }
+}
+def levelupVersionParts = levelupVersion.tokenize('.')
+def levelupVersionCode = levelupVersionParts.size() >= 3
+        ? levelupVersionParts[0].toInteger() * 10000 + levelupVersionParts[1].toInteger() * 100 +
+          levelupVersionParts[2].toInteger()
+        : 1
+
 // vcpkg dependencies are built per ABI by scripts/build-android-apk.ps1 (or a
 // manual `vcpkg install`). The install root is selected in app/jni/CMakeLists.txt
 // because Gradle passes one shared argument list to every ABI.
@@ -19,8 +35,8 @@ android {
         applicationId "ru.xitrix.Moonlight"
         minSdkVersion 21
         targetSdkVersion 35
-        versionCode 3
-        versionName "0.4.13"
+        versionCode levelupVersionCode
+        versionName levelupVersion
         externalNativeBuild {
             ndkBuild {
                 arguments "APP_PLATFORM=android-21"
