@@ -110,6 +110,9 @@ python scripts/ci/publish_release.py --tag v0.2.0 --apply
   - 高 DPI 设备（Android 平板 / 系统缩放把 `windowScale` 拉高、逻辑宽度被压窄的机器）额外按 **物理像素**兜底：卡片物理宽度超过 420 px 就继续加列，2560×1600 的平板不会再只排 2 张巨卡。
   - 行数同样按可用高度自适应：720p 掌机仍是 4 行（观感不变），竖屏平板 / 超高屏会自动多排几行；PC 大屏（1920×1080 / 4K）从 5 列提升到 7~9 列。
   - 新增 `tests/test_lobby_grid_layout.cpp`：对掌机 / 底座 / PC / 4K / 平板横竖屏 / 极小屏共 2400 组尺寸做「铺满一行 + 列数 + 行数 + 卡宽」不变式校验；大厅日志新增 `cols / rows / perPage / availW / gridW / fill / window / content / scale` 便于定位各平台实际取值。
+- **修复通知胶囊跑到屏幕中间**：
+  - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
+  - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
 
 #### v0.4.15（2026-12-08，**正式版 / stable**）
 
