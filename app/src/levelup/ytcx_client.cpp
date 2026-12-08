@@ -481,7 +481,7 @@ bool curlGetText(const std::string& url,
 // 设备档案（CGReqLaunchGame.deviceInfo → protobuf field 7）：四代底子 + 官方统计标识。
 // 官方 lp-sdk 在这里报的是「设备本体」字段（Build.* + DisplayMetrics），不是本次编码尺寸；
 // 实际编码分辨率仍由 streamInfo.desiredWidth/desiredHeight 决定，二者互不影响。
-// model/device = daxiaswitch、manufacturer/product/board = Nintendo 为官方指定统计值；
+// model = dxlinuxtv（本客户端机型标识）、manufacturer/product/board = Nintendo 为官方指定统计值；
 // 其余（brand/cpu/hardware/屏幕/系统版本）沿用真机 TB322FC 实测值
 // （见 .devdocs/DEVICE_MODEL_SPOOF.md）。
 std::string buildDeviceInfoJson(int width, int height) {
@@ -493,7 +493,7 @@ std::string buildDeviceInfoJson(int width, int height) {
         {"cpu", "arm64-v8a"},
         {"hardware", "qcom"},
         {"manufacturer", "Nintendo"},
-        {"model", "daxiaswitch"},
+        {"model", "dxlinuxtv"},
         {"network", "Wifi"},
         {"os_version", "16"},
         {"produt", "Nintendo"},
