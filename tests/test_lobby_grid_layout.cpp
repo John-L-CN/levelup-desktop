@@ -277,7 +277,37 @@ int main() {
         std::printf("[ ok ] 全尺寸扫描 %d 组（铺满 / 列数 / 行数 / 卡宽 全部通过）\n", sweep);
     }
 
-    // 14) 分类标签栏横向滚动：小窗口下把选中标签滚到可视区中间
+    // 14) 桌面 Windows / Linux：auto UI 缩放把逻辑宽压在 ~1280（1080p→1.5x、
+    //     1440p→2.0x、4K→2.5x），光看逻辑宽永远是 5 列 → 表现成「整体放大」。
+    //     桌面改用更紧的物理卡宽上限（300px）后，列数必须按物理分辨率增长。
+    {
+        auto desktop = [&](const char* name, float physW, float physH, float scale,
+                           size_t minCols, size_t maxCols) {
+            LobbyLayoutInput in;
+            in.windowW = physW;
+            in.windowH = physH;
+            in.windowScale = scale;
+            in.contentW = std::ceil(physW / scale);
+            in.contentH = std::ceil(physH / scale);
+            in.maxCardPhysW = levelup::ui::kLobbyDesktopMaxCardPhysW;
+            expectGrid(name, in, minCols, maxCols, 4);
+        };
+        desktop("Windows 1080p (auto 1.5x)", 1920.0f, 1080.0f, 1.5f, 6, 7);
+        desktop("Windows 1440p (auto 2.0x)", 2560.0f, 1440.0f, 2.0f, 8, 9);
+        desktop("Windows 4K (auto 2.5x)", 3840.0f, 2160.0f, 2.5f, 10, 11);
+
+        // 同一组物理尺寸 + 掌机上限（420px）时仍是 5 列：Switch 底座观感不受影响
+        LobbyLayoutInput dock;
+        dock.windowW = 1920.0f;
+        dock.windowH = 1080.0f;
+        dock.windowScale = 1.5f;
+        dock.contentW = 1280.0f;
+        dock.contentH = 720.0f;
+        dock.maxCardPhysW = levelup::ui::kLobbyMaxCardPhysW;
+        expectGrid("Switch 底座上限口径 1080p", dock, 5, 5, 4);
+    }
+
+    // 15) 分类标签栏横向滚动：小窗口下把选中标签滚到可视区中间
     {
         auto report = [](bool ok, const char* name, float got, float want) {
             if (!ok) {

@@ -328,6 +328,10 @@ constexpr float kDetailCoverHeight = 264.0f;
 /// 把 Borealis 的当前显示参数喂给纯逻辑布局函数（app/src/levelup/ui/lobby_grid_layout.hpp）。
 /// 列数 / 卡宽 / 行数都不再写死断点：由「可用逻辑宽度 ÷ 期望卡宽」算列，
 /// 再按物理像素兜底（高 DPI 平板不能只排 2 张巨卡），卡片宽度反算成正好铺满一行。
+///
+/// 桌面端（Windows / Linux / macOS）的 auto UI 缩放会把逻辑宽压在 ~1280，
+/// 光看逻辑宽永远是 5 列 → 「大屏只是整体放大」。所以桌面传更紧的物理卡宽上限
+/// （300px），让 1080p / 1440p / 4K 分别排 6 / 8 / 10 列；掌机与 Android 沿用 420px。
 LobbyLayoutMetrics computeLobbyLayoutMetrics() {
     LobbyLayoutInput in;
     in.contentW = brls::Application::contentWidth;
@@ -335,6 +339,11 @@ LobbyLayoutMetrics computeLobbyLayoutMetrics() {
     in.windowW = static_cast<float>(brls::Application::windowWidth);
     in.windowH = static_cast<float>(brls::Application::windowHeight);
     in.windowScale = brls::Application::windowScale;
+#if defined(__SWITCH__) || defined(PLATFORM_ANDROID)
+    in.maxCardPhysW = kLobbyMaxCardPhysW;
+#else
+    in.maxCardPhysW = kLobbyDesktopMaxCardPhysW;
+#endif
     return levelup::ui::computeLobbyLayoutMetrics(in);
 }
 
