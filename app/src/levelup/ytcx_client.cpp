@@ -4,6 +4,8 @@
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
 
+#include "Settings.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -516,7 +518,7 @@ std::string buildStreamInfoJson(int width,
         {"desiredHeight", height},
         {"decoderHeightLimited", 2160},
         {"maxFps", maxFps},
-        {"clientSupportHevc", 0},
+        {"clientSupportHevc", Settings::instance().use_hevc() ? 1 : 0},
         {"videoLevel", videoLevel},
         {"withHWCursor", 0},
         {"sdkVersion", kUnionSDKVersion},
@@ -1083,7 +1085,7 @@ std::string buildEdgeLaunchBodyJson(const EdgeLaunchParams& p) {
         {"decoderHeightLimited", 2160},
         {"maxFps", p.maxFps},
         {"gamescreen", "landscape"},
-        {"clientSupportHevc", 0},
+        {"clientSupportHevc", Settings::instance().use_hevc() ? 1 : 0},
         {"withHWCursor", 0},
         {"clientType", "switch-handheld"},
         {"forceAudioDataChannel", 0},

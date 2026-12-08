@@ -5,6 +5,8 @@
 #include "levelup/h264_depacketizer.hpp"
 #include "levelup/log.hpp"
 
+#include "Settings.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -1895,7 +1897,7 @@ bool RtcSession::start(int timeoutMs, std::string* errOut, const std::atomic<boo
         {"cSessionId", m_impl->cfg.cSessionId},
         {"token", ""},
         {"disableEncryption", false},
-        {"clientSupportHevc", 0},
+        {"clientSupportHevc", Settings::instance().use_hevc() ? 1 : 0},
     };
     m_impl->joinPayload = joinMsg.dump();
     if (!m_impl->sendJoinPayload()) {

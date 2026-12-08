@@ -69,8 +69,23 @@ std::vector<uint8_t> extractAnnexBH264ParamSets(const uint8_t* data, size_t len)
     return extradata;
 }
 
-bool shouldUseAndroidMediaCodec() {
-    const char* env = std::getenv("LEVELUP_ANDROID_MEDIACODEC");
+/// H.265 counterpart: VPS(32) / SPS(33) / PPS(34) in Annex-B, used as
+/// MediaCodec extradata for hevc_mediacodec.
+std::vector<uint8_t> extractAnnexBH265ParamSets(const uint8_t* data, size_t len) {
+    std::vector<uint8_t> extradata;
+    levelup::video::forEachH265AnnexBNalu(
+        data, len, [&](uint8_t nalType, const uint8_t* nalu, size_t naluLen) {
+            if ((nalType == 32 || nalType == 33 || nalType == 34) && naluLen > 0) {
+                static constexpr uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+                extradata.insert(extradata.end(), kStartCode, kStartCode + 4);
+                extradata.insert(extradata.end(), nalu, nalu + naluLen);
+            }
+            return true;
+        });
+    return extradata;
+}
+
+bool shouldUseAndroidMediaCodec() {    const char* env = std::getenv("LEVELUP_ANDROID_MEDIACODEC");
     if (env != nullptr && env[0] != '\0') {
         const char c = env[0];
         return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
@@ -110,7 +125,20 @@ namespace {
 //
 //   LEVELUP_H264_DECODER=<name>   force a specific hardware decoder (h264_rkmpp, ...)
 //   LEVELUP_H264_V4L2M2M=0        opt out of the ARM default
-const char* linuxHardwareDecoderName() {
+const char* linuxHardwareDecoderName(bool wantHevc) {
+    if (wantHevc) {
+        const char* forcedHevc = std::getenv("LEVELUP_HEVC_DECODER");
+        if (forcedHevc != nullptr && forcedHevc[0] != '\0') {
+            return forcedHevc;
+        }
+        // Keep the legacy override usable for HEVC too, so one knob can pin any
+        // vendor wrapper (hevc_rkmpp, hevc_v4l2m2m, ...).
+        const char* legacy = std::getenv("LEVELUP_H264_DECODER");
+        if (legacy != nullptr && legacy[0] != '\0' && std::strstr(legacy, "hevc") != nullptr) {
+            return legacy;
+        }
+        return "hevc_v4l2m2m";
+    }
     const char* forced = std::getenv("LEVELUP_H264_DECODER");
     if (forced != nullptr && forced[0] != '\0') {
         return forced;
@@ -238,6 +266,7 @@ void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
     m_height.store(initialHeight);
     m_firstFrameFired.store(false);
     m_depack.reset();
+    m_depack265.reset();
     {
         std::lock_guard lock(m_rtpMu);
         m_reorder.reset();
@@ -337,6 +366,7 @@ void VideoPipeline::setPaused(bool paused) {
         {
             std::lock_guard lock(m_rtpMu);
             m_depack.reset();
+            m_depack265.reset();
             m_reorder.reset();
             m_paramPrefix.clear();
         }
@@ -365,6 +395,16 @@ void VideoPipeline::onTransportLoss(int64_t lossDelta) {
     }
 }
 
+void VideoPipeline::setCodec(VideoCodec codec) {
+    m_codec.store(static_cast<int>(codec), std::memory_order_relaxed);
+    m_depack.reset();
+    m_depack265.reset();
+    const char* name = (codec == VideoCodec::H265) ? "H.265" : "H.264";
+    if (m_running.load()) {
+        logInfo(std::string("[Video] RTP codec set to ") + name);
+    }
+}
+
 void VideoPipeline::pushRtp(uint16_t seq,
                             uint8_t pt,
                             const uint8_t* payload,
@@ -382,14 +422,34 @@ void VideoPipeline::pushRtp(uint16_t seq,
         return;
     }
 
+    // One-shot safety net: the cloud only encodes HEVC when the capability report
+    // asked for it, but an older edge may still send H.264. A SPAP-A / FU-A
+    // header is unambiguous, so downgrade instead of mis-parsing every packet.
+    if (m_codecDetectPending.exchange(false) && payload != nullptr && len >= 2) {
+        const uint8_t h264Type = static_cast<uint8_t>(payload[0] & 0x1FU);
+        if (codec() == VideoCodec::H265 && (h264Type == 24 || h264Type == 28)) {
+            logWarn("[Video] HEVC requested but the track is H.264 (STAP-A/FU-A); staying on H.264");
+            setCodec(VideoCodec::H264);
+        } else if (codec() == VideoCodec::H265 && h265LooksLikeRtpPayload(payload, len)) {
+            logInfo("[Video] H.265 RTP track confirmed (AP/FU layout)");
+        }
+    }
+
     ReorderCallbacks rcb;
     rcb.deliver = [this](const uint8_t* pl, size_t plen, bool m, uint32_t rts, uint16_t rseq, uint8_t) {
-        m_depack.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
-            onDepacked(std::move(df));
-        });
+        if (codec() == VideoCodec::H265) {
+            m_depack265.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
+                onDepacked(std::move(df));
+            });
+        } else {
+            m_depack.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
+                onDepacked(std::move(df));
+            });
+        }
     };
     rcb.onGap = [this](const std::string& reason, uint16_t) {
         m_depack.markLoss();
+        m_depack265.markLoss();
         requestRecoveryKeyFrame(reason);
     };
     rcb.onNackNeeded = [this](const std::vector<uint16_t>& missingSeqs) {
@@ -420,7 +480,10 @@ void VideoPipeline::onDepacked(DepackedFrame&& df) {
         return;
     }
 
-    if (!hasVclNalu(df.annexb.data(), df.annexb.size())) {
+    const bool hasVcl = (codec() == VideoCodec::H265)
+                            ? h265HasVclNalu(df.annexb.data(), df.annexb.size())
+                            : hasVclNalu(df.annexb.data(), df.annexb.size());
+    if (!hasVcl) {
         // Standalone SPS/PPS/SEI access unit: prepend to the next VCL frame rather than feeding alone
         m_paramPrefix = std::move(df.annexb);
         return;
@@ -662,11 +725,12 @@ void VideoPipeline::decodeLoop() {
 
     std::function<bool(int, int)> openCodec = [&](int w, int h) -> bool {
         closeCodec();
+        const bool isH265 = (this->codec() == VideoCodec::H265);
         const AVCodec* codec = nullptr;
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
         bool viaLinuxHardwareDecoder = false;
         if (!linuxV4l2Failed && linuxHardwareDecoderWanted()) {
-            const char* hwDecoderName = linuxHardwareDecoderName();
+            const char* hwDecoderName = linuxHardwareDecoderName(isH265);
             codec = avcodec_find_decoder_by_name(hwDecoderName);
             viaLinuxHardwareDecoder = (codec != nullptr);
             if (!viaLinuxHardwareDecoder) {
@@ -678,19 +742,21 @@ void VideoPipeline::decodeLoop() {
         usingAndroidMediaCodec = false;
         if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec()) {
             ensureAndroidFFmpegJavaVm();
-            codec = avcodec_find_decoder_by_name("h264_mediacodec");
+            codec = avcodec_find_decoder_by_name(isH265 ? "hevc_mediacodec" : "h264_mediacodec");
             usingAndroidMediaCodec = (codec != nullptr);
             if (!usingAndroidMediaCodec) {
-                logWarn("[Video] h264_mediacodec is not present in this FFmpeg build; falling back to software H.264");
+                logWarn(isH265 ? "[Video] hevc_mediacodec is not present in this FFmpeg build; falling back to software HEVC"
+                               : "[Video] h264_mediacodec is not present in this FFmpeg build; falling back to software H.264");
                 androidMediaCodecFailed = true;
             }
         }
 #endif
         if (codec == nullptr) {
-            codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+            codec = avcodec_find_decoder(isH265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
         }
         if (!codec) {
-            logError("[Video] AV_CODEC_ID_H264 decoder not found");
+            logError(isH265 ? "[Video] AV_CODEC_ID_HEVC decoder not found"
+                            : "[Video] AV_CODEC_ID_H264 decoder not found");
             return false;
         }
         codecCtx = avcodec_alloc_context3(codec);
@@ -847,9 +913,9 @@ void VideoPipeline::decodeLoop() {
 #endif
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
             if (viaLinuxHardwareDecoder) {
-                logWarn(std::string("[Video] ") + linuxHardwareDecoderName() +
-                        " could not be opened (no usable /dev/video* H.264 node?); "
-                        "falling back to software H.264");
+                logWarn(std::string("[Video] ") + linuxHardwareDecoderName(isH265) +
+                        " could not be opened (no usable /dev/video* node?); "
+                        "falling back to software decode");
                 linuxV4l2Failed = true;
                 return openCodec(w, h);
             }
@@ -866,24 +932,27 @@ void VideoPipeline::decodeLoop() {
 #endif
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
         if (viaLinuxHardwareDecoder) {
-            logInfo(std::string("[Video] V4L2 hardware H.264 decoder active: ") +
-                    linuxHardwareDecoderName());
+            logInfo(std::string("[Video] V4L2 hardware decoder active: ") +
+                    linuxHardwareDecoderName(isH265));
         }
 #elif defined(PLATFORM_ANDROID)
         if (usingAndroidMediaCodec) {
             if (androidSurfaceDirect) {
-                logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec "
-                        "(Surface zero-copy)");
+                logInfo(std::string("[Video] Android hardware decoder active: h264_mediacodec/"
+                                    "hevc_mediacodec picked ") +
+                        (isH265 ? "hevc_mediacodec (Surface zero-copy)" : "h264_mediacodec (Surface zero-copy)"));
             } else {
-                logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec "
-                        "(ByteBuffer)");
+                logInfo(std::string("[Video] Android hardware decoder active: ") +
+                        (isH265 ? "hevc_mediacodec (ByteBuffer)" : "h264_mediacodec (ByteBuffer)"));
             }
         } else {
-            logInfo("[Video] Android software H.264 decoder active (FF_THREAD_FRAME, threads=4)");
+            logInfo(std::string("[Video] Android software decoder active: ") +
+                    (isH265 ? "HEVC (FF_THREAD_FRAME, threads=4)" : "H.264 (FF_THREAD_FRAME, threads=4)"));
         }
         m_androidSurfaceDirect.store(androidSurfaceDirect, std::memory_order_relaxed);
 #endif
-        logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
+        logInfo(std::string("[Video] ") + (isH265 ? "H.265" : "H.264") + " decoder opened " +
+                std::to_string(w) + "x" + std::to_string(h));
         return true;
     };
 
@@ -907,10 +976,20 @@ void VideoPipeline::decodeLoop() {
             continue;
         }
 
+        const bool isH265Frame = (this->codec() == VideoCodec::H265);
         std::vector<uint8_t> sps;
-        const bool hasSps = findFirstSpsNalu(item.annexb.data(), item.annexb.size(), sps);
+        // H.265 dimension parsing is intentionally not implemented: the decoder
+        // reads VPS/SPS itself and the pipeline falls back to the negotiated
+        // resolution, so only H.264 drives the SPS-change reopen path.
+        const bool hasSps = !isH265Frame &&
+                            findFirstSpsNalu(item.annexb.data(), item.annexb.size(), sps);
 #if defined(PLATFORM_ANDROID)
-        if (hasSps) {
+        if (isH265Frame) {
+            auto paramSets = extractAnnexBH265ParamSets(item.annexb.data(), item.annexb.size());
+            if (!paramSets.empty()) {
+                curExtradata = std::move(paramSets);
+            }
+        } else if (hasSps) {
             auto paramSets = extractAnnexBH264ParamSets(item.annexb.data(), item.annexb.size());
             if (!paramSets.empty()) {
                 curExtradata = std::move(paramSets);
@@ -1083,6 +1162,7 @@ void VideoPipeline::decodeLoop() {
             {
                 std::lock_guard rtpLock(m_rtpMu);
                 m_depack.markLoss();
+                m_depack265.markLoss();
             }
             triggerKeyFrameRequest();
         } else if (act == SelfHealPolicy::WatchdogAction::RebuildAndRequestKey) {
@@ -1099,6 +1179,7 @@ void VideoPipeline::decodeLoop() {
             {
                 std::lock_guard rtpLock(m_rtpMu);
                 m_depack.markLoss();
+                m_depack265.markLoss();
             }
             triggerKeyFrameRequest();
         }

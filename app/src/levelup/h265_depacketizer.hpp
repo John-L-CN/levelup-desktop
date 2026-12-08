@@ -23,6 +23,15 @@ void forEachH265AnnexBNalu(const uint8_t* data,
 bool h265ContainsIrap(const uint8_t* annexb, size_t len);
 bool h265ContainsParamSet(const uint8_t* annexb, size_t len);
 
+/// True when the Annex-B buffer carries at least one VCL (slice) NAL.
+bool h265HasVclNalu(const uint8_t* annexb, size_t len);
+
+/// Heuristic: does this RTP payload look like RFC 7798 H.265 rather than
+/// RFC 6184 H.264? Deterministic for AP/FU (48/49 vs 24/28); for single NAL
+/// packets it relies on the H.265 two-byte header having a non-zero TID plus a
+/// sane aggregation layout. Used only when the client asked for HEVC output.
+bool h265LooksLikeRtpPayload(const uint8_t* payload, size_t len);
+
 /// RFC 7798 H.265 RTP depacketizer: Single NAL / AP (type 48) / FU (type 49),
 /// with VPS/SPS/PPS caching and the same YTCX marker=1 AU semantics as
 /// H264Depacketizer (marker is set on every packet, so an open FU still wins).

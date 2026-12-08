@@ -1,6 +1,7 @@
 #pragma once
 
 #include "levelup/h264_depacketizer.hpp"
+#include "levelup/h265_depacketizer.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -13,6 +14,13 @@
 #include <vector>
 
 namespace levelup::video {
+
+/// Payload codec of an RTP video track. The cloud picks H.264 or HEVC from the
+/// clientSupportHevc capability report, so the receive path must follow it.
+enum class VideoCodec {
+    H264 = 0,
+    H265 = 1,
+};
 
 struct CroppedUvResult {
     float uvData[4] = {0.0f, 0.0f, 1.0f, 1.0f};
@@ -83,6 +91,21 @@ class VideoPipeline {
     void setPaused(bool paused);
     bool isPaused() const { return m_paused.load(std::memory_order_relaxed); }
 
+    /// Selects the RTP depacketizer + decoder family. Defaults to H.264.
+    void setCodec(VideoCodec codec);
+    [[nodiscard]] VideoCodec codec() const {
+        return static_cast<VideoCodec>(m_codec.load(std::memory_order_relaxed));
+    }
+
+    /// When enabled, the first usable RTP payload decides the codec (H.265 AP/FU
+    /// vs H.264 STAP-A/FU-A) and the choice stays sticky afterwards. Turned on
+    /// only when the client reports HEVC support, so a cloud that ignores the
+    /// capability report still lands on H.264.
+    void setCodecAutoDetect(bool enabled) {
+        m_codecAutoDetect.store(enabled, std::memory_order_relaxed);
+        m_codecDetectPending.store(enabled, std::memory_order_relaxed);
+    }
+
     PipelineStatsSnapshot stats() const;
 
   private:
@@ -99,6 +122,7 @@ class VideoPipeline {
     void watchdogLoop();
 
     H264Depacketizer m_depack;
+    H265Depacketizer m_depack265;
     RtpReorderBuffer m_reorder{RtpReorderBuffer::kDefaultLimit, RtpReorderBuffer::kDefaultWaitMs};
     mutable std::mutex m_rtpMu;
 
@@ -141,6 +165,10 @@ class VideoPipeline {
     std::atomic<int> m_height{0};
     /// Android: MediaCodec renders into the platform surface, no CPU frames.
     std::atomic<bool> m_androidSurfaceDirect{false};
+    /// RTP video codec (VideoCodec) and its auto-detect state.
+    std::atomic<int> m_codec{0};
+    std::atomic<bool> m_codecAutoDetect{false};
+    std::atomic<bool> m_codecDetectPending{false};
 };
 
 } // namespace levelup::video
