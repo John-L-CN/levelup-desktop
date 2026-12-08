@@ -62,6 +62,8 @@ class LevelUpLobbyActivity : public brls::Activity {
     void applyResponsiveLayout();
     void updateHeaderUi();
     bool isForegroundActivity() const;
+    /// 逻辑尺寸 / 物理像素尺寸 / UI 缩放是否与上次建网格时不一致（决定要不要重建网格）。
+    bool displayMetricsChanged() const;
     void rebuildCategoryStrip();
     void rebuildGameGrid();
     std::vector<GameEntry> currentFilteredGames() const;
@@ -193,6 +195,9 @@ class LevelUpLobbyActivity : public brls::Activity {
     float m_coverTexScale = 0.0f;
     float m_lastLayoutW = 0.0f;
     float m_lastLayoutH = 0.0f;
+    // 大厅列数现在也看物理像素宽（高 DPI 平板兜底），所以物理尺寸同样要参与变化判定
+    float m_lastLayoutPhysW = 0.0f;
+    float m_lastLayoutPhysH = 0.0f;
 
     // 窗口尺寸/UI 缩放变化与焦点恢复（用于检测浅/深系统主题切换）事件订阅
     brls::VoidEvent::Subscription m_windowSizeSub;
