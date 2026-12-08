@@ -1108,7 +1108,7 @@ class ApplePillButton : public StyledSurfaceBox {
 
         m_label = new brls::Label();
         m_label->setText(text);
-        m_label->setFontSize(15.0f);
+        m_label->setFontSize(16.0f);
         m_label->setSingleLine(true);
         addView(m_label);
 
@@ -1294,7 +1294,7 @@ class AppleToggleRow : public StyledSurfaceBox {
 
         auto* lbl = new brls::Label();
         lbl->setText(title);
-        lbl->setFontSize(14.5f);
+        lbl->setFontSize(15.5f);
         lbl->setSingleLine(true);
         lbl->setTextColor(pal.inkPrimary);
         lbl->setMarginRight(12.0f);
@@ -1502,13 +1502,13 @@ class AppleSliderRow : public StyledSurfaceBox {
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(title);
-        titleLbl->setFontSize(14.5f);
+        titleLbl->setFontSize(15.5f);
         titleLbl->setSingleLine(true);
         titleLbl->setTextColor(pal.inkPrimary);
         topRow->addView(titleLbl);
 
         m_valueLbl = new brls::Label();
-        m_valueLbl->setFontSize(13.5f);
+        m_valueLbl->setFontSize(14.5f);
         m_valueLbl->setSingleLine(true);
         m_valueLbl->setTextColor(pal.accentText);
         topRow->addView(m_valueLbl);
@@ -1637,7 +1637,7 @@ class AppleSelectorRow : public StyledSurfaceBox {
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(title);
-        titleLbl->setFontSize(14.5f);
+        titleLbl->setFontSize(15.5f);
         titleLbl->setSingleLine(true);
         titleLbl->setTextColor(pal.inkPrimary);
         titleLbl->setMarginRight(12.0f);
@@ -1648,7 +1648,7 @@ class AppleSelectorRow : public StyledSurfaceBox {
 
         m_valLbl = new brls::Label();
         m_valLbl->setText(m_options[static_cast<size_t>(m_index)]);
-        m_valLbl->setFontSize(13.5f);
+        m_valLbl->setFontSize(14.5f);
         m_valLbl->setSingleLine(true);
         const float cw =
             brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
@@ -1750,6 +1750,14 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
 
     void setDarkTheme(bool isDark) { m_isDark = isDark; }
 
+    /// 上下边缘渐隐：滚出视口的内容淡出，而不是被硬切成半行文字。
+    /// 弹窗列表里滚动时最明显 —— 硬切的那半行看起来就像「有个阴影跟着上一条」。
+    void setEdgeFade(bool enabled, NVGcolor color, float height = 40.0f) {
+        m_fadeEnabled = enabled;
+        m_fadeColor = color;
+        m_fadeH = std::max(2.0f, height);
+    }
+
     void draw(NVGcontext* vg,
               float x,
               float y,
@@ -1763,9 +1771,47 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
         if (contentH <= height + 1.0f || height <= 1.0f) {
             return;
         }
-        const float thumbH = std::clamp((height / contentH) * height, 24.0f, height * 0.85f);
         const float maxScroll = std::max(1.0f, contentH - height);
-        const float frac = std::clamp(getContentOffsetY() / maxScroll, 0.0f, 1.0f);
+        const float offset = std::clamp(getContentOffsetY(), 0.0f, maxScroll);
+
+        if (m_fadeEnabled) {
+            const float fadeH = std::min(m_fadeH, height * 0.45f);
+            const NVGcolor solid = a(m_fadeColor);
+            const NVGcolor clear = nvgRGBAf(solid.r, solid.g, solid.b, 0.0f);
+            // 大部分高度完全不透明、只在最外侧淡出：半行文字不会还留一半可见。
+            const float solidPart = fadeH * 0.72f;
+            const float gradPart = fadeH - solidPart;
+            nvgSave(vg);
+            if (offset > 0.5f) {
+                nvgBeginPath(vg);
+                nvgRect(vg, x, y, width, solidPart);
+                nvgFillColor(vg, solid);
+                nvgFill(vg);
+                const NVGpaint g =
+                    nvgLinearGradient(vg, x, y + solidPart, x, y + fadeH, solid, clear);
+                nvgBeginPath(vg);
+                nvgRect(vg, x, y + solidPart, width, gradPart);
+                nvgFillPaint(vg, g);
+                nvgFill(vg);
+            }
+            if (offset < maxScroll - 0.5f) {
+                const float bottomY = y + height;
+                const NVGpaint g = nvgLinearGradient(
+                    vg, x, bottomY - fadeH, x, bottomY - gradPart, clear, solid);
+                nvgBeginPath(vg);
+                nvgRect(vg, x, bottomY - fadeH, width, gradPart);
+                nvgFillPaint(vg, g);
+                nvgFill(vg);
+                nvgBeginPath(vg);
+                nvgRect(vg, x, bottomY - solidPart, width, solidPart);
+                nvgFillColor(vg, solid);
+                nvgFill(vg);
+            }
+            nvgRestore(vg);
+        }
+
+        const float thumbH = std::clamp((height / contentH) * height, 24.0f, height * 0.85f);
+        const float frac = std::clamp(offset / maxScroll, 0.0f, 1.0f);
         const float trackPadY = 4.0f;
         const float trackH = std::max(1.0f, height - trackPadY * 2.0f - thumbH);
         const float thumbY = y + trackPadY + trackH * frac;
@@ -1784,6 +1830,9 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
 
   private:
     bool m_isDark = false;
+    bool m_fadeEnabled = false;
+    NVGcolor m_fadeColor = nvgRGBA(0, 0, 0, 0);
+    float m_fadeH = 22.0f;
 };
 
 inline void AppleSelectorRow::openPicker() {
@@ -1814,7 +1863,7 @@ inline void AppleSelectorRow::openPicker() {
 
     auto* hdr = new brls::Label();
     hdr->setText(m_title);
-    hdr->setFontSize(18.0f);
+    hdr->setFontSize(19.0f);
     hdr->setTextColor(m_pal.inkPrimary);
     hdr->setMarginBottom(14.0f);
     panel->addView(hdr);
@@ -1832,6 +1881,7 @@ inline void AppleSelectorRow::openPicker() {
     auto* listScroll = new AppleScrollingFrame(m_pal.isDark);
     listScroll->setGrow(1.0f);
     listScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    listScroll->setEdgeFade(true, m_pal.modalBg);
 
     auto* listBox = new brls::Box(brls::Axis::COLUMN);
     listBox->setHeight(brls::View::AUTO);

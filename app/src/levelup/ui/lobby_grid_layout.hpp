@@ -39,6 +39,33 @@ inline constexpr size_t kLobbyMaxCols = 16;
 inline constexpr size_t kLobbyMinRows = 4;
 inline constexpr size_t kLobbyMaxRows = 7;
 
+// ── 大厅骨架（顶栏 / 分类药丸栏 / 底栏）与其控件的逻辑尺寸 ──────────────────
+// 高分大屏（2K / 4K 显示器、电视、笔记本外接屏）上“控件和分类标签太小”是最常见
+// 的反馈，所以这些尺寸统一收在这里：computeLobbyLayoutMetrics 的高度预算与
+// lobby_activity 的实际绘制共用同一份数字，改一处不会让网格和骨架打架。
+inline constexpr float kLobbyHeaderH          = 68.0f;
+inline constexpr float kLobbyHeaderHCompact   = 56.0f;
+inline constexpr float kLobbyCategoryH        = 58.0f;
+inline constexpr float kLobbyCategoryHCompact = 50.0f;
+inline constexpr float kLobbyFooterH          = 44.0f;
+inline constexpr float kLobbyFooterHCompact   = 38.0f;
+
+// 分类药丸（含 L/R 肩键提示胶囊）
+inline constexpr float kLobbyPillH           = 34.0f;
+inline constexpr float kLobbyPillFont        = 15.0f;
+inline constexpr float kLobbyPillPadX        = 15.0f;
+inline constexpr float kLobbyPillGap         = 6.0f;
+inline constexpr float kLobbyPillRadius      = 17.0f;
+inline constexpr float kLobbyShoulderCapH    = 26.0f;
+inline constexpr float kLobbyShoulderCapMinW = 30.0f;
+inline constexpr float kLobbyShoulderCapFont = 12.5f;
+
+// 底栏按键提示
+inline constexpr float kLobbyKeycapH    = 24.0f;
+inline constexpr float kLobbyKeycapMinW = 24.0f;
+inline constexpr float kLobbyKeycapFont = 12.5f;
+inline constexpr float kLobbyHintFont   = 13.5f;
+
 struct LobbyLayoutInput {
     /// Borealis 逻辑尺寸（Application::contentWidth / contentHeight）。
     float contentW = 1280.0f;
@@ -107,7 +134,8 @@ inline LobbyLayoutMetrics computeLobbyLayoutMetrics(const LobbyLayoutInput& in) 
 
     m.compactHeader = m.contentW < 760.0f;
     m.showModeBadge = m.contentW >= 720.0f;
-    m.showFooterHints = m.contentW >= 960.0f;
+    // 按键提示胶囊放大后一屏要更宽才放得下 6 组，避免和署名条 / 计数挤在一起。
+    m.showFooterHints = m.contentW >= 1040.0f;
     m.compactCredit = m.contentW < 560.0f;
 
     m.horizPad = m.compactHeader ? 12.0f : (m.contentW < 1000.0f ? 18.0f : 28.0f);
@@ -166,9 +194,11 @@ inline LobbyLayoutMetrics computeLobbyLayoutMetrics(const LobbyLayoutInput& in) 
     m.gridW = m.cardW * static_cast<float>(cols) + static_cast<float>(cols - 1) * gap;
 
     // 6) 行数：按屏幕可用高度自适应（720p 仍是 4 行，竖屏 / 超高屏会多排）。
-    const float headerH = m.compactHeader ? 52.0f : 64.0f;
-    const float categoryH = m.compactHeader ? 44.0f : 50.0f;
-    const float footerH = m.compactHeader ? 34.0f : 40.0f;
+    //    骨架条高度与 lobby_activity 的实际绘制保持一致（高分大屏上分类药丸、
+    //    按键提示都放大了一档，这里不能还是旧数字，否则网格预算会把内容顶出去）。
+    const float headerH = m.compactHeader ? kLobbyHeaderHCompact : kLobbyHeaderH;
+    const float categoryH = m.compactHeader ? kLobbyCategoryHCompact : kLobbyCategoryH;
+    const float footerH = m.compactHeader ? kLobbyFooterHCompact : kLobbyFooterH;
     const float gridVertPad = 16.0f + 24.0f; // 网格上下内边距
     const float gridH = std::max(120.0f, m.contentH - headerH - categoryH - footerH - gridVertPad);
     long long rowsByHeight =
