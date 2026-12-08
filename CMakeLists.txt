@@ -144,6 +144,7 @@ if (DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
     set(_moonlight_vcpkg_triplet_dir "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
     if (EXISTS "${_moonlight_vcpkg_triplet_dir}")
         list(PREPEND CMAKE_PREFIX_PATH "${_moonlight_vcpkg_triplet_dir}")
+        list(APPEND CMAKE_FIND_ROOT_PATH "${_moonlight_vcpkg_triplet_dir}")
     endif ()
 endif ()
 

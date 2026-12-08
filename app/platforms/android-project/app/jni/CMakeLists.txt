@@ -36,7 +36,7 @@ if (NOT ANDROID_NDK_HOME OR NOT EXISTS "${ANDROID_NDK_HOME}/build/cmake/android.
     message(FATAL_ERROR "Unable to resolve Android NDK. Set ANDROID_NDK_HOME, ANDROID_NDK_ROOT, ANDROID_NDK, ANDROID_SDK_ROOT, or ANDROID_HOME to a valid installation")
 endif ()
 
-set(PROJECT_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
+get_filename_component(PROJECT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." REALPATH)
 set(VCPKG_OVERLAY_TRIPLETS "${PROJECT_PATH}/extern/cmake/vcpkg-triplets" CACHE STRING "vcpkg overlay triplets")
 # The overlay ports carry the Android < 24 getifaddrs() workaround for usrsctp /
 # libjuice; they must be visible to the vcpkg manifest install that runs from the

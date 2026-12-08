@@ -255,6 +255,40 @@ int main() {
         pipe.stop();
     }
 
+    // 7. injectH264FeedbackAndProfile keeps RTX fmtp intact & Annex-B SPS/PPS NALU traversal
+    {
+        const std::string offerBackedSdp =
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 100 101\r\n"
+            "a=rtpmap:100 H264/90000\r\n"
+            "a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1\r\n"
+            "a=rtpmap:101 rtx/90000\r\n"
+            "a=fmtp:101 apt=100\r\n";
+        const std::string outSdp = injectH264FeedbackAndProfile(offerBackedSdp, true);
+        assert(outSdp.find("a=rtcp-fb:100 nack\r\n") != std::string::npos);
+        assert(outSdp.find("a=rtcp-fb:100 nack pli\r\n") != std::string::npos);
+        assert(outSdp.find("a=rtcp-fb:100 ccm fir\r\n") != std::string::npos);
+        assert(outSdp.find("a=rtcp-fb:100 goog-remb\r\n") != std::string::npos);
+        assert(outSdp.find("a=rtcp-fb:101 ") == std::string::npos);
+        assert(outSdp.find("a=fmtp:101 apt=100\r\n") != std::string::npos);
+        assert(outSdp.find("profile-level-id=640032") != std::string::npos);
+
+        const std::vector<uint8_t> annexb = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+        };
+        std::vector<uint8_t> nalTypes;
+        forEachAnnexBNalu(annexb.data(), annexb.size(), [&](uint8_t t, const uint8_t*, size_t) {
+            nalTypes.push_back(t);
+            return true;
+        });
+        assert(nalTypes.size() == 3);
+        assert(nalTypes[0] == 7 && nalTypes[1] == 8 && nalTypes[2] == 5);
+        assert(containsSpsNalu(annexb.data(), annexb.size()));
+        assert(containsIdrNalu(annexb.data(), annexb.size()));
+    }
+
     std::cout << "test_m3_video_rtp: ALL PASSED\n";
     return 0;
 }

@@ -8,11 +8,13 @@ def buildWithCMake = project.hasProperty('BUILD_WITH_CMAKE');
 // manual `vcpkg install`). The install root is selected in app/jni/CMakeLists.txt
 // because Gradle passes one shared argument list to every ABI.
 def vcpkgManifestDir = new File(project.projectDir, "jni").canonicalPath.replace("\\", "/")
+def isWindowsHost = System.getProperty('os.name').toLowerCase().contains('windows')
+def vcpkgHostTriplet = project.findProperty('vcpkgHostTriplet') ?: (isWindowsHost ? 'x64-windows' : 'x64-linux')
 
 android {
     namespace = "com.borealis.demo"
     compileSdkVersion 35
-    ndkVersion "28.2.13676358"
+    ndkVersion = project.findProperty('androidNdkVersion') ?: "28.2.13676358"
     defaultConfig {
         applicationId "ru.xitrix.Moonlight"
         minSdkVersion 21
@@ -27,7 +29,7 @@ android {
             cmake {
                 arguments "-DANDROID_PLATFORM=android-21", "-DANDROID_STL=c++_static", "-DANDROID_ARM_NEON=ON",
                         "-DVCPKG_MANIFEST_DIR=${vcpkgManifestDir}",
-                        "-DVCPKG_HOST_TRIPLET=x64-windows"
+                        "-DVCPKG_HOST_TRIPLET=${vcpkgHostTriplet}"
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
         }
