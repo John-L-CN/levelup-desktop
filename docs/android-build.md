@@ -27,8 +27,11 @@
 ```powershell
 pwsh -File scripts/build-android-apk.ps1              # release（已签名）
 pwsh -File scripts/build-android-apk.ps1 -Variant debug
-pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg   # 复用 build/vcpkg-android-arm
+pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg   # 复用 build/vcpkg-android-api21 + build/vcpkg-android-arm64-api21
 ```
+
+`-SkipVcpkg` 不是"跳过检查"：脚本会读两个安装根里的 `LibDataChannelConfigVersion.cmake`，
+版本低于 **0.24.0** 直接报错（0.21 的 RTCP 实现会让云端把码率压到极低，见下文常见坑位）。
 
 产物：`dist-android/LevelUP-Android-v<版本>-armeabi-v7a-<variant>.apk`。
 release 变体在 Gradle 的 unsigned 包上用 `apksigner` 追加签名（默认用 `~/.android/debug.keystore`）。
@@ -121,8 +124,16 @@ adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
   （代价：APK 内 .so 压缩存放，体积从 ~31 MB 降到 ~20 MB，安装时解压）。
 - **`LibDataChannel` 找不到**：`LEVELUP_ENABLE_WEBRTC` 默认 ON，Android 侧依赖来自
   `app/platforms/android-project/app/jni/vcpkg.json` 的 `libdatachannel`（`srtp` 特性）+ `nlohmann-json`；
-  依赖没装好（或 `-SkipVcpkg` 跳过了安装）就会在 CMake 的 `find_package(LibDataChannel CONFIG)` 处失败。
+  依赖没装好（或 `-SkipVcpkg` 跳过了安装）就会在 CMake 的
+  `find_package(LibDataChannel 0.24 CONFIG REQUIRED)` 处失败。
   只想要 Moonlight 界面时传 `-DLEVEUP_ENABLE_WEBRTC=OFF` 可以绕过这条依赖。
+- **码率被压到极低 / 画面糊（旧安装根遗留 0.21.1）**：`build/vcpkg-android-*` 是**增量**安装根，
+  以前装过的 `libdatachannel_0.21.1_*.list` 不会因为 manifest 里 override 到 0.24.9 就自动换掉——
+  必须在仓库根重新执行一次 vcpkg install（`scripts/build-android-apk.ps1` 不带 `-SkipVcpkg`），
+  会重建 `libdatachannel` / `libjuice` / `usrsctp` 三个 overlay 包（arm-neon + arm64 各一遍，约 2~5 分钟），
+  装完 `share/LibDataChannel/LibDataChannelConfigVersion.cmake` 里的 `PACKAGE_VERSION` 应 ≥ 0.24。
+  0.21 的坑有两处：`RtcpReportBlock::preparePacket()` 把 fraction/丢包计数标成 `[[maybe_unused]]`
+  直接丢弃（RR 里永远"零丢包"），且不支持 TWCC/RRTR 却仍在 SDP answer 里回 `transport-cc`。
 - **libromfs 生成器 launch 失败**：确认仓库根存在 `libromfs-generator.exe`，并且 `.cxx` 缓存里
   `LIBROMFS_PREBUILT_GENERATOR` 指向带后缀的路径。
 - **32 位提示 CXX5202**：仅 Play 商店对 64 位的要求，侧载不受影响。

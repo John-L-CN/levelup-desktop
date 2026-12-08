@@ -110,6 +110,14 @@ python scripts/ci/publish_release.py --tag v0.2.0 --apply
   - 高 DPI 设备（Android 平板 / 系统缩放把 `windowScale` 拉高、逻辑宽度被压窄的机器）额外按 **物理像素**兜底：卡片物理宽度超过 420 px 就继续加列，2560×1600 的平板不会再只排 2 张巨卡。
   - 行数同样按可用高度自适应：720p 掌机仍是 4 行（观感不变），竖屏平板 / 超高屏会自动多排几行；PC 大屏（1920×1080 / 4K）从 5 列提升到 7~9 列。
   - 新增 `tests/test_lobby_grid_layout.cpp`：对掌机 / 底座 / PC / 4K / 平板横竖屏 / 极小屏共 2400 组尺寸做「铺满一行 + 列数 + 行数 + 卡宽」不变式校验；大厅日志新增 `cols / rows / perPage / availW / gridW / fill / window / content / scale` 便于定位各平台实际取值。
+- **修复 Android 端云串流画面糊 / 码率被压到极低**：
+  - 根因是 **Android 依赖树里的 libdatachannel 还是 0.21.1**：`app/platforms/android-project/app/jni/vcpkg.json` 早就把 libdatachannel override 到 0.24.9，但两个预置安装根（`build/vcpkg-android-api21` / `build/vcpkg-android-arm64-api21`）是旧版本产物，`CMakeLists.txt` 也没有版本下限，于是 APK 一直链 0.21 的旧 RTCP 实现。
+  - `CMakeLists.txt` 对桌面与 Android 都改成 `find_package(LibDataChannel 0.24 CONFIG REQUIRED)`；`scripts/build-android-apk.ps1 -SkipVcpkg` 会读安装根里的 `LibDataChannelConfigVersion.cmake`，低于 0.24.0 直接报错，避免再次用旧库打 APK。
+  - 生成的 SDP answer 里 **彻底剔除 `a=rtcp-fb:... transport-cc` / `rrtr` 与 transport-wide-cc 的 `a=extmap`**（音频段也一并清理）：0.21 并不支持 TWCC/RRTR，却照样回一份"支持"的 SDP，云端带宽预估器拿不到反馈就只能一路压码率。
+  - H.265 / HEVC 的 PT 现在与 H.264 一样补上 `nack` / `nack pli` / `ccm fir` / `goog-remb`（此前只有 H.264 会补），RTX 的 `a=fmtp:... apt=` 与 H.265 的 `profile-id=` 保持原样。
+  - **RR 的丢包字段真正写进报文**：0.21 的 `RtcpReportBlock::preparePacket()` 把 fraction / 丢包计数标成 `[[maybe_unused]]` 直接丢掉，接收端 RR 里的丢包恒为 0，服务端永远看到"零丢包"；现在显式调用 `setPacketsLost()`（0.24 下等价、0.21 下才是实际生效路径），RTCP 统计日志新增 `fir=` 计数。
+  - Android MediaCodec 走 Surface（零拷贝）输出时，解码帧队列从 6 压到 3、`frames_queue_size` 收到 1，`avcodec_send_packet` 遇到 `EAGAIN` 最多重试 5 次并按需小睡 2 ms 再送，避免 Surface 队列占满后丢帧、解码线程空转。
+  - 新增用例 `tests/test_m3_video_rtp.cpp` 混合 SDP 段：音频/视频的 `transport-cc`、`rrtr`、transport-wide-cc extmap 必须全部消失，H.264 与 H.265 都要拿到四条 feedback，RTX 的 `apt=` 与 H.265 的 `profile-id=` 不得被破坏。
 - **修复通知胶囊跑到屏幕中间**：
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。

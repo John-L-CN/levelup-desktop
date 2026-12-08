@@ -287,6 +287,39 @@ int main() {
         assert(nalTypes[0] == 7 && nalTypes[1] == 8 && nalTypes[2] == 5);
         assert(containsSpsNalu(annexb.data(), annexb.size()));
         assert(containsIdrNalu(annexb.data(), annexb.size()));
+
+        // Strip TWCC / RRTR across video & audio sections while ensuring H.265 feedback lines
+        const std::string mixedSdp =
+            "v=0\r\n"
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            "a=rtpmap:111 opus/48000/2\r\n"
+            "a=rtcp-fb:111 transport-cc\r\n"
+            "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 100 101 102\r\n"
+            "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+            "a=rtpmap:100 H264/90000\r\n"
+            "a=fmtp:100 packetization-mode=1\r\n"
+            "a=rtcp-fb:100 transport-cc\r\n"
+            "a=rtcp-fb:100 rrtr\r\n"
+            "a=rtcp-fb:* transport-cc\r\n"
+            "a=rtpmap:101 rtx/90000\r\n"
+            "a=fmtp:101 apt=100\r\n"
+            "a=rtpmap:102 H265/90000\r\n"
+            "a=fmtp:102 profile-id=1\r\n";
+        const std::string cleanSdp = injectH264FeedbackAndProfile(mixedSdp, true);
+        assert(cleanSdp.find("transport-cc") == std::string::npos);
+        assert(cleanSdp.find("rrtr") == std::string::npos);
+        assert(cleanSdp.find("transport-wide-cc") == std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:100 nack\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:100 nack pli\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:100 ccm fir\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:100 goog-remb\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:102 nack\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:102 nack pli\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:102 ccm fir\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=rtcp-fb:102 goog-remb\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=fmtp:101 apt=100\r\n") != std::string::npos);
+        assert(cleanSdp.find("a=fmtp:102 profile-id=1\r\n") != std::string::npos);
     }
 
     std::cout << "test_m3_video_rtp: ALL PASSED\n";

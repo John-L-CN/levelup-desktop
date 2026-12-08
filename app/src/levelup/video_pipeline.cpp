@@ -390,8 +390,18 @@ void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
     setActiveDecoderInfo(false, "");
 
 #if !defined(LEVELUP_HOST_TEST)
+#if defined(PLATFORM_ANDROID)
+    if (shouldUseAndroidSurface()) {
+        Settings::instance().set_frames_queue_size(1);
+        AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 3);
+    } else {
+        Settings::instance().set_frames_queue_size(2);
+        AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 6);
+    }
+#else
     Settings::instance().set_frames_queue_size(2);
     AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 6);
+#endif
 #else
     (void)targetFps;
 #endif
@@ -1406,13 +1416,21 @@ void VideoPipeline::decodeLoop() {
         };
 
         const auto decodeStart = std::chrono::steady_clock::now();
-        int sendErr = avcodec_send_packet(codecCtx, pkt);
         int drained = 0;
-        if (sendErr == AVERROR(EAGAIN)) {
-            drained = drain();
-            if (drained >= 0) {
-                sendErr = avcodec_send_packet(codecCtx, pkt);
+        int sendErr = avcodec_send_packet(codecCtx, pkt);
+        for (int eagainRetry = 0; sendErr == AVERROR(EAGAIN) && eagainRetry < 5; ++eagainRetry) {
+            const int d = drain();
+            if (d < 0) {
+                drained = d;
+                break;
             }
+            drained += d;
+#if defined(PLATFORM_ANDROID)
+            if (d == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+#endif
+            sendErr = avcodec_send_packet(codecCtx, pkt);
         }
         int drained2 = 0;
         bool decodeErr = false;
