@@ -4,3 +4,9 @@ CMakeLists.txt text eol=lf
 # The Gradle wrapper has no extension and its shebang breaks when a Windows
 # checkout keeps CRLF: Linux hosts then fail with "/usr/bin/env: 'bash\r'".
 gradlew text eol=lf
+# AppImage packaging rejects a .desktop file with CRLF ("file contains at least
+# one line ending with a carriage return") and AppRun is a #!/bin/sh script, so
+# both must be LF even when exported from a Windows checkout (git archive honours
+# core.autocrlf otherwise).
+*.desktop text eol=lf
+app/platforms/linux/LevelUP.AppRun text eol=lf
