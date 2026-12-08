@@ -271,6 +271,7 @@ enum class VectorIconKind {
     ChevronRight,
     Download,
     Star,
+    Power,
 };
 
 /// NanoVG 矢量图标控件（抗锯齿、高分屏锐利、主题色可控）。
@@ -560,6 +561,25 @@ class VectorIconView : public brls::View {
             nvgClosePath(vg);
             nvgFillColor(vg, col);
             nvgFill(vg);
+            break;
+        }
+        case VectorIconKind::Power: {
+            // 电源图标：顶部留缺口的圆环 + 竖线（「退出游戏」用）
+            const float r = s * 0.36f;
+            constexpr float kDeg = 3.14159265f / 180.0f;
+            const float strokeW = std::max(1.4f, s * 0.10f);
+            nvgStrokeWidth(vg, strokeW);
+            nvgStrokeColor(vg, col);
+            nvgLineCap(vg, NVG_ROUND);
+
+            nvgBeginPath(vg);
+            nvgArc(vg, cx, cy, r, -55.0f * kDeg, 235.0f * kDeg, NVG_CW);
+            nvgStroke(vg);
+
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx, cy - r * 1.45f);
+            nvgLineTo(vg, cx, cy - r * 0.15f);
+            nvgStroke(vg);
             break;
         }
         }

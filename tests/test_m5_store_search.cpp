@@ -19,8 +19,12 @@ int main() {
     {
         auto c1 = store.loadConfig();
         assert(c1.deviceId.size() == 32);
-        // 掌机分辨率默认 1080p (2档 12M/s)
+        // 分辨率默认值按平台：掌机 1080p（2 档 12M/s 超采样），桌面 / Android「自动」（按设备分辨率）
+#if defined(__SWITCH__)
         assert(c1.handheldResolution == AppConfig::kHandheldRes1080);
+#else
+        assert(c1.handheldResolution == AppConfig::kHandheldResAuto);
+#endif
         assert(c1.touchMouseMode == AppConfig::kTouchMouseClick);
         assert(c1.vqFirst == true);
         assert(c1.rumbleEnabled == true && c1.rumbleStrength == 100);
@@ -30,7 +34,6 @@ int main() {
         c1.cred.userId = 4242;
         c1.cred.nickName = "SwitchTester";
         c1.rumbleStrength = 75;
-        c1.videoLevel = 4; // 旧配置里的档位必须被忽略
         c1.handheldResolution = AppConfig::kHandheldRes1080;
         c1.touchMouseMode = AppConfig::kTouchMouseTrackpad;
         c1.vqFirst = false;
@@ -40,7 +43,7 @@ int main() {
         assert(c2.deviceId == c1.deviceId);
         assert(c2.cred.sessionKey == "s1" && c2.cred.userId == 4242);
         assert(c2.rumbleStrength == 75 && c2.vqFirst == false);
-        assert(c2.videoLevel == AppConfig::kFixedVideoLevel);
+        assert(c2.videoLevelOverride == 0);
         assert(c2.handheldResolution == AppConfig::kHandheldRes1080);
         assert(c2.touchMouseMode == AppConfig::kTouchMouseTrackpad);
 
@@ -53,9 +56,10 @@ int main() {
         assert(cLocked.touchMouseMode == AppConfig::kTouchMouseLocked);
 
         // 非法数字或类型错误的 handheldResolution 回落到 1080p，且不破坏其余字段
+        // （配置带 configVersion=2，不会走 v1→v2 的「旧默认 1080 → 自动」迁移）
         {
             std::ofstream ofs(store.configPath(), std::ios::binary | std::ios::trunc);
-            ofs << R"({"deviceId":")" << c1.deviceId
+            ofs << R"({"configVersion":2,"deviceId":")" << c1.deviceId
                 << R"(","sessionKey":"s1","handheldResolution":480})";
         }
         auto cBadInt = store.loadConfig();
@@ -64,19 +68,57 @@ int main() {
 
         {
             std::ofstream ofs(store.configPath(), std::ios::binary | std::ios::trunc);
-            ofs << R"({"deviceId":")" << c1.deviceId
+            ofs << R"({"configVersion":2,"deviceId":")" << c1.deviceId
                 << R"(","sessionKey":"s1","handheldResolution":"1080"})";
         }
         auto cBadType = store.loadConfig();
         assert(cBadType.deviceId == c1.deviceId && cBadType.cred.sessionKey == "s1");
         assert(cBadType.handheldResolution == AppConfig::kHandheldRes1080);
 
-        // 底座固定 1920x1080，掌机按设置走 720p / 1080p
-        assert((resolveTargetResolution(true, 720) == std::pair<int, int>{1920, 1080}));
-        assert((resolveTargetResolution(true, 1080) == std::pair<int, int>{1920, 1080}));
-        assert((resolveTargetResolution(false, 720) == std::pair<int, int>{1280, 720}));
-        assert((resolveTargetResolution(false, 1080) == std::pair<int, int>{1920, 1080}));
-        assert((resolveTargetResolution(false, 999) == std::pair<int, int>{1920, 1080}));
+        // v1 老配置（没有 configVersion）迁移：桌面/Android 里写死的 1080 默认值不算用户选择，
+        // 一律落到「自动」；显式选过 720 的保留。掌机不受影响（仍按 1080 处理）。
+        {
+            std::ofstream ofs(store.configPath(), std::ios::binary | std::ios::trunc);
+            ofs << R"({"deviceId":")" << c1.deviceId
+                << R"(","sessionKey":"s1","handheldResolution":1080})";
+        }
+        auto cLegacy = store.loadConfig();
+#if defined(__SWITCH__)
+        assert(cLegacy.handheldResolution == AppConfig::kHandheldRes1080);
+#else
+        assert(cLegacy.handheldResolution == AppConfig::kHandheldResAuto);
+#endif
+        {
+            std::ofstream ofs(store.configPath(), std::ios::binary | std::ios::trunc);
+            ofs << R"({"deviceId":")" << c1.deviceId
+                << R"(","sessionKey":"s1","handheldResolution":720})";
+        }
+        auto cLegacy720 = store.loadConfig();
+        assert(cLegacy720.handheldResolution == AppConfig::kHandheldRes720);
+
+        // 显式 720/1080 忽略设备尺寸；自动档按设备实际分辨率（含小窗口与非标准尺寸）
+        assert((resolveTargetResolution(false, 720, 640, 480) == std::pair<int, int>{1280, 720}));
+        assert((resolveTargetResolution(false, 1080, 640, 480) == std::pair<int, int>{1920, 1080}));
+        assert((resolveTargetResolution(false, 999, 640, 480) == std::pair<int, int>{1920, 1080}));
+        assert((resolveTargetResolution(false, 0, 640, 480) == std::pair<int, int>{640, 480}));
+        assert((resolveTargetResolution(false, 0, 800, 600) == std::pair<int, int>{800, 600}));
+        assert((resolveTargetResolution(false, 0, 1366, 768) == std::pair<int, int>{1366, 768}));
+        assert((resolveTargetResolution(false, 0, 1920, 1080) == std::pair<int, int>{1920, 1080}));
+        assert((resolveTargetResolution(false, 0, 2560, 1440) == std::pair<int, int>{1920, 1080}));
+        assert((resolveTargetResolution(false, 0, 3840, 2160) == std::pair<int, int>{1920, 1080}));
+        // 尺寸未知 / 窗口过小时退回 720p，别把编码器逼到极小分辨率
+        assert((resolveTargetResolution(false, 0, 0, 0) == std::pair<int, int>{1280, 720}));
+        assert((resolveTargetResolution(false, 0, 200, 150) == std::pair<int, int>{1280, 720}));
+        // 偶数对齐 + 竖屏归到 16:9 + 超宽屏收高
+        assert((fitDeviceResolution(641, 481) == std::pair<int, int>{640, 480}));
+        {
+            const auto portrait = fitDeviceResolution(600, 800);
+            assert(portrait.first == 600 && portrait.second == 338);
+        }
+        {
+            const auto ultrawide = fitDeviceResolution(3440, 1440);
+            assert(ultrawide.first == 1920 && ultrawide.second == 804);
+        }
 
         // ABXY 三档布局归一化、语义判定、持久化及旧字段迁移
         assert(normalizeAbxyLayoutMode(AppConfig::kAbxySwitch) == AppConfig::kAbxySwitch);
