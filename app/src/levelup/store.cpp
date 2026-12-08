@@ -183,7 +183,10 @@ GamesLibrary parseLibraryJson(std::string_view raw) {
                         }
                     }
                 }
-                if (!ge.gameId.empty()) {
+                // 没有 id 或没有标题的条目视为损坏数据（例如缓存写坏、字段类型被改成数字）：
+                // 收进来只会在大厅里显示一格空白卡片，也会让 loadLibrary 误判「缓存可用」而
+                // 不回落到内置游戏库。
+                if (!ge.gameId.empty() && !ge.name.empty()) {
                     lib.games.push_back(std::move(ge));
                 }
             }
@@ -316,6 +319,9 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
 }
 
 int normalizeHandheldResolution(int res) {
+    if (res == AppConfig::kHandheldResAuto) {
+        return AppConfig::kHandheldResAuto;
+    }
     return res == AppConfig::kHandheldRes720 ? AppConfig::kHandheldRes720
                                              : AppConfig::kHandheldRes1080;
 }
@@ -359,11 +365,51 @@ int normalizeUiScalePercent(int percent) {
     return std::clamp(percent, 75, 200);
 }
 
-std::pair<int, int> resolveTargetResolution(bool docked, int handheldResolution) {
-    if (docked || normalizeHandheldResolution(handheldResolution) == AppConfig::kHandheldRes1080) {
+std::pair<int, int> fitDeviceResolution(int deviceW, int deviceH) {
+    if (deviceW < 320 || deviceH < 240) {
+        // 拿不到真实尺寸（或窗口小到没有参考价值）→ 退回 720p，别把编码器逼到极小分辨率。
+        return {1280, 720};
+    }
+    double w = static_cast<double>(deviceW);
+    double h = static_cast<double>(deviceH);
+    if (w / h < 1.2) {
+        // 竖屏 / 近正方形：视频本身是横屏，按 16:9 取高，避免上下大片黑边。
+        h = w * 9.0 / 16.0;
+    }
+    const double scale = std::min(1.0, std::min(1920.0 / w, 1080.0 / h));
+    int outW = static_cast<int>(std::lround(w * scale));
+    int outH = static_cast<int>(std::lround(h * scale));
+    // 编码器要偶数宽高（H.264/H.265 的宏块对齐）。
+    outW &= ~1;
+    outH &= ~1;
+    outW = std::clamp(outW, 320, 1920);
+    outH = std::clamp(outH, 240, 1080);
+    return {outW, outH};
+}
+
+std::pair<int, int> resolveTargetResolution(bool docked,
+                                            int handheldResolution,
+                                            int deviceW,
+                                            int deviceH) {
+    const int hh = normalizeHandheldResolution(handheldResolution);
+#ifdef __SWITCH__
+    // Switch：底座恒 1080p，掌机按设置（720 / 1080，没有「自动」档）。
+    if (docked) {
         return {1920, 1080};
     }
-    return {1280, 720};
+    return hh == AppConfig::kHandheldRes720 ? std::pair<int, int>{1280, 720}
+                                            : std::pair<int, int>{1920, 1080};
+#else
+    (void)docked;
+    if (hh == AppConfig::kHandheldRes720) {
+        return {1280, 720};
+    }
+    if (hh == AppConfig::kHandheldRes1080) {
+        return {1920, 1080};
+    }
+    // 自动档：按设备实际分辨率申请实例（小窗口 / 非标准分辨率照实报）。
+    return fitDeviceResolution(deviceW, deviceH);
+#endif
 }
 
 std::string Store::defaultDataDir() {
@@ -545,6 +591,17 @@ AppConfig Store::loadConfig() const {
                 if (j.contains("handheldResolution") && j["handheldResolution"].is_number_integer()) {
                     hhRes = j["handheldResolution"].get<int>();
                 }
+                // 配置版本 2 起的语义：桌面 / Android 的 handheldResolution 默认「自动」（按设备
+                // 实际分辨率申请实例）。版本 1 里这个字段的 1080 是默认值而不是用户的选择，
+                // 所以老配置迁移一次：非 720 的旧值一律落到自动档（想强制 1080 在设置里重选即可）。
+                const int configVersion = j.value("configVersion", 1);
+                if (configVersion < 2) {
+#if !defined(__SWITCH__)
+                    if (hhRes != AppConfig::kHandheldRes720) {
+                        hhRes = AppConfig::kHandheldResAuto;
+                    }
+#endif
+                }
                 cfg.handheldResolution = normalizeHandheldResolution(hhRes);
                 cfg.vqFirst = j.value("vqFirst", true);
                 cfg.rumbleEnabled = j.value("rumbleEnabled", true);
@@ -595,6 +652,7 @@ AppConfig Store::loadConfig() const {
 
 bool Store::saveConfig(const AppConfig& cfg) const {
     const nlohmann::json j = {
+        {"configVersion", 2},
         {"deviceId", cfg.deviceId.empty() ? randomHex32() : cfg.deviceId},
         {"sessionKey", cfg.cred.sessionKey},
         {"ciKey", cfg.cred.ciKey},

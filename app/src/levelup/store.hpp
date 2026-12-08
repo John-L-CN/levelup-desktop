@@ -37,6 +37,7 @@ struct GamesLibrary {
 };
 
 struct AppConfig {
+    static constexpr int kHandheldResAuto = 0; // 自动：按设备实际分辨率申请实例
     static constexpr int kHandheldRes720 = 720;
     static constexpr int kHandheldRes1080 = 1080;
     /// 串流触屏鼠标模式：0=点击模式（绝对坐标直点），1=触控板模式（相对移动+轻触点击），2=鼠标锁定（触屏不传递到游戏，仅响应悬浮按钮）。
@@ -62,7 +63,11 @@ struct AppConfig {
     std::string lpUuid;
     int64_t lastPkgName = 0;
     int videoLevelOverride = 0;
-    int handheldResolution = kHandheldRes1080; // 720 或 1080；默认 1080p（2档 12M/s）超采样，底座固定 1080p
+#ifdef __SWITCH__
+    int handheldResolution = kHandheldRes1080; // 掌机默认 1080p（2 档 12M/s）超采样，底座固定 1080p
+#else
+    int handheldResolution = kHandheldResAuto; // 桌面 / Android 默认按设备实际分辨率申请实例
+#endif
     bool vqFirst = true;         // default true (VQ_FIRST)
     bool rumbleEnabled = true;   // default true
     int rumbleStrength = 100;    // 0..100
@@ -117,8 +122,22 @@ inline bool isUiXboxAbxy(int mode) {
     return normalizeAbxyLayoutMode(mode) == AppConfig::kAbxyBothXbox;
 }
 
-/// 根据是否底座模式与掌机分辨率设置，决定向云端申请的目标分辨率（底座固定 1920x1080）。
-std::pair<int, int> resolveTargetResolution(bool docked, int handheldResolution);
+/// 设备实际分辨率 → 可申请的编码分辨率。
+///
+/// 「自动」档下向云端申请的就是设备自己的分辨率（小窗口 640×480、非标准 1366×768 都照实报），
+/// 只做三件必要的收拢：宽高对齐到偶数（编码器宏块对齐）、竖屏/近正方形归到 16:9 横屏、
+/// 超过 1920×1080 时等比缩到 1080p 以内（云端档位与解码预算上限）。
+std::pair<int, int> fitDeviceResolution(int deviceW, int deviceH);
+
+/// 根据是否底座模式、分辨率设置与设备实际分辨率，决定向云端申请的目标分辨率。
+///
+/// - `kHandheldRes720` / `kHandheldRes1080`：显式指定，忽略设备尺寸（超采样/省流量的手动选择）。
+/// - `kHandheldResAuto`：按设备分辨率（`deviceW/deviceH`，即 Borealis 的物理窗口像素）；
+///   Switch 端没有「自动」档，但传进来也按 底座 1080p / 掌机 720p 处理。
+std::pair<int, int> resolveTargetResolution(bool docked,
+                                            int handheldResolution,
+                                            int deviceW = 0,
+                                            int deviceH = 0);
 
 inline int resolveEffectiveVideoLevel(int targetHeight, int videoLevelOverride) {
     if (videoLevelOverride == 2 || videoLevelOverride == 3) {

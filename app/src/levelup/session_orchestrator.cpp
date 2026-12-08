@@ -564,7 +564,11 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
             " user=" + startInfo.userId);
     if (aborted()) return;
 
-    const std::string devInfo = ytcx::buildDeviceInfoJson(cfg.width, cfg.height);
+    // deviceInfo 报的是「设备本体的显示尺寸」，不是本次申请的编码尺寸：
+    // 设置了 720p/1080p 时二者会不同，云端拿到的设备档案应该仍是真实屏幕。
+    const int devW = cfg.displayWidth > 0 ? cfg.displayWidth : cfg.width;
+    const int devH = cfg.displayHeight > 0 ? cfg.displayHeight : cfg.height;
+    const std::string devInfo = ytcx::buildDeviceInfoJson(devW, devH);
     const std::string streamInfo = ytcx::buildStreamInfoJson(
         cfg.width, cfg.height, cfg.maxFps, startInfo.pkgName, cfg.videoLevel, true);
     const auto pbLaunch = ytcx::buildLaunchGameProto(

@@ -519,7 +519,12 @@ std::pair<int, int> LevelUpStreamView::detectTargetResolution() const {
 #ifdef __SWITCH__
     docked = (appletGetOperationMode() == AppletOperationMode_Console);
 #endif
-    return resolveTargetResolution(docked, m_cfg.handheldResolution);
+    // 「自动」档按设备实际分辨率申请实例：用 Borealis 的物理窗口像素（而非逻辑宽），
+    // 这样 640×480 / 800×600 / 1366×768 这些非标准尺寸都能照实报给云端。
+    return resolveTargetResolution(docked,
+                                   m_cfg.handheldResolution,
+                                   brls::Application::windowWidth,
+                                   brls::Application::windowHeight);
 }
 
 void LevelUpStreamView::pollDockOperationMode() {
@@ -562,10 +567,14 @@ void LevelUpStreamView::startSession() {
     const bool isDocked = false;
 #endif
     m_lastDocked = isDocked;
+    const int hhMode = normalizeHandheldResolution(m_cfg.handheldResolution);
+    const std::string hhLabel = (hhMode == AppConfig::kHandheldResAuto)
+                                    ? "auto(device " + std::to_string(brls::Application::windowWidth) +
+                                          "x" + std::to_string(brls::Application::windowHeight) + ")"
+                                    : (std::to_string(hhMode) + "p");
     logInfo("[StreamView] target resolution " + std::to_string(m_targetWidth) + "x" +
             std::to_string(m_targetHeight) + " (mode=" + (isDocked ? "docked" : "handheld") +
-            ", handheldSetting=" +
-            std::to_string(normalizeHandheldResolution(m_cfg.handheldResolution)) + "p)");
+            ", resolutionSetting=" + hhLabel + ")");
 
     m_uiPhase = SessionPhase::Idle;
     m_uiStageText = "正在启动云游戏连接...";
@@ -591,6 +600,9 @@ void LevelUpStreamView::startSession() {
     lcfg.gameName = m_game.name;
     lcfg.width = m_targetWidth;
     lcfg.height = m_targetHeight;
+    // 设备本体的显示尺寸（物理像素），设备档案上报用；与「本次申请的编码尺寸」分开。
+    lcfg.displayWidth = brls::Application::windowWidth;
+    lcfg.displayHeight = brls::Application::windowHeight;
     lcfg.maxFps = 60;
     lcfg.videoLevel = resolveEffectiveVideoLevel(m_targetHeight, m_cfg.videoLevelOverride);
     lcfg.vqFirst = m_cfg.vqFirst;

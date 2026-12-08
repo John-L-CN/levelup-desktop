@@ -27,6 +27,11 @@ struct SessionLaunchConfig {
     std::string gameName;
     int width = 1280;
     int height = 720;
+    /// 设备自身的显示尺寸（物理像素）。「按设备分辨率申请实例」时它才是设备真相，
+    /// width/height 只是本次要申请的编码尺寸（可能是用户手动选的 720p/1080p）。
+    /// 0 表示未知，报文里回落到 width/height。
+    int displayWidth = 0;
+    int displayHeight = 0;
     int maxFps = 60;
     int videoLevel = 3;
     bool vqFirst = true;

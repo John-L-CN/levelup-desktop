@@ -485,8 +485,10 @@ bool curlGetText(const std::string& url,
 // 其余（brand/cpu/hardware/屏幕/系统版本）沿用真机 TB322FC 实测值
 // （见 .devdocs/DEVICE_MODEL_SPOOF.md）。
 std::string buildDeviceInfoJson(int width, int height) {
-    (void)width;
-    (void)height;
+    // 设备档案里的分辨率就是设备自己的显示尺寸（由调用方按物理窗口/屏幕传入）。
+    // 之前写死成真机 Y700 的 3040x1904，机型号改成 dxlinuxtv 之后这个值只会自相矛盾。
+    const int resW = (width >= 320 && width <= 7680) ? width : 3040;
+    const int resH = (height >= 240 && height <= 4320) ? height : 1904;
     nlohmann::json j = {
         {"board", "Nintendo"},
         {"brand", "Lenovo"},
@@ -497,8 +499,8 @@ std::string buildDeviceInfoJson(int width, int height) {
         {"network", "Wifi"},
         {"os_version", "16"},
         {"produt", "Nintendo"},
-        {"resolution_height", 1904},
-        {"resolution_width", 3040},
+        {"resolution_height", resH},
+        {"resolution_width", resW},
         {"screen_size", 8.8},
         {"sdk", "36"},
     };

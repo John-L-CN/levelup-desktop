@@ -533,6 +533,13 @@ std::string detectDisplayBadge(int handheldResolution) {
     }
     return hhRes == AppConfig::kHandheldRes1080 ? "掌机 1080p60" : "掌机 720p60";
 #else
+    if (hhRes == AppConfig::kHandheldResAuto) {
+        const auto [w, h] = resolveTargetResolution(false,
+                                                  hhRes,
+                                                  brls::Application::windowWidth,
+                                                  brls::Application::windowHeight);
+        return "自动 " + std::to_string(w) + "×" + std::to_string(h) + "60";
+    }
     return hhRes == AppConfig::kHandheldRes1080 ? "1080p60" : "720p60";
 #endif
 }
@@ -3361,7 +3368,8 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
                        NVGcolor iconCol,
                        const std::string& label,
                        const std::string& hint,
-                       std::function<void()> onTap) -> StyledSurfaceBox* {
+                       std::function<void()> onTap,
+                       bool destructive = false) -> StyledSurfaceBox* {
         auto* row = new StyledSurfaceBox(brls::Axis::ROW);
         row->setHeight(44.0f);
         row->setPadding(0.0f, 12.0f, 0.0f, 12.0f);
@@ -3369,8 +3377,18 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         row->setAlignItems(brls::AlignItems::CENTER);
         row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
         row->setSurfaceRadius(11.0f);
-        row->setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
-        row->setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
+        if (destructive) {
+            // 危险项（退出游戏）：淡红底 + 红边 + 红字，和上面的常规项区分开
+            row->setSurfaceColors(
+                pal.isDark ? nvgRGBA(255, 69, 58, 34) : nvgRGBA(220, 38, 38, 20),
+                pal.isDark ? nvgRGBA(255, 69, 58, 82) : nvgRGBA(220, 38, 38, 56),
+                pal.isDark ? nvgRGBA(255, 96, 96, 230) : nvgRGBA(220, 38, 38, 210));
+            row->setFocusBackgroundColor(
+                pal.isDark ? nvgRGBA(255, 69, 58, 56) : nvgRGBA(220, 38, 38, 34));
+        } else {
+            row->setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+            row->setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
+        }
         row->setSurfaceBorderWidth(1.0f);
         row->setHideHighlight(true);
         row->setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
@@ -3386,7 +3404,7 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         auto* titleLbl = new brls::Label();
         titleLbl->setText(label);
         titleLbl->setFontSize(15.0f);
-        titleLbl->setTextColor(pal.inkPrimary);
+        titleLbl->setTextColor(destructive ? pal.dangerText : pal.inkPrimary);
         left->addView(titleLbl);
         row->addView(left);
 
@@ -3510,7 +3528,7 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
     });
 
 #ifdef __SWITCH__
-    auto* lastItem = addItem(VectorIconKind::HomeIcon, pal.inkSecondary, "安装到 Switch 桌面", "图标", [alive, closeMenu]() {
+    addItem(VectorIconKind::HomeIcon, pal.inkSecondary, "安装到 Switch 桌面", "图标", [alive, closeMenu]() {
         closeMenu([alive]() {
             if (!alive->load()) {
                 return;
@@ -3529,10 +3547,22 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
             }
         });
     });
-    lastItem->setMarginBottom(0.0f);
-#else
-    clearCacheItem->setMarginBottom(0.0f);
 #endif
+    (void)clearCacheItem;
+
+    // 退出游戏：快捷菜单里的危险项（用户明确要求「退出」放菜单里，不在设置中心）。
+    // 走 borealis 的 quit → mainLoop 返回 → main 里统一收尾，直接结束进程。
+    auto* quitDivider = new brls::Box(brls::Axis::ROW);
+    quitDivider->setHeight(1.0f);
+    quitDivider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    quitDivider->setBackgroundColor(pal.hairline);
+    panel->addView(quitDivider);
+
+    auto* quitItem = addItem(VectorIconKind::Power, pal.dangerText, "退出游戏", "", [closeMenu]() {
+        logInfo("[Lobby] 快捷菜单：用户选择退出游戏");
+        closeMenu([]() { brls::Application::quit(); });
+    }, true);
+    quitItem->setMarginBottom(0.0f);
 
     backdrop->addView(panel);
     backdrop->addGestureRecognizer(new brls::TapGestureRecognizer(
@@ -4296,16 +4326,12 @@ void LevelUpLobbyActivity::openSettingsModal() {
 
     addSectionTitle("画面与音频", 10.0f);
 
+#ifdef __SWITCH__
     const int resIdx =
         normalizeHandheldResolution(m_cfg.handheldResolution) == AppConfig::kHandheldRes1080 ? 1 : 0;
     auto* resCell = new AppleSelectorRow(
-#ifdef __SWITCH__
         "掌机分辨率 (底座固定1080p)",
         {"720p (省流量 6M/s)", "1080p (默认，12M/s超采样)"},
-#else
-        "串流分辨率",
-        {"720p (省流量)", "1080p (高清)"},
-#endif
         resIdx,
         pal,
         [this](int idx) {
@@ -4314,15 +4340,42 @@ void LevelUpLobbyActivity::openSettingsModal() {
             m_store.saveConfig(m_cfg);
             updateHeaderUi();
         });
+#else
+    // 桌面 / Android 三档：默认「自动」——按设备实际分辨率向云端申请实例，
+    // 640×480、800×600、1366×768 这类非标准分辨率都照实报，不再一律拉到 720p/1080p。
+    const int resIdx = normalizeHandheldResolution(m_cfg.handheldResolution) ==
+                               AppConfig::kHandheldRes720
+                           ? 1
+                           : (normalizeHandheldResolution(m_cfg.handheldResolution) ==
+                                      AppConfig::kHandheldRes1080
+                                  ? 2
+                                  : 0);
+    auto* resCell = new AppleSelectorRow(
+        "串流分辨率",
+        {"自动 (按设备分辨率)", "720p (省流量)", "1080p (高清)"},
+        resIdx,
+        pal,
+        [this](int idx) {
+            m_cfg.handheldResolution = (idx == 2) ? AppConfig::kHandheldRes1080
+                                      : (idx == 1) ? AppConfig::kHandheldRes720
+                                                   : AppConfig::kHandheldResAuto;
+            m_store.saveConfig(m_cfg);
+            updateHeaderUi();
+        });
+#endif
     list->addView(resCell);
     if (!initialFocus) {
         initialFocus = resCell;
     }
 
     if (m_qMenuUnlocked) {
-        const int effLevel = resolveEffectiveVideoLevel(
-            normalizeHandheldResolution(m_cfg.handheldResolution),
-            m_cfg.videoLevelOverride);
+        // 自动档下画质档位跟着「实际会申请的编码高度」走，而不是跟着设置里的枚举值。
+        const auto [tw, th] = resolveTargetResolution(false,
+                                                     m_cfg.handheldResolution,
+                                                     brls::Application::windowWidth,
+                                                     brls::Application::windowHeight);
+        (void)tw;
+        const int effLevel = resolveEffectiveVideoLevel(th, m_cfg.videoLevelOverride);
         const int qIdx = (effLevel == 3) ? 1 : 0;
         auto* qCell = new AppleSelectorRow(
             "画质设置",
@@ -4545,25 +4598,6 @@ void LevelUpLobbyActivity::openSettingsModal() {
         });
     list->addView(androidSurfaceCell);
 #endif
-
-    // 退出游戏：直接结束进程（走 borealis 的 quit → mainLoop 返回 → main 里统一收尾），
-    // 不做二次确认，所以刻意放在设置列表最末尾的独立分组里，避免和常用项相邻误触。
-    addSectionTitle("应用", 14.0f);
-
-    auto* quitCell =
-        new ApplePillButton("退出游戏", AppleButtonTone::Destructive, pal, 48.0f, 13.0f);
-    quitCell->registerClickAction([alive, closeModal](brls::View*) {
-        if (!alive->load()) {
-            return true;
-        }
-        logInfo("[Lobby] 设置面板：用户选择退出游戏");
-        // 先关掉模态（popActivity 由 brls::sync 排队），再让主循环退出；
-        // 两个 sync 任务按入队顺序执行，模态不会残留在活动栈上。
-        closeModal();
-        brls::sync([]() { brls::Application::quit(); });
-        return true;
-    });
-    list->addView(quitCell);
 
     scroll->setContentView(list);
     panel->addView(scroll);
