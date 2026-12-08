@@ -14,6 +14,7 @@
 | targetSdk | 35 |
 | native API | `android-21`（与 minSdk 一致，依赖库也按 21 编译） |
 | native 打包 | `extractNativeLibs=true`（useLegacyPackaging）：5.0/5.1 不能直接从 APK 映射 .so |
+| 应用形态 | LevelUp 云游戏客户端（大厅 + YT 云串流 + WebRTC），`LEVELUP_ENABLE_WEBRTC` 默认为 ON；不是 Moonlight 界面 |
 | JNI 入口 | `SDL_main`（libMoonlight.so，由 SDLActivity 加载） |
 | 电视主屏 | `LEANBACK_LAUNCHER` 分类 + `android:banner="@drawable/tv_banner"`（320×180） |
 | 屏幕方向 | `sensorLandscape`：电视 / 盒子固定横屏，手机只在 0°/180° 之间翻转 |
@@ -47,20 +48,29 @@ release 变体在 Gradle 的 unsigned 包上用 `apksigner` 追加签名（默�
    Ninja），NDK 为 `28.2.13676358`，`ANDROID_PLATFORM=android-21`、`ANDROID_STL=c++_static`。
    依赖装到 `build/vcpkg-android-api21`。
 
-## 与 Switch/桌面版的差异
+## 与 Switch 的差异
 
-`app/src/levelup/**`（LevelUp 的 YT 云串流 / WebRTC / audren / HID / rumble / 自更新）直接依赖
-libnx，只适用于 Switch 与桌面构建。Android 构建因此固定：
+Android 产物就是 **LevelUp 云游戏客户端**（大厅 / 云串流 / WebRTC），不是 Moonlight 界面：
+`LEVELUP_ENABLE_WEBRTC` 在根 `CMakeLists.txt` 里默认 **ON**，Android 工程没有覆盖它
+（`app/platforms/android-project/app/jni/CMakeLists.txt` 只在注释里说明可以显式传 OFF 退回 Moonlight UI）。
 
-```cmake
-set(LEVELUP_ENABLE_WEBRTC OFF CACHE BOOL "" FORCE)   # app/platforms/android-project/app/jni/CMakeLists.txt
+- 只有 libnx 专属实现被 `__SWITCH__` 守卫：`audren` 音频、HID 手柄直通、HD 震动、`.nro` 自更新；
+- Android 侧走对应的 SDL3 分支（SDL 音频、SDL 手柄、`PlatformUtils` 震动、应用私有目录），所以同一份
+  `app/src/levelup/**` 在 Android 上可编可跑；
+- `app/platforms/android-project/app/jni/vcpkg.json` 已带 `libdatachannel`（`srtp` 特性）与 `nlohmann-json`；
+- 需要纯 Moonlight 界面（主机发现 / GameStream 串流 PC）时，显式传 `-DLEVEUP_ENABLE_WEBRTC=OFF`。
+
+交叉编译缓存与产物侧的核对方法（NAS 实测）：
+
+```bash
+grep LEVELUP_ENABLE_WEBRTC app/.cxx/RelWithDebInfo/*/arm64-v8a/CMakeCache.txt
+# LEVELUP_ENABLE_WEBRTC:BOOL=ON
+
+unzip -p <apk> lib/arm64-v8a/libMoonlight.so | strings | grep -c -E 'ytcx|union/apply|dialpoints'
 ```
 
-即 Android 版跑 Moonlight 主界面（主机发现 / 串流 / MediaCodec 硬解 / SDL 音频）。
-`CMakeLists.txt` 里保留了 `PLATFORM_ANDROID AND LEVELUP_ENABLE_WEBRTC` 分支：将来若把
-LevelUp 层移植到 Android（去掉 libnx 依赖），只需在
-`app/platforms/android-project/app/jni/vcpkg.json` 里补 `libdatachannel`（带 `srtp` 特性）与
-`nlohmann-json`，再把该选项打开。
+`libMoonlight.so` 里能查到 `client-api` / `ytcx` / `union/apply` / `dialpoints` / `libdatachannel`
+（本机实测 40,516,328 字节的 arm64 产物：`ytcx` 命中 110 次、`libdatachannel` 11 次），即 LevelUp 协议栈已链入。
 
 ## 电视 / 电视盒子 / 掌机（Android）
 
@@ -73,7 +83,7 @@ LevelUp 层移植到 Android（去掉 libnx 依赖），只需在
 | 屏幕方向 | `android:screenOrientation="sensorLandscape"`；`configChanges` 已含 `orientation\|screenSize`，旋转不重建 Activity |
 | 无触摸设备 | `android.hardware.touchscreen` / `android.hardware.gamepad` / `android.software.leanback` 全部 `required="false"`，没有触摸屏的盒子也能安装 |
 | 遥控器映射 | 遥控器发的是 Android keycode，SDL3 转成 scancode 后由 Borealis 消费：`DPAD_UP/DOWN/LEFT/RIGHT → 方向键`、`DPAD_CENTER → SDL_SCANCODE_RETURN → 确认`、`BACK / ESCAPE → 返回`、`MENU → X`。因此遥控器无需额外适配 |
-| 硬解 | FFmpeg `h264_mediacodec` / `hevc_mediacodec`，配合 **MediaCodec Surface 零拷贝**（`FFmpegVideoDecoderAndroidHelpers.cpp` 的 `getMediaCodecVideoSurface`），4K 解码帧不经过 CPU 拷贝 |
+| 硬解 | LevelUp 串流链路走 `video_pipeline` 的 `h264_mediacodec`（ByteBuffer 模式：VPU 解出 NV12 系统内存后由 GL/GLES 上传上屏）；`-DLEVEUP_ENABLE_WEBRTC=OFF` 退回 Moonlight 界面时才用 `hevc_mediacodec` + **MediaCodec Surface 零拷贝**（`FFmpegVideoDecoderAndroidHelpers.cpp` 的 `getMediaCodecVideoSurface`，帧不进 CPU） |
 
 侧载方式（电视上一般没有 Play 商店）：
 
@@ -87,7 +97,8 @@ adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
 已知限制：
 
 - **无 x86 / x86_64 ABI**：少数 x86 芯片机顶盒装不上（实体电视盒子基本都是 ARM）。
-- **Android 版目前是 Moonlight 串流界面**（`LEVELUP_ENABLE_WEBRTC=OFF`，见上一节），即串流自家 PC，不是 LevelUp 云游戏界面；电视端要跑 LevelUp 云串流需先把 `app/src/levelup/**` 的 libnx 依赖拆干净后打开该选项。
+- **LevelUp 串流链路不是零拷贝硬解**：`video_pipeline` 用 `h264_mediacodec` 的 ByteBuffer 模式，解码帧是 CPU 侧 NV12 再上传 GL；1080p60 在盒子上没问题，4K / 高码率要靠后续把 MediaCodec Surface 直通接进 LevelUp 链路（`FFmpegVideoDecoderAndroidHelpers.cpp` 里已有现成实现可搬）。
+- **只解 H.264**：`video_pipeline` 目前硬编码 `AV_CODEC_ID_H264`，4K HEVC 需要补 `hevc_mediacodec` 分支。
 
 ## 常见坑位
 
@@ -108,7 +119,10 @@ adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
 - **低版本无法加载 .so**：`useLegacyPackaging false` 生成的 APK 带 `extractNativeLibs=false`，
   Android 5.0/5.1 不支持从 APK 直接映射共享库 → 启动即崩。现已固定 `useLegacyPackaging true`
   （代价：APK 内 .so 压缩存放，体积从 ~31 MB 降到 ~20 MB，安装时解压）。
-- **`LibDataChannel` 找不到**：说明 `LEVELUP_ENABLE_WEBRTC` 被打开却没有依赖；Android 分支默认关闭。
+- **`LibDataChannel` 找不到**：`LEVELUP_ENABLE_WEBRTC` 默认 ON，Android 侧依赖来自
+  `app/platforms/android-project/app/jni/vcpkg.json` 的 `libdatachannel`（`srtp` 特性）+ `nlohmann-json`；
+  依赖没装好（或 `-SkipVcpkg` 跳过了安装）就会在 CMake 的 `find_package(LibDataChannel CONFIG)` 处失败。
+  只想要 Moonlight 界面时传 `-DLEVEUP_ENABLE_WEBRTC=OFF` 可以绕过这条依赖。
 - **libromfs 生成器 launch 失败**：确认仓库根存在 `libromfs-generator.exe`，并且 `.cxx` 缓存里
   `LIBROMFS_PREBUILT_GENERATOR` 指向带后缀的路径。
 - **32 位提示 CXX5202**：仅 Play 商店对 64 位的要求，侧载不受影响。
