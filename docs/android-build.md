@@ -15,6 +15,8 @@
 | native API | `android-21`（与 minSdk 一致，依赖库也按 21 编译） |
 | native 打包 | `extractNativeLibs=true`（useLegacyPackaging）：5.0/5.1 不能直接从 APK 映射 .so |
 | JNI 入口 | `SDL_main`（libMoonlight.so，由 SDLActivity 加载） |
+| 电视主屏 | `LEANBACK_LAUNCHER` 分类 + `android:banner="@drawable/tv_banner"`（320×180） |
+| 屏幕方向 | `sensorLandscape`：电视 / 盒子固定横屏，手机只在 0°/180° 之间翻转 |
 
 > 只做 32 位 APK 装不上 Android 15：新机（小米/Pixel 等）多数是 **arm64-only**，`INSTALL_FAILED_NO_MATCHING_ABIS`
 > 就是「此应用与最新版安卓不兼容」最常见的真实原因。因此本工程同时打包两个 ABI。
@@ -59,6 +61,33 @@ set(LEVELUP_ENABLE_WEBRTC OFF CACHE BOOL "" FORCE)   # app/platforms/android-pro
 LevelUp 层移植到 Android（去掉 libnx 依赖），只需在
 `app/platforms/android-project/app/jni/vcpkg.json` 里补 `libdatachannel`（带 `srtp` 特性）与
 `nlohmann-json`，再把该选项打开。
+
+## 电视 / 电视盒子 / 掌机（Android）
+
+同一份 universal APK 覆盖手机、Android 电视、电视盒子与 Android 掌机（AYN Odin、Retroid 等）。
+
+| 项 | 实现 |
+|---|---|
+| 电视主屏图标 | `<category android:name="android.intent.category.LEANBACK_LAUNCHER" />` + 应用级 `android:banner="@drawable/tv_banner"`；缺任意一项，APK 装得上但电视主屏看不到图标 |
+| Banner 资源 | `res/drawable-xhdpi/tv_banner.png`（320×180，Android TV 规定尺寸），由 `python scripts/make-android-icons.py` 从 `resources/img/levelup_icon.jpg` 生成 |
+| 屏幕方向 | `android:screenOrientation="sensorLandscape"`；`configChanges` 已含 `orientation\|screenSize`，旋转不重建 Activity |
+| 无触摸设备 | `android.hardware.touchscreen` / `android.hardware.gamepad` / `android.software.leanback` 全部 `required="false"`，没有触摸屏的盒子也能安装 |
+| 遥控器映射 | 遥控器发的是 Android keycode，SDL3 转成 scancode 后由 Borealis 消费：`DPAD_UP/DOWN/LEFT/RIGHT → 方向键`、`DPAD_CENTER → SDL_SCANCODE_RETURN → 确认`、`BACK / ESCAPE → 返回`、`MENU → X`。因此遥控器无需额外适配 |
+| 硬解 | FFmpeg `h264_mediacodec` / `hevc_mediacodec`，配合 **MediaCodec Surface 零拷贝**（`FFmpegVideoDecoderAndroidHelpers.cpp` 的 `getMediaCodecVideoSurface`），4K 解码帧不经过 CPU 拷贝 |
+
+侧载方式（电视上一般没有 Play 商店）：
+
+```bash
+adb connect <电视IP>:5555          # 电视需在开发者选项里打开网络调试
+adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
+```
+
+或在电视自带「文件管理 / U 盘安装」里直接点 APK。
+
+已知限制：
+
+- **无 x86 / x86_64 ABI**：少数 x86 芯片机顶盒装不上（实体电视盒子基本都是 ARM）。
+- **Android 版目前是 Moonlight 串流界面**（`LEVELUP_ENABLE_WEBRTC=OFF`，见上一节），即串流自家 PC，不是 LevelUp 云游戏界面；电视端要跑 LevelUp 云串流需先把 `app/src/levelup/**` 的 libnx 依赖拆干净后打开该选项。
 
 ## 常见坑位
 
