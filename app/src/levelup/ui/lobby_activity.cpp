@@ -1430,13 +1430,9 @@ void LevelUpLobbyActivity::onResume() {
         applyChromeTheme();
         m_needsGridRebuild = true;
     }
-    const float cw = brls::Application::contentWidth;
-    const float ch = brls::Application::contentHeight;
     const float scale = brls::Application::windowScale;
-    const bool layoutChanged =
-        (cw > 100.0f && std::fabs(m_lastLayoutW - cw) > 1.0f) ||
-        (ch > 100.0f && std::fabs(m_lastLayoutH - ch) > 1.0f) ||
-        std::fabs(m_coverTexScale - scale) > 0.01f;
+    const bool layoutChanged = displayMetricsChanged() ||
+                               std::fabs(m_coverTexScale - scale) > 0.01f;
     if (layoutChanged) {
         applyResponsiveLayout();
     }
@@ -1480,9 +1476,7 @@ void LevelUpLobbyActivity::handleDisplayScaleChanged() {
     const float cw = brls::Application::contentWidth;
     const float ch = brls::Application::contentHeight;
     const bool sizeOrScaleChanged =
-        std::fabs(m_coverTexScale - scale) > 0.01f ||
-        (cw > 100.0f && std::fabs(m_lastLayoutW - cw) > 1.0f) ||
-        (ch > 100.0f && std::fabs(m_lastLayoutH - ch) > 1.0f);
+        std::fabs(m_coverTexScale - scale) > 0.01f || displayMetricsChanged();
 
     if (!isForegroundActivity()) {
         if (sizeOrScaleChanged) {
@@ -1498,7 +1492,10 @@ void LevelUpLobbyActivity::handleDisplayScaleChanged() {
     updateHeaderUi();
     logInfo("[Lobby] display changed (scale=" + std::to_string(scale) +
             ", content=" + std::to_string(static_cast<int>(cw)) + "x" +
-            std::to_string(static_cast<int>(ch)) + "), rebuilding grid");
+            std::to_string(static_cast<int>(ch)) +
+            ", window=" + std::to_string(static_cast<int>(brls::Application::windowWidth)) + "x" +
+            std::to_string(static_cast<int>(brls::Application::windowHeight)) +
+            "), rebuilding grid");
     rebuildGameGrid();
 }
 
@@ -1779,6 +1776,19 @@ bool LevelUpLobbyActivity::isForegroundActivity() const {
     return stack.empty() || stack.back() == this;
 }
 
+bool LevelUpLobbyActivity::displayMetricsChanged() const {
+    const float cw = brls::Application::contentWidth;
+    const float ch = brls::Application::contentHeight;
+    const float pw = static_cast<float>(brls::Application::windowWidth);
+    const float ph = static_cast<float>(brls::Application::windowHeight);
+    // 网格列数同时取决于逻辑宽度（可用宽度）与物理像素宽（高 DPI 兜底），
+    // 所以两者任一变化都要重建，否则“物理分辨率变了但逻辑宽度没变”会留着旧列数。
+    return (cw > 100.0f && std::fabs(m_lastLayoutW - cw) > 1.0f) ||
+           (ch > 100.0f && std::fabs(m_lastLayoutH - ch) > 1.0f) ||
+           (pw > 100.0f && std::fabs(m_lastLayoutPhysW - pw) > 0.5f) ||
+           (ph > 100.0f && std::fabs(m_lastLayoutPhysH - ph) > 0.5f);
+}
+
 void LevelUpLobbyActivity::rebuildCategoryStrip() {
     if (!m_categoryStrip) {
         return;
@@ -2004,6 +2014,8 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
     const LobbyLayoutMetrics lm = computeLobbyLayoutMetrics();
     m_lastLayoutW = lm.contentW;
     m_lastLayoutH = lm.contentH;
+    m_lastLayoutPhysW = lm.physW;
+    m_lastLayoutPhysH = lm.physH;
 
     const std::vector<GameEntry> games = currentFilteredGames();
     const size_t gamesPerPage = std::max<size_t>(1, lm.gamesPerPage);
