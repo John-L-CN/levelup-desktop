@@ -843,13 +843,13 @@ if (PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2 AND LEVELUP_ENABLE_WEBRTC)
             "${LEVELUP_SWITCH_DEPS_PREFIX}/lib/libjuice.a"
             "${LEVELUP_SWITCH_DEPS_PREFIX}/lib/libsrtp2.a")
 elseif (PLATFORM_DESKTOP AND LEVELUP_ENABLE_WEBRTC)
-    find_package(LibDataChannel CONFIG REQUIRED)
+    find_package(LibDataChannel 0.24 CONFIG REQUIRED)
     target_link_libraries(${PROJECT_NAME} PRIVATE LibDataChannel::LibDataChannel)
 elseif (PLATFORM_ANDROID AND LEVELUP_ENABLE_WEBRTC)
     # Android builds the whole LevelUp UI (lobby / cloud session) on top of the
     # same libdatachannel stack as desktop; the vcpkg manifest in
     # app/platforms/android-project/app/jni provides it (static only).
-    find_package(LibDataChannel CONFIG REQUIRED)
+    find_package(LibDataChannel 0.24 CONFIG REQUIRED)
     find_package(nlohmann_json CONFIG REQUIRED)
     if (TARGET LibDataChannel::LibDataChannel)
         target_link_libraries(${PROJECT_NAME} PRIVATE LibDataChannel::LibDataChannel)
@@ -863,9 +863,9 @@ endif ()
 
 if (LEVELUP_ENABLE_WEBRTC)
     # libdatachannel changed RtcpReceivingSession and RtcpRemb between snapshots:
-    # older builds (Switch prebuilt / 0.21-0.23) expose pushFIR() and 3-arg
-    # requestKeyframe(), while 0.24+ uses 1-arg requestKeyframe() and removes
-    # setSSRC(int, ...). Inspect the active LibDataChannel headers on all platforms.
+    # 0.21 lacks pushFIR() and uses setSsrc(int, ...), whereas 0.24+ and Switch
+    # prebuilt expose pushFIR() and setSSRC(int, ...). Inspect the active
+    # LibDataChannel headers on all non-Switch targets.
     if (PLATFORM_SWITCH AND NOT PLATFORM_SWITCH2)
         target_compile_definitions(${PROJECT_NAME} PRIVATE LEVELUP_RTC_HAS_FIR=1)
     else ()

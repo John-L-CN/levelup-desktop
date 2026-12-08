@@ -58,7 +58,31 @@ std::string injectH264FeedbackAndProfile(std::string sdp, bool preferHighProfile
         return true;
     };
 
+    auto containsIgnoreCase = [](std::string_view haystack, std::string_view needle) {
+        if (needle.empty() || haystack.size() < needle.size()) return false;
+        auto it = std::search(
+            haystack.begin(), haystack.end(),
+            needle.begin(), needle.end(),
+            [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) ==
+                       std::tolower(static_cast<unsigned char>(b));
+            });
+        return it != haystack.end();
+    };
+
+    auto shouldStripSdpLine = [&](const std::string& line) {
+        if (iequalsPrefix(line, "a=rtcp-fb:")) {
+            return containsIgnoreCase(line, "transport-cc") ||
+                   containsIgnoreCase(line, "rrtr");
+        }
+        if (iequalsPrefix(line, "a=extmap:")) {
+            return containsIgnoreCase(line, "transport-wide-cc");
+        }
+        return false;
+    };
+
     std::vector<int> h264Pts;
+    std::vector<int> videoPts;
     bool inVideo = false;
     for (const auto& line : lines) {
         if (line.rfind("m=", 0) == 0) {
@@ -72,17 +96,16 @@ std::string injectH264FeedbackAndProfile(std::string sdp, bool preferHighProfile
                 const std::string codec = line.substr(sp + 1);
                 if (iequalsPrefix(codec, "H264/")) {
                     h264Pts.push_back(pt);
+                    videoPts.push_back(pt);
+                } else if (iequalsPrefix(codec, "H265/") || iequalsPrefix(codec, "HEVC/")) {
+                    videoPts.push_back(pt);
                 }
             }
         }
     }
 
-    if (h264Pts.empty()) {
-        return sdp;
-    }
-
     std::vector<std::string> outLines;
-    outLines.reserve(lines.size() + h264Pts.size() * 4);
+    outLines.reserve(lines.size() + videoPts.size() * 4);
     inVideo = false;
     std::unordered_set<int> addedFeedbackForPt;
 
@@ -90,6 +113,10 @@ std::string injectH264FeedbackAndProfile(std::string sdp, bool preferHighProfile
         if (line.rfind("m=", 0) == 0) {
             inVideo = (line.rfind("m=video ", 0) == 0);
             outLines.push_back(line);
+            continue;
+        }
+
+        if (shouldStripSdpLine(line)) {
             continue;
         }
 
@@ -114,7 +141,7 @@ std::string injectH264FeedbackAndProfile(std::string sdp, bool preferHighProfile
             const auto sp = cur.find(' ');
             if (sp != std::string::npos) {
                 const int pt = std::atoi(cur.substr(9, sp - 9).c_str());
-                if (std::find(h264Pts.begin(), h264Pts.end(), pt) != h264Pts.end() &&
+                if (std::find(videoPts.begin(), videoPts.end(), pt) != videoPts.end() &&
                     addedFeedbackForPt.insert(pt).second) {
                     static constexpr const char* kFbs[] = {"nack", "nack pli", "ccm fir", "goog-remb"};
                     for (const char* fb : kFbs) {
@@ -277,7 +304,7 @@ constexpr int kMediaStallMs = 8000;
 void logAnswerSummary(const std::string& sdp) {
     std::istringstream iss(sdp);
     std::string line;
-    std::unordered_set<std::string> h264Pts;
+    std::unordered_set<std::string> videoPts;
     std::unordered_set<std::string> rtxPts;
     while (std::getline(iss, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -291,25 +318,30 @@ void logAnswerSummary(const std::string& sdp) {
             if (sp != std::string::npos && sp > 9) {
                 const std::string pt = line.substr(9, sp - 9);
                 const std::string codec = line.substr(sp + 1);
-                if (codec.find("H264") != std::string::npos) {
-                    h264Pts.insert(pt);
+                if (codec.find("H264") != std::string::npos ||
+                    codec.find("H265") != std::string::npos ||
+                    codec.find("HEVC") != std::string::npos) {
+                    videoPts.insert(pt);
                     logInfo("[RTC] SDP " + line);
-                } else if (codec.find("rtx/") != std::string::npos) {
+                } else if (codec.find("rtx/") != std::string::npos ||
+                           codec.find("RTX/") != std::string::npos) {
                     rtxPts.insert(pt);
                     logInfo("[RTC] SDP " + line);
                 }
             }
         } else if (line.rfind("a=rtcp-fb:", 0) == 0) {
             const auto sp = line.find(' ');
-            if (sp != std::string::npos && sp > 10 &&
-                h264Pts.count(line.substr(10, sp - 10))) {
-                logInfo("[RTC] SDP " + line);
+            if (sp != std::string::npos && sp > 10) {
+                const std::string pt = line.substr(10, sp - 10);
+                if (pt == "*" || videoPts.count(pt)) {
+                    logInfo("[RTC] SDP " + line);
+                }
             }
         } else if (line.rfind("a=fmtp:", 0) == 0) {
             const auto sp = line.find(' ');
             if (sp != std::string::npos && sp > 7) {
                 const std::string pt = line.substr(7, sp - 7);
-                if (h264Pts.count(pt) || rtxPts.count(pt)) {
+                if (videoPts.count(pt) || rtxPts.count(pt)) {
                     logInfo("[RTC] SDP " + line);
                 }
             }
@@ -577,6 +609,7 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
             rr->preparePacket(ssrc, 1);
             if (auto* rb = rr->getReportBlock(0)) {
                 rb->preparePacket(ssrc, fraction, cumulativeLost, highestSeq, seqCycles, jitter, lastSrNtp, dlsr);
+                rb->setPacketsLost(fraction, cumulativeLost);
             }
             send(std::move(rrMsg));
             m_rrSent.fetch_add(1);
@@ -1218,14 +1251,17 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                 std::vector<uint8_t> primaryPts;
                 for (int pt : desc.payloadTypes()) {
                     auto* rm = desc.rtpMap(pt);
-                    if (!rm || !isAllowedVideoFormat(rm->format)) {
+                    if (!rm) {
+                        continue;
+                    }
+                    rm->removeFeedback("transport-cc");
+                    rm->removeFeedback("rrtr");
+                    if (!isAllowedVideoFormat(rm->format)) {
                         continue;
                     }
                     if (pt >= 0 && pt < 128) {
                         primaryPts.push_back(static_cast<uint8_t>(pt));
                     }
-                    rm->removeFeedback("transport-cc");
-                    rm->removeFeedback("rrtr");
                     static constexpr const char* kFeedbacks[] = {
                         "nack", "nack pli", "ccm fir", "goog-remb",
                     };
@@ -1366,6 +1402,7 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                 uint64_t rrSent = 0;
                 uint64_t rembSent = 0;
                 uint64_t pliSent = 0;
+                uint64_t firSent = 0;
                 uint64_t nackSent = 0;
                 uint64_t bytesRecv = 0;
                 if (auto rh = getRtcpHandler()) {
@@ -1374,6 +1411,7 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                     rrSent = rh->rrSent();
                     rembSent = rh->rembSent();
                     pliSent = rh->pliSent();
+                    firSent = rh->firSent();
                     nackSent = rh->nackSent();
                     bytesRecv = rh->bytesReceived();
                 }
@@ -1396,6 +1434,7 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                         " rr=" + std::to_string(rrSent) +
                         " remb=" + std::to_string(rembSent) +
                         " pli=" + std::to_string(pliSent) +
+                        " fir=" + std::to_string(firSent) +
                         " nack=" + std::to_string(nackSent) +
                         " sig=" + std::string(wsConnected.load() ? "1" : "0") +
                         " rec=" + std::to_string(reconnectAttempts.load()) +

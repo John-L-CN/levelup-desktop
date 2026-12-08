@@ -16,6 +16,9 @@ __pycache__/
 # LevelUp-Switch additions
 !scripts/build_switch1_docker.sh
 !scripts/build_switch1_deps.sh
+# The root `build*` rule above also swallows this hyphenated build script; it is
+# source (vcpkg install + gradle + signing pipeline), not generated output.
+!scripts/build-android-apk.ps1
 # 官方 APK 样本目录（不入库，仅供本地反查询证）
 .android/
 # 编辑器 / 本地工具产生的目录，不入库
