@@ -3,6 +3,7 @@
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
 #include "levelup/rumble_switch.hpp"
+#include "levelup/ui/input_swap_defer.hpp"
 #include "levelup/ui/lobby_theme.hpp"
 #include "levelup/ui_feedback.hpp"
 
@@ -1723,9 +1724,9 @@ void LevelUpStreamView::openPauseOverlay() {
                 self->m_onConfigChanged(self->m_cfg);
             }
             const bool swapUi = isUiXboxAbxy(nextMode);
-            brls::delay(250, [swapUi]() {
-                brls::Application::setSwapInputKeys(swapUi);
-            });
+            // 延迟到动作键松开后再切映射：固定 250ms 的定时器在长按时仍会把确认键
+            // 当成返回、把串流菜单关掉（见 input_swap_defer.hpp）。
+            requestSwapInputKeysDeferred(swapUi);
         },
         46.0f);
     list->addView(layoutRow);
@@ -1745,9 +1746,7 @@ void LevelUpStreamView::openPauseOverlay() {
             if (self->m_onConfigChanged) {
                 self->m_onConfigChanged(self->m_cfg);
             }
-            brls::delay(250, [on]() {
-                brls::Application::setSwapInputKeys(on);
-            });
+            requestSwapInputKeysDeferred(on);
         },
         46.0f);
     list->addView(swapAbxyRow);
