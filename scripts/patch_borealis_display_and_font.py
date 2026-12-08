@@ -563,13 +563,19 @@ float Application::computeAutoUIScale(int width, int height)
             return std::max(1.0f, dpi / 225.0f);
         }
         // Desktop / Laptop monitors
+        //  · 系统已做高 DPI 缩放（Windows 150%/200% 等）：尊重系统比例，只做轻度兜底。
+        //  · 系统没缩放（osScale≈1）时逻辑像素 == 物理像素，2K/4K 屏上 13.5px 的
+        //    控件/分类标签物理上就是 13.5px，远看必然偏小 → 按分辨率线性放大到舒适字号。
         if (osScale > 1.05f)
         {
-            return std::clamp(std::max(osScale, baseFit * 0.65f), 1.0f, 2.0f);
+            return std::clamp(std::max(osScale, baseFit * 0.6f), 1.0f, 2.5f);
         }
-        if (width >= 1920 && height >= 1080)
+        const float resFit = std::min((float)width / 1920.0f, (float)height / 1080.0f);
+        // 0.85 兜住「1080p 全屏去掉任务栏/边框」（如 1920x1009），别掉回 1.0。
+        // 1080p -> ~1.4x, 1440p -> 2.0x, 2160p(4K) -> 2.5x（上限）
+        if (resFit >= 0.85f)
         {
-            return std::clamp(std::max(1.15f, baseFit * 0.65f), 1.0f, 2.0f);
+            return std::clamp(resFit * 1.5f, 1.35f, 2.5f);
         }
         return std::clamp(baseFit, 1.0f, 1.5f);
     }
@@ -581,13 +587,15 @@ float Application::computeAutoUIScale(int width, int height)
     }
     return std::max(1.0f, baseFit);
 #else
+    // DPI 未知（部分平台拿不到物理 DPI）时的桌面兜底，规则与上面一致。
     if (osScale > 1.05f)
     {
-        return std::clamp(std::max(osScale, baseFit * 0.65f), 1.0f, 2.0f);
+        return std::clamp(std::max(osScale, baseFit * 0.6f), 1.0f, 2.5f);
     }
-    if (width >= 1920 && height >= 1080)
+    const float resFit = std::min((float)width / 1920.0f, (float)height / 1080.0f);
+    if (resFit >= 0.85f)
     {
-        return std::clamp(std::max(1.15f, baseFit * 0.65f), 1.0f, 2.0f);
+        return std::clamp(resFit * 1.5f, 1.35f, 2.5f);
     }
     return std::clamp(baseFit, 1.0f, 1.5f);
 #endif

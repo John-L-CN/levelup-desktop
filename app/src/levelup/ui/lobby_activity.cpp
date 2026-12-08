@@ -649,7 +649,7 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 
     // 顶部导航栏：官方圆角图标 + 品牌标题 + 模式角标 + 胶囊搜索框 + 账号胶囊 + 菜单按钮
     m_header = new brls::Box(brls::Axis::ROW);
-    m_header->setHeight(64.0f);
+    m_header->setHeight(kLobbyHeaderH);
     m_header->setPadding(0.0f, 24.0f, 0.0f, 24.0f);
     m_header->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
     m_header->setAlignItems(brls::AlignItems::CENTER);
@@ -658,7 +658,7 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     leftGroup->setAlignItems(brls::AlignItems::CENTER);
 
     m_brandIcon = new brls::Image();
-    m_brandIcon->setDimensions(34.0f, 34.0f);
+    m_brandIcon->setDimensions(36.0f, 36.0f);
     m_brandIcon->setScalingType(brls::ImageScalingType::FIT);
     m_brandIcon->setImageFromRes("img/levelup_96.png");
     m_brandIcon->setMarginRight(10.0f);
@@ -670,29 +670,29 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 #else
     m_brandLabel->setText("LevelUP");
 #endif
-    m_brandLabel->setFontSize(22.0f);
+    m_brandLabel->setFontSize(23.0f);
     m_brandLabel->setMarginRight(10.0f);
     leftGroup->addView(m_brandLabel);
 
     m_modeBadgeBox = new StyledSurfaceBox(brls::Axis::ROW);
-    m_modeBadgeBox->setHeight(26.0f);
-    m_modeBadgeBox->setPadding(0.0f, 10.0f, 0.0f, 10.0f);
+    m_modeBadgeBox->setHeight(28.0f);
+    m_modeBadgeBox->setPadding(0.0f, 11.0f, 0.0f, 11.0f);
     m_modeBadgeBox->setAlignItems(brls::AlignItems::CENTER);
-    m_modeBadgeBox->setSurfaceRadius(13.0f);
+    m_modeBadgeBox->setSurfaceRadius(14.0f);
     m_modeBadgeBox->setSurfaceBorderWidth(0.0f);
     m_modeBadgeBox->setMarginRight(12.0f);
 
     m_modeBadge = new brls::Label();
     m_modeBadge->setText(detectDisplayBadge(m_cfg.handheldResolution));
-    m_modeBadge->setFontSize(12.5f);
+    m_modeBadge->setFontSize(13.5f);
     m_modeBadgeBox->addView(m_modeBadge);
     leftGroup->addView(m_modeBadgeBox);
 
     m_updateBadgeBox = new StyledSurfaceBox(brls::Axis::ROW);
-    m_updateBadgeBox->setHeight(28.0f);
-    m_updateBadgeBox->setPadding(0.0f, 10.0f, 0.0f, 10.0f);
+    m_updateBadgeBox->setHeight(30.0f);
+    m_updateBadgeBox->setPadding(0.0f, 11.0f, 0.0f, 11.0f);
     m_updateBadgeBox->setAlignItems(brls::AlignItems::CENTER);
-    m_updateBadgeBox->setSurfaceRadius(14.0f);
+    m_updateBadgeBox->setSurfaceRadius(15.0f);
     m_updateBadgeBox->setSurfaceBorderWidth(1.0f);
     m_updateBadgeBox->setHideHighlight(true);
     m_updateBadgeBox->setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
@@ -709,23 +709,23 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     });
     m_updateBadgeBox->addGestureRecognizer(new brls::TapGestureRecognizer(m_updateBadgeBox));
 
-    m_updateBadgeIcon = new VectorIconView(VectorIconKind::Download, 14.0f, pal.accent);
+    m_updateBadgeIcon = new VectorIconView(VectorIconKind::Download, 15.0f, pal.accent);
     m_updateBadgeIcon->setMarginRight(5.0f);
     m_updateBadgeBox->addView(m_updateBadgeIcon);
 
     m_updateBadgeLabel = new brls::Label();
     m_updateBadgeLabel->setText("发现新版本");
-    m_updateBadgeLabel->setFontSize(12.5f);
+    m_updateBadgeLabel->setFontSize(13.5f);
     m_updateBadgeLabel->setSingleLine(true);
     m_updateBadgeBox->addView(m_updateBadgeLabel);
     leftGroup->addView(m_updateBadgeBox);
 
     m_searchBox = new StyledSurfaceBox(brls::Axis::ROW);
-    m_searchBox->setHeight(38.0f);
-    m_searchBox->setMinWidth(156.0f);
-    m_searchBox->setMaxWidth(240.0f);
-    m_searchBox->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
-    m_searchBox->setSurfaceRadius(19.0f);
+    m_searchBox->setHeight(42.0f);
+    m_searchBox->setMinWidth(168.0f);
+    m_searchBox->setMaxWidth(260.0f);
+    m_searchBox->setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+    m_searchBox->setSurfaceRadius(21.0f);
     m_searchBox->setSurfaceBorderWidth(1.0f);
     m_searchBox->setHideHighlight(true);
     m_searchBox->setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
@@ -737,12 +737,12 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     });
     m_searchBox->addGestureRecognizer(new brls::TapGestureRecognizer(m_searchBox));
 
-    m_searchIcon = new VectorIconView(VectorIconKind::Search, 15.0f, pal.inkTertiary);
+    m_searchIcon = new VectorIconView(VectorIconKind::Search, 16.0f, pal.inkTertiary);
     m_searchIcon->setMarginRight(8.0f);
     m_searchBox->addView(m_searchIcon);
 
     m_searchChip = new brls::Label();
-    m_searchChip->setFontSize(13.5f);
+    m_searchChip->setFontSize(14.5f);
     m_searchChip->setSingleLine(true);
     m_searchChip->setText("搜索游戏 (Y)");
     m_searchBox->addView(m_searchChip);
@@ -754,9 +754,9 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     rightGroup->setAlignItems(brls::AlignItems::CENTER);
 
     m_accountBox = new StyledSurfaceBox(brls::Axis::ROW);
-    m_accountBox->setHeight(38.0f);
-    m_accountBox->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
-    m_accountBox->setSurfaceRadius(19.0f);
+    m_accountBox->setHeight(42.0f);
+    m_accountBox->setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+    m_accountBox->setSurfaceRadius(21.0f);
     m_accountBox->setSurfaceBorderWidth(1.0f);
     m_accountBox->setHideHighlight(true);
     m_accountBox->setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
@@ -773,21 +773,21 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     });
     m_accountBox->addGestureRecognizer(new brls::TapGestureRecognizer(m_accountBox));
 
-    m_accountIcon = new VectorIconView(VectorIconKind::Key, 17.0f, pal.accountGuestIcon);
+    m_accountIcon = new VectorIconView(VectorIconKind::Key, 18.0f, pal.accountGuestIcon);
     m_accountIcon->setMarginRight(7.0f);
     m_accountBox->addView(m_accountIcon);
 
     m_accountLabel = new brls::Label();
-    m_accountLabel->setFontSize(13.5f);
+    m_accountLabel->setFontSize(14.5f);
     m_accountLabel->setSingleLine(true);
     m_accountLabel->setMaxWidth(360.0f);
     m_accountBox->addView(m_accountLabel);
     rightGroup->addView(m_accountBox);
 
     m_menuBox = new StyledSurfaceBox(brls::Axis::ROW);
-    m_menuBox->setHeight(38.0f);
-    m_menuBox->setPadding(0.0f, 15.0f, 0.0f, 15.0f);
-    m_menuBox->setSurfaceRadius(19.0f);
+    m_menuBox->setHeight(42.0f);
+    m_menuBox->setPadding(0.0f, 17.0f, 0.0f, 17.0f);
+    m_menuBox->setSurfaceRadius(21.0f);
     m_menuBox->setSurfaceBorderWidth(1.0f);
     m_menuBox->setHideHighlight(true);
     m_menuBox->setFocusElevation(true, 0.0f, 1.0f, 1.5f, nvgRGBA(0, 0, 0, 0));
@@ -799,13 +799,13 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     });
     m_menuBox->addGestureRecognizer(new brls::TapGestureRecognizer(m_menuBox));
 
-    m_menuIcon = new VectorIconView(VectorIconKind::Menu, 16.0f, pal.inkPrimary);
+    m_menuIcon = new VectorIconView(VectorIconKind::Menu, 18.0f, pal.inkPrimary);
     m_menuIcon->setMarginRight(8.0f);
     m_menuBox->addView(m_menuIcon);
 
     m_menuLabel = new brls::Label();
     m_menuLabel->setText("菜单");
-    m_menuLabel->setFontSize(14.0f);
+    m_menuLabel->setFontSize(15.0f);
     m_menuBox->addView(m_menuLabel);
     rightGroup->addView(m_menuBox);
 
@@ -814,21 +814,21 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 
     // 分类药丸栏（支持窄屏横向滚动）
     m_categoryBar = new brls::Box(brls::Axis::ROW);
-    m_categoryBar->setHeight(50.0f);
+    m_categoryBar->setHeight(kLobbyCategoryH);
     m_categoryBar->setPadding(0.0f, 24.0f, 0.0f, 24.0f);
     m_categoryBar->setAlignItems(brls::AlignItems::CENTER);
     m_categoryBar->setLineBottom(1.0f);
 
     m_categoryScroll = new brls::HScrollingFrame();
     m_categoryScroll->setGrow(1.0f);
-    m_categoryScroll->setHeight(50.0f);
+    m_categoryScroll->setHeight(kLobbyCategoryH);
     m_categoryScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
     m_categoryScroll->setScrollingIndicatorVisible(false);
 
     m_categoryStrip = new brls::Box(brls::Axis::ROW);
     m_categoryStrip->setWidth(brls::View::AUTO);
-    m_categoryStrip->setHeight(50.0f);
-    m_categoryStrip->setPadding(9.0f, 0.0f, 9.0f, 0.0f);
+    m_categoryStrip->setHeight(kLobbyCategoryH);
+    m_categoryStrip->setPadding(12.0f, 0.0f, 12.0f, 0.0f);
     m_categoryStrip->setAlignItems(brls::AlignItems::CENTER);
 
     m_categoryScroll->setContentView(m_categoryStrip);
@@ -843,7 +843,7 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 
     // 底栏按键提示、居中署名信息 & 游戏计数
     m_footer = new brls::Box(brls::Axis::ROW);
-    m_footer->setHeight(40.0f);
+    m_footer->setHeight(kLobbyFooterH);
     m_footer->setPadding(0.0f, 24.0f, 0.0f, 24.0f);
     m_footer->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
     m_footer->setAlignItems(brls::AlignItems::CENTER);
@@ -858,19 +858,19 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 
     auto addFooterHint = [&](const char* keyText, const char* actionText, bool isAccountHint = false) {
         auto* cap = new StyledSurfaceBox(brls::Axis::ROW);
-        cap->setHeight(20.0f);
-        cap->setMinWidth(20.0f);
-        cap->setPadding(0.0f, 6.0f, 0.0f, 6.0f);
-        cap->setMarginRight(5.0f);
+        cap->setHeight(kLobbyKeycapH);
+        cap->setMinWidth(kLobbyKeycapMinW);
+        cap->setPadding(0.0f, 7.0f, 0.0f, 7.0f);
+        cap->setMarginRight(6.0f);
         cap->setAlignItems(brls::AlignItems::CENTER);
         cap->setJustifyContent(brls::JustifyContent::CENTER);
-        cap->setSurfaceRadius(6.0f);
+        cap->setSurfaceRadius(7.0f);
         cap->setSurfaceBorderWidth(1.0f);
         cap->setSurfaceColors(pal.surfacePill, pal.hairline);
 
         auto* capLbl = new brls::Label();
         capLbl->setText(keyText);
-        capLbl->setFontSize(11.0f);
+        capLbl->setFontSize(kLobbyKeycapFont);
         capLbl->setSingleLine(true);
         capLbl->setTextColor(pal.inkSecondary);
         cap->addView(capLbl);
@@ -878,10 +878,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
 
         auto* actLbl = new brls::Label();
         actLbl->setText(actionText);
-        actLbl->setFontSize(12.5f);
+        actLbl->setFontSize(kLobbyHintFont);
         actLbl->setSingleLine(true);
         actLbl->setTextColor(pal.inkTertiary);
-        actLbl->setMarginRight(12.0f);
+        actLbl->setMarginRight(14.0f);
         m_hintRow->addView(actLbl);
 
         m_footerKeycaps.push_back(cap);
@@ -910,11 +910,11 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_footer->addView(m_hintRow);
 
     m_creditBar = new StyledSurfaceBox(brls::Axis::ROW);
-    m_creditBar->setHeight(28.0f);
-    m_creditBar->setPadding(0.0f, 10.0f, 0.0f, 10.0f);
+    m_creditBar->setHeight(32.0f);
+    m_creditBar->setPadding(0.0f, 12.0f, 0.0f, 12.0f);
     m_creditBar->setAlignItems(brls::AlignItems::CENTER);
     m_creditBar->setJustifyContent(brls::JustifyContent::CENTER);
-    m_creditBar->setSurfaceRadius(8.0f);
+    m_creditBar->setSurfaceRadius(10.0f);
     m_creditBar->setSurfaceColors(nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 0), pal.cardBorderFocused);
     m_creditBar->setFocusBackgroundColor(pal.surfacePill);
     m_creditBar->setSurfaceBorderWidth(1.0f);
@@ -923,32 +923,32 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_creditBar->setFocusElevation(true, 0.0f, 1.0f, 1.25f, nvgRGBA(0, 0, 0, 0));
 
     auto* biliBadge = new brls::Box(brls::Axis::ROW);
-    biliBadge->setPadding(1.5f, 7.0f, 1.5f, 7.0f);
-    biliBadge->setCornerRadius(5.0f);
+    biliBadge->setPadding(2.0f, 8.0f, 2.0f, 8.0f);
+    biliBadge->setCornerRadius(6.0f);
     biliBadge->setBackgroundColor(pal.biliPink);
-    biliBadge->setMarginRight(7.0f);
+    biliBadge->setMarginRight(8.0f);
     auto* biliBadgeLabel = new brls::Label();
     biliBadgeLabel->setText("bilibili");
-    biliBadgeLabel->setFontSize(11.5f);
+    biliBadgeLabel->setFontSize(12.5f);
     biliBadgeLabel->setTextColor(nvgRGB(255, 255, 255));
     biliBadge->addView(biliBadgeLabel);
     m_creditBar->addView(biliBadge);
 
     m_creditPrefix = new brls::Label();
     m_creditPrefix->setText("UP主 ");
-    m_creditPrefix->setFontSize(12.5f);
+    m_creditPrefix->setFontSize(13.5f);
     m_creditPrefix->setSingleLine(true);
     m_creditBar->addView(m_creditPrefix);
 
     m_creditName = new brls::Label();
     m_creditName->setText("牛巨眼");
-    m_creditName->setFontSize(13.5f);
+    m_creditName->setFontSize(14.5f);
     m_creditName->setSingleLine(true);
     m_creditBar->addView(m_creditName);
 
     m_creditSuffix = new brls::Label();
     m_creditSuffix->setText(" · QQ群 1103495881");
-    m_creditSuffix->setFontSize(12.0f);
+    m_creditSuffix->setFontSize(13.0f);
     m_creditSuffix->setSingleLine(true);
     m_creditBar->addView(m_creditSuffix);
 
@@ -969,7 +969,7 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_footer->addView(m_creditBar);
 
     m_countLabel = new brls::Label();
-    m_countLabel->setFontSize(13.0f);
+    m_countLabel->setFontSize(14.0f);
     m_countLabel->setSingleLine(true);
     m_footer->addView(m_countLabel);
 
@@ -1345,15 +1345,15 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
     const bool hideBrandText = lm.contentW < 590.0f;
 
     if (m_header) {
-        m_header->setHeight(compact ? 52.0f : 64.0f);
+        m_header->setHeight(compact ? kLobbyHeaderHCompact : kLobbyHeaderH);
         m_header->setPadding(0.0f, lm.horizPad, 0.0f, lm.horizPad);
     }
     if (m_brandIcon) {
-        const float iconSz = compact ? 26.0f : 34.0f;
+        const float iconSz = compact ? 28.0f : 36.0f;
         m_brandIcon->setDimensions(iconSz, iconSz);
     }
     if (m_brandLabel) {
-        m_brandLabel->setFontSize(compact ? 18.0f : 22.0f);
+        m_brandLabel->setFontSize(compact ? 19.0f : 23.0f);
         m_brandLabel->setVisibility(hideBrandText ? brls::Visibility::GONE
                                                   : brls::Visibility::VISIBLE);
     }
@@ -1362,14 +1362,18 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
                                                        : brls::Visibility::GONE);
     }
     if (m_searchBox) {
-        m_searchBox->setMinWidth(ultraCompact ? 84.0f : (compact ? 104.0f : 156.0f));
-        m_searchBox->setMaxWidth(ultraCompact ? 124.0f : (compact ? 156.0f : 240.0f));
+        m_searchBox->setHeight(compact ? 38.0f : 42.0f);
+        m_searchBox->setMinWidth(ultraCompact ? 84.0f : (compact ? 110.0f : 168.0f));
+        m_searchBox->setMaxWidth(ultraCompact ? 124.0f : (compact ? 164.0f : 260.0f));
         m_searchBox->setPadding(
-            0.0f, ultraCompact ? 10.0f : 14.0f, 0.0f, ultraCompact ? 10.0f : 14.0f);
+            0.0f, ultraCompact ? 10.0f : (compact ? 12.0f : 16.0f), 0.0f,
+            ultraCompact ? 10.0f : (compact ? 12.0f : 16.0f));
     }
     if (m_accountBox) {
+        m_accountBox->setHeight(compact ? 38.0f : 42.0f);
         m_accountBox->setPadding(
-            0.0f, ultraCompact ? 10.0f : 14.0f, 0.0f, ultraCompact ? 10.0f : 14.0f);
+            0.0f, ultraCompact ? 10.0f : (compact ? 12.0f : 16.0f), 0.0f,
+            ultraCompact ? 10.0f : (compact ? 12.0f : 16.0f));
     }
     if (m_accountLabel) {
         m_accountLabel->setMaxWidth(
@@ -1384,10 +1388,12 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
         m_menuIcon->setMarginRight(ultraCompact ? 0.0f : 8.0f);
     }
     if (m_menuBox) {
+        m_menuBox->setHeight(compact ? 38.0f : 42.0f);
         m_menuBox->setPadding(
-            0.0f, ultraCompact ? 11.0f : 15.0f, 0.0f, ultraCompact ? 11.0f : 15.0f);
+            0.0f, ultraCompact ? 11.0f : (compact ? 13.0f : 17.0f), 0.0f,
+            ultraCompact ? 11.0f : (compact ? 13.0f : 17.0f));
     }
-    const float catH = compact ? 44.0f : 50.0f;
+    const float catH = compact ? kLobbyCategoryHCompact : kLobbyCategoryH;
     if (m_categoryBar) {
         m_categoryBar->setHeight(catH);
         m_categoryBar->setPadding(0.0f, lm.horizPad, 0.0f, lm.horizPad);
@@ -1397,9 +1403,11 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
     }
     if (m_categoryStrip) {
         m_categoryStrip->setHeight(catH);
+        const float stripPadY = compact ? 9.0f : 12.0f;
+        m_categoryStrip->setPadding(stripPadY, 0.0f, stripPadY, 0.0f);
     }
     if (m_footer) {
-        m_footer->setHeight(compact ? 34.0f : 40.0f);
+        m_footer->setHeight(compact ? kLobbyFooterHCompact : kLobbyFooterH);
         m_footer->setPadding(0.0f, lm.horizPad, 0.0f, lm.horizPad);
     }
     if (m_hintRow) {
@@ -1800,6 +1808,18 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
     const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
     m_categoryStrip->clearViews();
 
+    // 分类药丸尺寸（大屏默认档，窄屏收一档）；数字统一来自 lobby_grid_layout.hpp，
+    // 与 computeLobbyLayoutMetrics 的高度预算保持一致。
+    const LobbyLayoutMetrics stripLm = computeLobbyLayoutMetrics();
+    const bool compactStrip = stripLm.compactHeader;
+    const float pillH = compactStrip ? 32.0f : kLobbyPillH;
+    const float pillFont = compactStrip ? 14.0f : kLobbyPillFont;
+    const float pillPadX = compactStrip ? 13.0f : kLobbyPillPadX;
+    const float pillGap = compactStrip ? 5.0f : kLobbyPillGap;
+    const float capH = compactStrip ? 24.0f : kLobbyShoulderCapH;
+    const float capMinW = compactStrip ? 26.0f : kLobbyShoulderCapMinW;
+    const float capFont = compactStrip ? 11.5f : kLobbyShoulderCapFont;
+
     struct PillDef {
         std::string id;
         std::string label;
@@ -1816,20 +1836,20 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
 
     auto addShoulderCap = [&](const char* keyName, int delta, float marginLeft, float marginRight) {
         auto* cap = new StyledSurfaceBox(brls::Axis::ROW);
-        cap->setHeight(22.0f);
-        cap->setMinWidth(24.0f);
-        cap->setPadding(0.0f, 6.0f, 0.0f, 6.0f);
+        cap->setHeight(capH);
+        cap->setMinWidth(capMinW);
+        cap->setPadding(0.0f, 8.0f, 0.0f, 8.0f);
         cap->setMarginLeft(marginLeft);
         cap->setMarginRight(marginRight);
         cap->setAlignItems(brls::AlignItems::CENTER);
         cap->setJustifyContent(brls::JustifyContent::CENTER);
-        cap->setSurfaceRadius(6.0f);
+        cap->setSurfaceRadius(8.0f);
         cap->setSurfaceBorderWidth(1.0f);
         cap->setSurfaceColors(pal.surfacePill, pal.hairline);
 
         auto* lbl = new brls::Label();
         lbl->setText(keyName);
-        lbl->setFontSize(11.0f);
+        lbl->setFontSize(capFont);
         lbl->setTextColor(pal.inkTertiary);
         cap->addView(lbl);
 
@@ -1849,12 +1869,12 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
     for (const auto& p : pills) {
         const bool active = (m_selectedCategory == p.id) && m_searchQuery.empty();
         auto* pill = new StyledSurfaceBox(brls::Axis::ROW);
-        pill->setHeight(30.0f);
-        pill->setPadding(0.0f, 12.0f, 0.0f, 12.0f);
-        pill->setMarginRight(4.0f);
+        pill->setHeight(pillH);
+        pill->setPadding(0.0f, pillPadX, 0.0f, pillPadX);
+        pill->setMarginRight(pillGap);
         pill->setAlignItems(brls::AlignItems::CENTER);
         pill->setJustifyContent(brls::JustifyContent::CENTER);
-        pill->setSurfaceRadius(15.0f);
+        pill->setSurfaceRadius(kLobbyPillRadius);
         if (active) {
             pill->setSurfaceColors(pal.accent, nvgRGBA(0, 0, 0, 0));
             pill->setSurfaceBorderWidth(0.0f);
@@ -1867,7 +1887,7 @@ void LevelUpLobbyActivity::rebuildCategoryStrip() {
 
         auto* lbl = new brls::Label();
         lbl->setText(p.label);
-        lbl->setFontSize(13.5f);
+        lbl->setFontSize(pillFont);
         lbl->setTextColor(active ? nvgRGB(255, 255, 255) : pal.inkSecondary);
         pill->addView(lbl);
 
@@ -3078,6 +3098,7 @@ void LevelUpLobbyActivity::openAccountModal() {
     contentScroll->setGrow(1.0f);
     contentScroll->setMarginBottom(12.0f);
     contentScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    contentScroll->setEdgeFade(true, pal.modalBg);
 
     auto* contentBox = new brls::Box(brls::Axis::COLUMN);
     contentBox->setHeight(brls::View::AUTO);
@@ -3549,6 +3570,7 @@ void LevelUpLobbyActivity::openPlayHistoryModal() {
     auto* scroll = new AppleScrollingFrame(m_isDarkTheme);
     scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    scroll->setEdgeFade(true, pal.modalBg);
 
     auto* list = new brls::Box(brls::Axis::COLUMN);
     list->setHeight(brls::View::AUTO);
@@ -3854,6 +3876,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
     auto* scroll = new AppleScrollingFrame(m_isDarkTheme);
     scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    scroll->setEdgeFade(true, pal.modalBg);
 
     auto* list = new brls::Box(brls::Axis::COLUMN);
     list->setHeight(brls::View::AUTO);
@@ -3894,14 +3917,16 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
             row->setSurfaceBorderWidth(1.0f);
             row->setFocusable(true);
             row->setHideHighlight(true);
-            row->setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
+            // 这里不启用 elevation 渐变动画：滚动/换行时那 0.11s 的焦点高亮渐变会留下
+            // 一条白色拖影，看起来像「有个阴影跟着上一行」，改成即时高亮。
             if (i > 0) {
                 row->setLineTop(1.0f);
                 row->setLineColor(pal.hairline);
             }
 
             auto* keyCap = new StyledSurfaceBox(brls::Axis::ROW);
-            keyCap->setWidth(std::clamp(panelW * 0.27f, 130.0f, 212.0f));
+            const float keyCapW = std::clamp(panelW * 0.30f, 150.0f, 244.0f);
+            keyCap->setWidth(keyCapW);
             keyCap->setShrink(0.0f);
             keyCap->setPadding(5.0f, 10.0f, 5.0f, 10.0f);
             keyCap->setMarginRight(14.0f);
@@ -3914,6 +3939,9 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
             auto* keyLbl = new brls::Label();
             keyLbl->setText(entries[i].keyText);
             keyLbl->setFontSize(13.0f);
+            // 单行显示：按键列只放短按键串，长解释统一放描述列，避免换行把胶囊撑破。
+            keyLbl->setSingleLine(true);
+            keyLbl->setMaxWidth(keyCapW - 20.0f);
             keyLbl->setHorizontalAlign(brls::HorizontalAlign::CENTER);
             keyLbl->setTextColor(pal.accentText);
             keyCap->addView(keyLbl);
@@ -3939,57 +3967,57 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
 #ifdef __SWITCH__
     addSection("一 · 大厅操作",
                {
-                   {"左摇杆 / 方向键", "移动焦点选择游戏卡片、搜索框、账号胶囊或菜单按钮"},
-                   {"A / 触屏点击", "打开所选游戏详情页并启动云游戏"},
+                   {"摇杆 / 方向键", "移动焦点选择游戏卡片、搜索框、账号胶囊或菜单按钮"},
+                   {"A / 触屏", "打开所选游戏详情页并启动云游戏"},
                    {"B", "关闭当前弹窗或返回上一级界面"},
-                   {"Y / 点击搜索框", "呼出系统输入法搜索游戏（支持中文名 / 英文名 / 拼音关键字）"},
-                   {"X / 点击账号胶囊", "未登录时打开微信/App 扫码登录；已登录时查看 VIP / HP / MP 时长与切换/登出"},
-                   {"L / R（或点分类标签）", "切换上一分类 / 下一分类（全部、最近及各游戏分区）"},
-                   {"ZL / ZR（或点翻页按钮）", "切换到上一页 / 下一页游戏列表"},
-                   {"+ / 点击「菜单」按钮", "按 + 直达设置中心；点击右上角「菜单」可打开快捷菜单"},
+                   {"Y / 搜索框", "呼出系统输入法搜索游戏（支持中文名 / 英文名 / 拼音关键字）"},
+                   {"X / 账号胶囊", "未登录时打开微信/App 扫码登录；已登录时查看 VIP / HP / MP 时长与切换/登出"},
+                   {"L / R", "切换上一分类 / 下一分类（全部、最近及各游戏分区），也可直接点分类标签"},
+                   {"ZL / ZR", "切换到上一页 / 下一页游戏列表，也可点翻页按钮"},
+                   {"+ / 菜单", "按 + 直达设置中心；点击右上角「菜单」可打开快捷菜单"},
                    {"-", "有搜索关键字时一键清空搜索；无搜索时刷新在线游戏库与账号状态"},
                });
 
     addSection("二 · 游戏中手柄与串流菜单",
                {
-                   {"长按 - + +（0.4秒）", "呼出游戏内「串流菜单」（继续游戏、性能 HUD、强制刷新关键帧、HD震动、按键布局、触屏鼠标、退出云游戏）"},
-                   {"同时按 L + R + - + +", "无需等待，立即呼出游戏内「串流菜单」"},
-                   {"连接阶段按 B", "在画面尚未进入游戏前，随时取消当前云游戏连接并返回大厅"},
-                   {"双摇杆 / L3 / R3 / 十字键", "完整透传摇杆、按下摇杆与方向键；设置内可开启「反转摇杆 Y 轴」"},
-                   {"A / B / X / Y 与肩键", "映射标准动作键与 L / R / ZL / ZR / + / -；可在设置或串流菜单切换 Switch 原生或 Xbox（A-B / X-Y 互换）布局"},
-                   {"陀螺仪辅助瞄准", "支持在设置中心开启（关闭 / 仅按住 ZL 开启 / 常开），可选输出到右摇杆或相对鼠标，并调节灵敏度与 Y 轴反转"},
-                   {"掌机与无线手柄合并", "掌机 Joy-Con 与 1P 无线 Pro / Joy-Con 自动合并生效；支持 HD 震动开关与 0%–100% 强度调节"},
+                   {"长按 - + +", "长按约 0.4 秒呼出游戏内「串流菜单」（继续游戏、性能 HUD、强制刷新关键帧、HD震动、按键布局、触屏鼠标、退出云游戏）"},
+                   {"L + R + - + +", "同时按下无需等待，立即呼出游戏内「串流菜单」"},
+                   {"B（连接中）", "在画面尚未进入游戏前，随时取消当前云游戏连接并返回大厅"},
+                   {"摇杆 / L3 / R3", "完整透传双摇杆、按下摇杆与十字键；设置内可开启「反转摇杆 Y 轴」"},
+                   {"ABXY / 肩键", "映射标准动作键与 L / R / ZL / ZR / + / -；可在设置或串流菜单切换 Switch 原生或 Xbox（A-B / X-Y 互换）布局"},
+                   {"陀螺仪", "支持在设置中心开启（关闭 / 仅按住 ZL 开启 / 常开），可选输出到右摇杆或相对鼠标，并调节灵敏度与 Y 轴反转"},
+                   {"手柄合并", "掌机 Joy-Con 与 1P 无线 Pro / Joy-Con 自动合并生效；支持 HD 震动开关与 0%–100% 强度调节"},
                });
 
     addSection("三 · 游戏中触屏悬浮按钮与鼠标模式",
                {
-                   {"轻触屏幕任意位置", "在左上角显示「虚拟键盘」、右上角显示「鼠标模式」半透明悬浮按钮（无触屏操作 3 秒自动淡出）"},
-                   {"左上角「虚拟键盘」", "呼出 Switch 系统输入法，输入的文本直接发送到云端游戏"},
-                   {"右上角「鼠标模式」", "点击循环切换：点击模式 → 触控板模式 → 鼠标锁定（也可在设置与串流菜单切换）"},
-                   {"点击模式（默认）", "触屏绝对坐标直点：触摸位置即移动指针并触发左键按住/拖拽，适合点选菜单"},
+                   {"轻触屏幕", "在左上角显示「虚拟键盘」、右上角显示「鼠标模式」半透明悬浮按钮（无触屏操作 3 秒自动淡出）"},
+                   {"左上角悬浮键", "呼出 Switch 系统输入法，输入的文本直接发送到云端游戏"},
+                   {"右上角悬浮键", "点击循环切换：点击模式 → 触控板模式 → 鼠标锁定（也可在设置与串流菜单切换）"},
+                   {"点击模式", "（默认）触屏绝对坐标直点：触摸位置即移动指针并触发左键按住/拖拽，适合点选菜单"},
                    {"触控板模式", "单指滑动相对移动指针；单指轻点左键；双指轻点右键；双指上下滑动触发鼠标滚轮"},
-                   {"鼠标锁定模式", "屏蔽触屏向游戏发送鼠标输入，仅保留悬浮按钮响应，防止掌机游玩时误触屏幕"},
+                   {"鼠标锁定", "屏蔽触屏向游戏发送鼠标输入，仅保留悬浮按钮响应，防止掌机游玩时误触屏幕"},
                });
 #else
     addSection("一 · 大厅操作",
                {
-                   {"方向键 / 摇杆 / 鼠标", "移动焦点或点击选择游戏卡片、搜索框、账号与菜单"},
-                   {"A / Enter / 点击", "打开所选游戏详情页并启动云游戏"},
+                   {"方向键 / 鼠标", "移动焦点或点击选择游戏卡片、搜索框、账号与菜单"},
+                   {"A / Enter", "打开所选游戏详情页并启动云游戏"},
                    {"B / Esc", "关闭当前弹窗或返回上一级界面"},
-                   {"Y / 点击搜索框", "输入关键字搜索游戏（支持中文名 / 英文名 / 拼音首字母）"},
-                   {"X / 点击账号", "未登录时打开扫码登录；已登录时查看账号信息、时长与登出"},
-                   {"LB / RB（或点分类标签）", "切换上一分类 / 下一分类，分类栏支持横向滑动浏览"},
-                   {"LT / RT（或翻页按钮）", "切换到上一页 / 下一页游戏列表"},
-                   {"Start / 菜单按钮", "打开设置中心或快捷菜单（可调整界面缩放与分辨率）"},
+                   {"Y / 搜索框", "输入关键字搜索游戏（支持中文名 / 英文名 / 拼音首字母）"},
+                   {"X / 账号", "未登录时打开扫码登录；已登录时查看账号信息、时长与登出"},
+                   {"LB / RB", "切换上一分类 / 下一分类，分类栏支持横向滑动浏览，也可直接点分类标签"},
+                   {"LT / RT", "切换到上一页 / 下一页游戏列表，也可点翻页按钮"},
+                   {"Start / 菜单", "打开设置中心或快捷菜单（可调整界面缩放与分辨率）"},
                    {"Select", "有搜索关键字时清空搜索；无搜索时刷新在线游戏库"},
                });
 
     addSection("二 · 游戏中操作与串流菜单",
                {
-                   {"F9 或长按 Select+Start", "呼出游戏内「串流菜单」（性能 HUD、刷新关键帧、震动与音频、退出云游戏）；同时按 LB+RB+Select+Start 可立即呼出"},
-                   {"连接阶段按 B / Esc", "在画面尚未进入游戏前，随时取消当前连接并返回大厅"},
-                   {"手柄输入透传", "完整透传 1P / 2P 手柄按键、双摇杆与线性扳机，支持手柄震动开关与强度调节"},
-                   {"键盘 / 鼠标 / 触控", "桌面端透传键鼠操作；触屏设备支持点击/滑动，屏幕上方轻触可呼出悬浮按钮"},
+                   {"F9 / 长按 Select+Start", "呼出游戏内「串流菜单」（性能 HUD、刷新关键帧、震动与音频、退出云游戏）；同时按 LB+RB+Select+Start 可立即呼出"},
+                   {"B / Esc（连接中）", "在画面尚未进入游戏前，随时取消当前连接并返回大厅"},
+                   {"手柄透传", "完整透传 1P / 2P 手柄按键、双摇杆与线性扳机，支持手柄震动开关与强度调节"},
+                   {"键鼠 / 触控", "桌面端透传键鼠操作；触屏设备支持点击/滑动，屏幕上方轻触可呼出悬浮按钮"},
                });
 #endif
 
@@ -4103,6 +4131,7 @@ void LevelUpLobbyActivity::openSettingsModal() {
     auto* scroll = new AppleScrollingFrame(m_isDarkTheme);
     scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    scroll->setEdgeFade(true, pal.modalBg);
 
     auto* list = new brls::Box(brls::Axis::COLUMN);
     list->setHeight(brls::View::AUTO);
@@ -4920,6 +4949,7 @@ void LevelUpLobbyActivity::openUpdateModal(const updater::UpdateManifest& manife
     notesScroll->setMinHeight(140.0f);
     notesScroll->setMarginBottom(8.0f);
     notesScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    notesScroll->setEdgeFade(true, pal.modalBg);
 
     auto* notesBox = new StyledSurfaceBox(brls::Axis::COLUMN);
     notesBox->setHeight(brls::View::AUTO);
