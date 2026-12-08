@@ -416,25 +416,39 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
 
         rtc::RtcpReceivingSession::incoming(binaryMsgs, send);
 
-        const uint32_t ssrc = mSsrc;
-        if (ssrc != 0) {
-            m_videoSsrc.store(ssrc);
-        }
-
         const int64_t nowMs = unixMillisNow();
+        const bool filterPts = m_hasAllowedPts.load(std::memory_order_acquire);
+        rtc::message_vector filteredMsgs;
+        filteredMsgs.reserve(binaryMsgs.size());
+        uint32_t validSsrc = 0;
         {
             std::lock_guard seqLock(m_seqMu);
-            for (const auto& m : binaryMsgs) {
+            for (auto& m : binaryMsgs) {
                 if (!m || m->type != rtc::Message::Binary || m->size() < sizeof(rtc::RtpHeader)) {
                     continue;
                 }
-                m_bytesRecv.fetch_add(m->size());
                 const auto* rtp = reinterpret_cast<const rtc::RtpHeader*>(m->data());
+                const uint8_t pt = rtp->payloadType() & 0x7FU;
+                if (filterPts && !isAllowedPtLocked(pt)) {
+                    // Drop un-unwrapped RTX or stray non-H.264 packets so their separate
+                    // SSRC/sequence space cannot hijack REMB/RR or reset RtpReorderBuffer.
+                    continue;
+                }
+                validSsrc = rtp->ssrc();
+                m_bytesRecv.fetch_add(m->size());
                 recordSeqAndJitterLocked(rtp->seqNumber(), rtp->timestamp(), nowMs);
+                filteredMsgs.push_back(std::move(m));
             }
         }
 
-        messages.swap(binaryMsgs);
+        if (validSsrc != 0) {
+            mSsrc = validSsrc;
+            m_videoSsrc.store(validSsrc);
+        } else if (!filterPts && mSsrc != 0) {
+            m_videoSsrc.store(mSsrc);
+        }
+
+        messages.swap(filteredMsgs);
 
         for (const auto& m : controlMsgs) {
             if (!m || m->size() < sizeof(rtc::RtcpHeader)) {
@@ -617,6 +631,20 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         }
     }
 
+    void setAllowedPayloadTypes(const std::vector<uint8_t>& pts) {
+        std::lock_guard lock(m_seqMu);
+        m_allowedPtMaskLow = 0;
+        m_allowedPtMaskHigh = 0;
+        for (uint8_t pt : pts) {
+            if (pt < 64) {
+                m_allowedPtMaskLow |= (1ULL << pt);
+            } else if (pt < 128) {
+                m_allowedPtMaskHigh |= (1ULL << (pt - 64));
+            }
+        }
+        m_hasAllowedPts.store(!pts.empty(), std::memory_order_release);
+    }
+
     uint32_t videoSsrc() const { return m_videoSsrc.load(); }
     uint64_t pliSent() const { return m_pliSent.load(); }
     uint64_t firSent() const { return m_firSent.load(); }
@@ -684,8 +712,22 @@ class LevelUpRtcpHandler final : public rtc::RtcpReceivingSession {
         }
     }
 
+    bool isAllowedPtLocked(uint8_t pt) const {
+        if (pt < 64) {
+            return (m_allowedPtMaskLow & (1ULL << pt)) != 0;
+        }
+        if (pt < 128) {
+            return (m_allowedPtMaskHigh & (1ULL << (pt - 64))) != 0;
+        }
+        return false;
+    }
+
     const bool m_enableRemb;
     const uint32_t m_rembBitrateBps;
+
+    std::atomic<bool> m_hasAllowedPts{false};
+    uint64_t m_allowedPtMaskLow = 0;
+    uint64_t m_allowedPtMaskHigh = 0;
 
     mutable std::mutex m_sendMu;
     rtc::message_callback m_sendCb;
@@ -1163,10 +1205,14 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
                     desc.removeRtpMap(pt);
                 }
 
+                std::vector<uint8_t> primaryPts;
                 for (int pt : desc.payloadTypes()) {
                     auto* rm = desc.rtpMap(pt);
                     if (!rm || !equalsIgnoreCase(rm->format, "H264")) {
                         continue;
+                    }
+                    if (pt >= 0 && pt < 128) {
+                        primaryPts.push_back(static_cast<uint8_t>(pt));
                     }
                     rm->removeFeedback("transport-cc");
                     rm->removeFeedback("rrtr");
@@ -1193,6 +1239,9 @@ struct RtcSession::Impl : std::enable_shared_from_this<RtcSession::Impl> {
 #endif
                 stripTwccExtmaps(desc);
                 vt->setDescription(std::move(desc));
+                if (auto rh = getRtcpHandler()) {
+                    rh->setAllowedPayloadTypes(primaryPts);
+                }
             }
 
             if (auto at = getAudioTrack()) {
