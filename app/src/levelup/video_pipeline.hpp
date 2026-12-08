@@ -51,6 +51,9 @@ struct PipelineStatsSnapshot {
     int width = 0;
     int height = 0;
     bool needKey = false;
+    /// Android only: decoded frames go straight into the platform surface
+    /// (MediaCodec zero-copy), so the GL uploader must not draw them.
+    bool androidSurfaceDirect = false;
 };
 
 class VideoPipeline {
@@ -136,6 +139,8 @@ class VideoPipeline {
     std::atomic<uint32_t> m_decodeTimeUs{0};
     std::atomic<int> m_width{0};
     std::atomic<int> m_height{0};
+    /// Android: MediaCodec renders into the platform surface, no CPU frames.
+    std::atomic<bool> m_androidSurfaceDirect{false};
 };
 
 } // namespace levelup::video

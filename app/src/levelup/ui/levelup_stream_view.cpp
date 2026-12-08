@@ -871,11 +871,22 @@ void LevelUpStreamView::draw(NVGcontext* vg,
 
     const int surfaceWidth = m_videoSurfaceW;
     const int surfaceHeight = m_videoSurfaceH;
-    AVFrameHolder::instance().get([this, vg, surfaceWidth, surfaceHeight](AVFrame* frame) {
-        if (m_renderer) {
-            m_renderer->draw(vg, surfaceWidth, surfaceHeight, frame, 0);
-        }
-    });
+#if defined(PLATFORM_ANDROID)
+    // MediaCodec zero-copy: the picture is rendered by the SurfaceView sitting
+    // below this GL layer, so clear to fully transparent and skip the upload.
+    // If the pipeline reports ByteBuffer mode we keep the regular GL draw.
+    if (m_orchestrator.stats().video.androidSurfaceDirect) {
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    } else
+#endif
+    {
+        AVFrameHolder::instance().get([this, vg, surfaceWidth, surfaceHeight](AVFrame* frame) {
+            if (m_renderer) {
+                m_renderer->draw(vg, surfaceWidth, surfaceHeight, frame, 0);
+            }
+        });
+    }
 #endif
 
     const auto snap = m_orchestrator.stats();

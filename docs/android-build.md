@@ -83,7 +83,7 @@ unzip -p <apk> lib/arm64-v8a/libMoonlight.so | strings | grep -c -E 'ytcx|union/
 | 屏幕方向 | `android:screenOrientation="sensorLandscape"`；`configChanges` 已含 `orientation\|screenSize`，旋转不重建 Activity |
 | 无触摸设备 | `android.hardware.touchscreen` / `android.hardware.gamepad` / `android.software.leanback` 全部 `required="false"`，没有触摸屏的盒子也能安装 |
 | 遥控器映射 | 遥控器发的是 Android keycode，SDL3 转成 scancode 后由 Borealis 消费：`DPAD_UP/DOWN/LEFT/RIGHT → 方向键`、`DPAD_CENTER → SDL_SCANCODE_RETURN → 确认`、`BACK / ESCAPE → 返回`、`MENU → X`。因此遥控器无需额外适配 |
-| 硬解 | LevelUp 串流链路走 `video_pipeline` 的 `h264_mediacodec`（ByteBuffer 模式：VPU 解出 NV12 系统内存后由 GL/GLES 上传上屏）；`-DLEVEUP_ENABLE_WEBRTC=OFF` 退回 Moonlight 界面时才用 `hevc_mediacodec` + **MediaCodec Surface 零拷贝**（`FFmpegVideoDecoderAndroidHelpers.cpp` 的 `getMediaCodecVideoSurface`，帧不进 CPU） |
+| 硬解 | LevelUp 串流链路走 `video_pipeline` 的 `h264_mediacodec`，默认 **MediaCodec Surface 零拷贝**：解码帧由 `PlatformUtils` 装的 SurfaceView 直接呈现，不过 CPU；拿不到 Surface 时自动回退 ByteBuffer 模式（VPU 解出 NV12 → GL 上传）。用 `config.json` 的 `android_surface_direct: false` 或环境变量 `LEVELUP_ANDROID_SURFACE=0` 可强制回退 |
 
 侧载方式（电视上一般没有 Play 商店）：
 
@@ -97,7 +97,7 @@ adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
 已知限制：
 
 - **无 x86 / x86_64 ABI**：少数 x86 芯片机顶盒装不上（实体电视盒子基本都是 ARM）。
-- **LevelUp 串流链路不是零拷贝硬解**：`video_pipeline` 用 `h264_mediacodec` 的 ByteBuffer 模式，解码帧是 CPU 侧 NV12 再上传 GL；1080p60 在盒子上没问题，4K / 高码率要靠后续把 MediaCodec Surface 直通接进 LevelUp 链路（`FFmpegVideoDecoderAndroidHelpers.cpp` 里已有现成实现可搬）。
+- **零拷贝要求 GL 覆盖层能正确合成**：画面由 SurfaceView 呈现，Borealis 的 GL 层靠 `SDLSurface.enableMediaCodecOverlay()`（`setZOrderMediaOverlay` + `TRANSLUCENT`）叠在上面，`LevelUpStreamView` 在零拷贝模式下每帧清到全透明。个别盒子的 GPU/驱动若不支持透明覆盖，会表现为「UI 正常、画面黑」，此时把 `config.json` 的 `android_surface_direct` 改成 `false`（或 `LEVELUP_ANDROID_SURFACE=0`）即可回到 ByteBuffer 模式。
 - **只解 H.264**：`video_pipeline` 目前硬编码 `AV_CODEC_ID_H264`，4K HEVC 需要补 `hevc_mediacodec` 分支。
 
 ## 常见坑位

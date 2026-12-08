@@ -3,6 +3,10 @@
 #include "levelup/crypto_util.hpp"
 #include "levelup/log.hpp"
 
+#if defined(PLATFORM_ANDROID)
+#include "Settings.hpp"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -72,6 +76,24 @@ bool shouldUseAndroidMediaCodec() {
         return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
     }
     return true;
+}
+
+// MediaCodec can either hand decoded NV12 back through a ByteBuffer (CPU copy,
+// then a GL upload) or render straight into the SurfaceView below the GL layer
+// (zero-copy). The surface path removes the per-frame memcpy that punishes 4K /
+// high-bitrate streams on TV boxes, but it changes how the picture is composed
+// on screen, so it is opt-in until it has been validated on the target device.
+//
+//   LEVELUP_ANDROID_SURFACE=1    force the surface path on
+//   LEVELUP_ANDROID_SURFACE=0    force the ByteBuffer path on
+// otherwise the persisted setting (android_surface_direct, default on) decides.
+bool shouldUseAndroidSurface() {
+    const char* env = std::getenv("LEVELUP_ANDROID_SURFACE");
+    if (env != nullptr && env[0] != '\0') {
+        const char c = env[0];
+        return !(c == '0' || c == 'n' || c == 'N' || c == 'f' || c == 'F');
+    }
+    return Settings::instance().use_android_surface();
 }
 
 } // namespace
@@ -537,6 +559,7 @@ PipelineStatsSnapshot VideoPipeline::stats() const {
     snap.decodeTimeUs = m_decodeTimeUs.load(std::memory_order_relaxed);
     snap.width = m_width.load();
     snap.height = m_height.load();
+    snap.androidSurfaceDirect = m_androidSurfaceDirect.load(std::memory_order_relaxed);
     return snap;
 }
 
@@ -593,6 +616,10 @@ void VideoPipeline::decodeLoop() {
     bool androidMediaCodecFailed = false;
     bool androidMediaCodecNoLowDelay = false;
     bool usingAndroidMediaCodec = false;
+    ffmpeg::decoder::AndroidMediaCodecState androidMediaCodecState{};
+    const bool androidSurfaceWanted = shouldUseAndroidSurface();
+    bool androidSurfaceFailed = false;
+    bool androidSurfaceDirect = false;
 #endif
 
     auto closeCodec = [&]() {
@@ -626,6 +653,10 @@ void VideoPipeline::decodeLoop() {
         zeroCopyActive = false;
 #elif defined(__linux__) && defined(PLATFORM_DESKTOP)
         ffmpeg::decoder::resetLinuxHardwareState(linuxHwState);
+#elif defined(PLATFORM_ANDROID)
+        ffmpeg::decoder::cleanupAndroidMediaCodecState(androidMediaCodecState);
+        androidSurfaceDirect = false;
+        m_androidSurfaceDirect.store(false, std::memory_order_relaxed);
 #endif
     };
 
@@ -751,9 +782,28 @@ void VideoPipeline::decodeLoop() {
                     codecCtx->extradata_size = static_cast<int>(curExtradata.size());
                 }
             }
-            // ByteBuffer mode (no Surface): outputs CPU NV12/YUV420P frames for GLVideoRenderer.
             codecCtx->thread_type = FF_THREAD_FRAME;
             codecCtx->thread_count = 1;
+            // Zero-copy: MediaCodec renders into the SurfaceView that SDLActivity
+            // installs below the translucent GL layer, so decoded frames never
+            // touch the CPU. Falls back to ByteBuffer mode when no surface exists.
+            if (androidSurfaceWanted && !androidSurfaceFailed) {
+                if (!hwDeviceCtx) {
+                    const int hwErr =
+                        ffmpeg::decoder::initializeAndroidMediaCodecHardwareDevice(
+                            androidMediaCodecState, hwDeviceCtx, w, h);
+                    if (hwErr < 0) {
+                        logWarn("[Video] Android MediaCodec surface unavailable; keeping "
+                                "ByteBuffer mode (CPU NV12 -> GL)");
+                        androidSurfaceFailed = true;
+                        hwDeviceCtx = nullptr;
+                    }
+                }
+                if (hwDeviceCtx) {
+                    codecCtx->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+                    androidSurfaceDirect = true;
+                }
+            }
         } else {
             // Software fallback on Android: frame threading scales across cores on 1-slice streams.
             codecCtx->thread_type = FF_THREAD_FRAME;
@@ -771,6 +821,18 @@ void VideoPipeline::decodeLoop() {
             logError(std::string("[Video] avcodec_open2 failed: ") + ebuf);
             closeCodec();
 #if defined(PLATFORM_ANDROID)
+            if (androidSurfaceDirect && !androidSurfaceFailed) {
+                logWarn("[Video] h264_mediacodec surface (zero-copy) open failed; retrying "
+                        "with ByteBuffer mode");
+                androidSurfaceFailed = true;
+                androidSurfaceDirect = false;
+                ffmpeg::decoder::cleanupAndroidMediaCodecState(androidMediaCodecState);
+                if (hwDeviceCtx) {
+                    av_buffer_unref(&hwDeviceCtx);
+                    hwDeviceCtx = nullptr;
+                }
+                return openCodec(w, h);
+            }
             if (usingAndroidMediaCodec && !androidMediaCodecNoLowDelay) {
                 logWarn("[Video] h264_mediacodec open failed with LOW_DELAY; retrying without LOW_DELAY");
                 androidMediaCodecNoLowDelay = true;
@@ -809,10 +871,17 @@ void VideoPipeline::decodeLoop() {
         }
 #elif defined(PLATFORM_ANDROID)
         if (usingAndroidMediaCodec) {
-            logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec (ByteBuffer)");
+            if (androidSurfaceDirect) {
+                logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec "
+                        "(Surface zero-copy)");
+            } else {
+                logInfo("[Video] Android hardware H.264 decoder active: h264_mediacodec "
+                        "(ByteBuffer)");
+            }
         } else {
             logInfo("[Video] Android software H.264 decoder active (FF_THREAD_FRAME, threads=4)");
         }
+        m_androidSurfaceDirect.store(androidSurfaceDirect, std::memory_order_relaxed);
 #endif
         logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
         return true;
@@ -905,6 +974,20 @@ void VideoPipeline::decodeLoop() {
                     AVFrameHolder::instance().recycleWriteFrame(frame);
                     return r;
                 }
+#if defined(PLATFORM_ANDROID)
+                // Surface (zero-copy) mode: MediaCodec already composited this
+                // frame into the platform surface, so there are no CPU pixels to
+                // hand to the GL uploader — just return the slot to the pool.
+                if (androidSurfaceDirect && frame->format == AV_PIX_FMT_MEDIACODEC) {
+                    if (frame->width > 0 && frame->height > 0) {
+                        m_width.store(frame->width);
+                        m_height.store(frame->height);
+                    }
+                    AVFrameHolder::instance().recycleWriteFrame(frame);
+                    outCount++;
+                    continue;
+                }
+#endif
 #if !defined(__SWITCH__)
                 bool needsCpuTransfer = false;
                 if (frame->hw_frames_ctx != nullptr) {
