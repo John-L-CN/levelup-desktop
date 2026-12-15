@@ -218,6 +218,21 @@ int main() {
         assert(multi.size() == 1 && multi[0].gameId == "pinyin-b");
         auto none = matchGames(games, "zzzzzz");
         assert(none.empty());
+
+        // Common title alias: the library ships "人中之龙", players search "如龙".
+        GameEntry c;
+        c.gameId = "pinyin-c";
+        c.name = "人中之龙 6";
+        c.fullName = "人中之龙 6 生命诗篇";
+        games.push_back(c);
+        auto aliasFull = matchGames(games, "rulong");
+        assert(!aliasFull.empty() && aliasFull[0].gameId == "pinyin-c");
+        auto aliasInitials = matchGames(games, "rl");
+        assert(!aliasInitials.empty() && aliasInitials[0].gameId == "pinyin-c");
+        auto aliasCn = matchGames(games, "如龙");
+        assert(!aliasCn.empty() && aliasCn[0].gameId == "pinyin-c");
+        auto official = matchGames(games, "renzhongzhilong");
+        assert(!official.empty() && official[0].gameId == "pinyin-c");
     }
 
     // 5. Corrupted / null-typed games_library.json must not throw, falls back to bundled romfs

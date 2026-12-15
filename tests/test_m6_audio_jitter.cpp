@@ -133,6 +133,16 @@ int main() {
         assert(jb.take(0, out) == JitterBuffer::Take::Packet && out[0] == 7);
     }
 
+    // 9. Optional playout delay holds packets after arrival for jitter smoothing
+    {
+        JitterBuffer jb;
+        pushTag(jb, 700, 7, 100);
+        std::vector<uint8_t> out;
+        assert(jb.take(129, out, 30) == JitterBuffer::Take::None);
+        assert(jb.take(130, out, 30) == JitterBuffer::Take::Packet && out[0] == 7);
+        assert(jb.dropped() == 0 && jb.concealed() == 0);
+    }
+
     std::cout << "test_m6_audio_jitter: ALL PASSED\n";
     return 0;
 }

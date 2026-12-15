@@ -450,6 +450,7 @@ constexpr int kDesktopMaxFrameSamples = 2880;
 constexpr size_t kDesktopMaxPayloadBytes = 1500;
 constexpr int kDesktopTargetQueuedMs = 45;
 constexpr int kDesktopMaxQueuedMs = 120;
+constexpr int64_t kDesktopJitterReleaseMs = 30;
 
 int64_t desktopSteadyMs() {
     using namespace std::chrono;
@@ -505,13 +506,17 @@ struct AudioPlayer::Impl {
             }
 
             if (queuedMs() > kDesktopMaxQueuedMs) {
-                DesktopAudioMixer::instance().clearGame();
+                // Trim back to the target cushion instead of clearing the
+                // whole ring (which caused an audible gap / click on bursts).
+                const size_t keepFrames = static_cast<size_t>(
+                    (static_cast<uint64_t>(kDesktopTargetQueuedMs) * kDesktopSampleRate) / 1000ULL);
+                DesktopAudioMixer::instance().trimGameTo(keepFrames);
             }
 
             JitterBuffer::Take action = JitterBuffer::Take::None;
             {
                 std::unique_lock lk(qmu);
-                action = jitter.take(desktopSteadyMs(), payload);
+                action = jitter.take(desktopSteadyMs(), payload, kDesktopJitterReleaseMs);
                 syncCountersLocked();
                 if (action == JitterBuffer::Take::None) {
                     qcv.wait_for(lk, std::chrono::milliseconds(8), [&]() {

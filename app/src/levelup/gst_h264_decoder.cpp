@@ -263,46 +263,66 @@ bool GstH264Decoder::open(int width, int height, std::string* errOut) {
 
     const auto start = std::chrono::steady_clock::now();
     // appsrc pushes complete Annex-B access units. h264parse aligns them for
-    // v4l2slh264dec; videoconvert copies the decoded DMABuf frame to normal
-    // NV12 memory that appsink can extract without another GStreamer header.
-    const char* description =
+    // v4l2slh264dec; with the NV12 caps filter the decoder can output system
+    // memory directly (the RK3326 Hantro decoder supports both DMABuf and
+    // normal NV12). A software videoconvert is only used as a fallback because
+    // it is expensive on the R36S CPU and was a source of frame drops.
+    const char* descriptions[] = {
+        "appsrc name=src format=time stream-type=stream do-timestamp=true "
+        "caps=\"video/x-h264,stream-format=byte-stream,alignment=au\" ! "
+        "h264parse ! v4l2slh264dec ! video/x-raw,format=NV12 ! "
+        "appsink name=sink sync=false max-buffers=4 drop=true",
         "appsrc name=src format=time stream-type=stream do-timestamp=true "
         "caps=\"video/x-h264,stream-format=byte-stream,alignment=au\" ! "
         "h264parse ! v4l2slh264dec ! videoconvert ! video/x-raw,format=NV12 ! "
-        "appsink name=sink sync=false max-buffers=4 drop=true";
-    GError* error = nullptr;
-    GstElement* pipeline = api.parseLaunch(description, &error);
+        "appsink name=sink sync=false max-buffers=4 drop=true",
+    };
+    GstElement* pipeline = nullptr;
+    GstAppSrc* appSrc = nullptr;
+    GstAppSink* appSink = nullptr;
+    std::string lastError;
+    for (size_t variant = 0; variant < sizeof(descriptions) / sizeof(descriptions[0]); ++variant) {
+        GError* error = nullptr;
+        pipeline = api.parseLaunch(descriptions[variant], &error);
+        if (pipeline == nullptr) {
+            lastError = error && error->message ? error->message : "gst_parse_launch failed";
+            if (error && api.errorFree) {
+                api.errorFree(error);
+            }
+            logWarn("[GstH264] cannot create v4l2slh264dec pipeline variant " +
+                    std::to_string(variant) + ": " + lastError);
+            continue;
+        }
+        appSrc = static_cast<GstAppSrc*>(api.binGetByName(pipeline, "src"));
+        appSink = static_cast<GstAppSink*>(api.binGetByName(pipeline, "sink"));
+        if (appSrc == nullptr || appSink == nullptr) {
+            if (appSrc) api.objectUnref(appSrc);
+            if (appSink) api.objectUnref(appSink);
+            api.objectUnref(pipeline);
+            appSrc = nullptr;
+            appSink = nullptr;
+            pipeline = nullptr;
+            lastError = "appsink/appsrc missing from GStreamer pipeline";
+            continue;
+        }
+        if (api.elementSetState(pipeline, 4 /* GST_STATE_PLAYING */) != 0) {
+            api.objectUnref(appSrc);
+            api.objectUnref(appSink);
+            api.objectUnref(pipeline);
+            appSrc = nullptr;
+            appSink = nullptr;
+            pipeline = nullptr;
+            lastError = "GStreamer v4l2slh264dec failed to enter PLAYING";
+            logWarn("[GstH264] pipeline variant " + std::to_string(variant) + " failed: " + lastError);
+            continue;
+        }
+        logInfo("[GstH264] pipeline variant " + std::to_string(variant) +
+                (variant == 0 ? " (direct NV12)" : " (videoconvert fallback)") + " ready");
+        break;
+    }
     if (pipeline == nullptr) {
-        std::string message = error && error->message ? error->message : "gst_parse_launch failed";
-        if (error && api.errorFree) {
-            api.errorFree(error);
-        }
         if (errOut) {
-            *errOut = message;
-        }
-        logWarn("[GstH264] cannot create v4l2slh264dec pipeline: " + message);
-        return false;
-    }
-
-    auto* appSrc = static_cast<GstAppSrc*>(api.binGetByName(pipeline, "src"));
-    auto* appSink = static_cast<GstAppSink*>(api.binGetByName(pipeline, "sink"));
-    if (appSrc == nullptr || appSink == nullptr) {
-        if (appSrc) api.objectUnref(appSrc);
-        if (appSink) api.objectUnref(appSink);
-        api.objectUnref(pipeline);
-        if (errOut) {
-            *errOut = "appsink/appsrc missing from GStreamer pipeline";
-        }
-        return false;
-    }
-
-    const int stateResult = api.elementSetState(pipeline, 4 /* GST_STATE_PLAYING */);
-    if (stateResult == 0 /* GST_STATE_CHANGE_FAILURE */) {
-        api.objectUnref(appSrc);
-        api.objectUnref(appSink);
-        api.objectUnref(pipeline);
-        if (errOut) {
-            *errOut = "GStreamer v4l2slh264dec failed to enter PLAYING";
+            *errOut = lastError.empty() ? "GStreamer v4l2slh264dec pipeline unavailable" : lastError;
         }
         return false;
     }
@@ -318,7 +338,7 @@ bool GstH264Decoder::open(int width, int height, std::string* errOut) {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-    logInfo("[GstH264] pipeline ready: h264parse ! v4l2slh264dec ! videoconvert ! NV12 appsink (" +
+    logInfo("[GstH264] pipeline ready: h264parse ! v4l2slh264dec ! NV12 appsink (" +
             std::to_string(width) + "x" + std::to_string(height) + ", init=" +
             std::to_string(ms) + "ms)");
     return true;

@@ -32,15 +32,22 @@ class StereoRingBuffer {
     /// Saturating-mixes up to `frames` frames on top of `dst`. Returns frames mixed.
     size_t popAdd(int16_t* dst, size_t frames);
 
+    /// Asks the consumer side to discard up to `frames` oldest queued frames.
+    /// Only the audio callback touches m_read, so producers use this request
+    /// instead of mutating the consumer index directly.
+    void requestDiscard(size_t frames);
+
     void clear();
     size_t size() const;
     size_t capacity() const { return m_capacity; }
 
   private:
+    void applyPendingDiscard();
     std::vector<int16_t> m_samples; // frames * 2
     size_t m_capacity = 0;
     std::atomic<size_t> m_read{0};
     std::atomic<size_t> m_write{0};
+    std::atomic<size_t> m_discardRequest{0};
 };
 
 /// One process-wide SDL playback device shared by game audio and UI sounds.
@@ -59,6 +66,7 @@ class DesktopAudioMixer {
     void queueGame(const int16_t* interleaved, size_t frames);
     void queueSfx(const int16_t* interleaved, size_t frames);
     void clearGame();
+    void trimGameTo(size_t keepFrames);
     void clearSfx();
 
     size_t gameQueuedFrames() const { return m_game.size(); }
