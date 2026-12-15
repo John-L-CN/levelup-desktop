@@ -111,6 +111,7 @@ R36S 特化版以 `io.github.levelup.levelup` 上架 Gizlet Store，产物为
 - 本地运行：`./scripts/dev.sh run`。
 - 在线更新清单：`python3 scripts/ci/publish_gizlet_update.py --tag v0.5.0 --gzl <包> --out update-gizlet.json`，
   下载节点优先使用 gh-proxy.com / ghproxy.net / ghfast.top 等 GitHub 国内加速镜像。
+- 隐私说明见 [PrivacyPolicy.md](PrivacyPolicy.md)；Store 介绍页的按键表使用 Markdown 列表，Gizlet 的页面渲染器会把管道表格显示成普通文本。
 
 **不提供 wasm32 网页包**：LevelUP 是原生 ARM64 云游戏串流客户端，依赖 Gizlet Runtime 的
 SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏览器内无法提供同等的延迟、

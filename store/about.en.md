@@ -24,16 +24,14 @@ LevelUP is a cloud gaming client tuned specifically for the R36S (RK3326, 640×4
 
 ## Controls
 
-| Button | Lobby action |
-|---|---|
-| D-pad | Move focus |
-| A | Open game details / start |
-| B | Back / close dialog |
-| X | Sign in / account |
-| Y | Search games |
-| L / R | Previous / next category |
-| Start | Quick menu / settings |
-| Select | Refresh list / clear search |
+- **D-pad** — move focus
+- **A** — open game details / start
+- **B** — back / close dialog
+- **X** — sign in / account
+- **Y** — search games
+- **L / R** — previous / next category
+- **Start** — quick menu / settings
+- **Select** — refresh list / clear search
 
 In stream the buttons belong to the game; remap them in LevelUP's input settings.
 
@@ -52,6 +50,10 @@ In stream the buttons belong to the game; remap them in LevelUP's input settings
 - **Missing text** — this version resolves fonts, language packs and icons relative to the app itself rather than the build machine's `/usr/local/share`.
 - **Won't start** — make sure the R36S `aarch64-unknown-linux-gnu` + `lite` package is installed. The app log is `levelup.log` in the app's save folder.
 - **Update check failed** — a GitHub mirror may be temporarily unavailable; the app tries several in order. Try again later.
+
+## Privacy
+
+LevelUP handles only the account, device, network and controller input information needed to run cloud gaming. It includes no advertising or third-party behavioural analytics SDKs. See the full [Privacy Policy](https://github.com/John-L-CN/levelup-desktop/blob/main/PrivacyPolicy.md).
 
 ## Credits and licence
 
