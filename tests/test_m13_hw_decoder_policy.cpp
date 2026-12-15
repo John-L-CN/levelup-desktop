@@ -1,14 +1,14 @@
 // M13: Cross-platform Linux hardware decoder candidate ordering & policy tests.
 //
 // Build (host, no borealis/FFmpeg needed):
-//   g++ -std=c++20 -DLEVELUP_HOST_TEST -Iapp/src -pthread \
+//   g++ -std=c++20 -DLEVELUP_HOST_TEST -DLEVELUP_TEST_DYNAMIC_GSTREAMER -Iapp/src -pthread \
 //       tests/test_m13_hw_decoder_policy.cpp \
 //       app/src/levelup/video_pipeline.cpp \
 //       app/src/levelup/gst_h264_decoder.cpp \
 //       app/src/levelup/crypto_util.cpp \
 //       app/src/levelup/h264_depacketizer.cpp \
 //       app/src/levelup/h265_depacketizer.cpp \
-//       -o t_m13 && ./t_m13
+//       -ldl -o t_m13 && ./t_m13
 
 #include "levelup/gst_h264_decoder.hpp"
 #include "levelup/video_pipeline.hpp"
@@ -17,6 +17,10 @@
 #include <iostream>
 #include <string>
 #include <vector>
+
+#if defined(__linux__) && defined(LEVELUP_TEST_DYNAMIC_GSTREAMER)
+#include <dlfcn.h>
+#endif
 
 using namespace levelup::video;
 
@@ -239,6 +243,31 @@ int main() {
         assert(gstStateChangeSucceeded(2));
         assert(gstStateChangeSucceeded(3));
     }
+
+#if defined(__linux__) && defined(LEVELUP_TEST_DYNAMIC_GSTREAMER)
+    // 13. Dynamic GStreamer symbol resolution must succeed against real shared
+    // libraries on Linux without failing on nonexistent symbols such as
+    // gst_app_src_set_do_timestamp.
+    {
+        void* hCore = dlopen("libgstreamer-1.0.so.0", RTLD_LAZY);
+        void* hApp = dlopen("libgstapp-1.0.so.0", RTLD_LAZY);
+        void* hGlib = dlopen("libglib-2.0.so.0", RTLD_LAZY);
+        const bool hasHostGst = (hCore != nullptr && hApp != nullptr && hGlib != nullptr);
+        if (hCore) dlclose(hCore);
+        if (hApp) dlclose(hApp);
+        if (hGlib) dlclose(hGlib);
+
+        std::string gstErr;
+        const bool ok = GstH264Decoder::probeAvailability(&gstErr);
+        if (!ok) {
+            std::cerr << "GstH264Decoder::probeAvailability failed: " << gstErr << "\n";
+        }
+        assert(gstErr.find("missing GStreamer symbol") == std::string::npos);
+        if (hasHostGst) {
+            assert(ok);
+        }
+    }
+#endif
 
     std::cout << "test_m13_hw_decoder_policy: ALL PASSED\n";
     return 0;
