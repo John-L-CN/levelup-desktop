@@ -119,6 +119,13 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
 
 ### 变更记录
 
+#### v0.5.4（2026-12-15，Gizlet 商店页与隐私说明修复）
+
+- 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 `|` 文本。
+- 重写 `PrivacyPolicy.md` 为中英双语 LevelUP 专用隐私政策，说明扫码登录凭据、随机设备标识、串流输入、更新镜像请求、本地缓存与诊断日志的处理及删除方式。
+- 新增 `AGENTS.md` 并移出 `.gitignore`，补充本地开发、R36S / Runtime 1 打包、Store 页面 Markdown 规范和隐私维护说明。
+- 商店介绍页与 README 增加隐私政策入口。
+
 #### 待发布（unreleased）
 
 - **大厅游戏网格真正按尺寸 / 分辨率自适应**：
