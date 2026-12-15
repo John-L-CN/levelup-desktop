@@ -66,12 +66,24 @@ BLACKLIST_PREFIXES = (
     "libwayland-server.so",
 )
 
-# GStreamer core is dlopen'ed from Runtime 1 at runtime; do not bundle it.
+# GStreamer core and the GLib family are dlopen'ed from Runtime 1 at runtime;
+# do not bundle them (or the libraries glib/gio resolve through). Mixing an
+# older Ubuntu glib/gio/pcre2 with Runtime 1's GStreamer produced
+# "libpcre2-8.so.0: no version information available" and prevented the
+# v4l2slh264dec plugins from loading consistently.
 DONT_BUNDLE_IF_PRESENT = (
     "libgstreamer-1.0",
     "libgst",
     "libgobject-2.0",
     "libglib-2.0",
+    "libgio-2.0",
+    "libgmodule-2.0",
+    "libgthread-2.0",
+    "libpcre2-",
+    "libffi.so",
+    "libmount.so",
+    "libselinux.so",
+    "libblkid.so",
 )
 
 

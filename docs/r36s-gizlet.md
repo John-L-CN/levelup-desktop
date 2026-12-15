@@ -15,7 +15,7 @@
 | 启动缺 EGL/GLES 环境（本地安装闪退） | 自定义静态 `bin/launcher` 绕过了 `gizlet-run`，只设置了库路径，没有导出 Runtime 1 的 EGL/GBM/Vulkan/ALSA/GStreamer 环境 | 启动器按 `gizlet-run` 的做法导出 `GIZLET_FONT_DIR`、`__EGL_VENDOR_LIBRARY_DIRS`、`LIBGL_DRIVERS_PATH`、`GBM_BACKENDS_PATH`、`VK_DRIVER_FILES`、`OPENSSL_MODULES`、`ALSA_CONFIG_DIR/PATH`、`GST_PLUGIN_SYSTEM_PATH_1_0`、`GIO_MODULE_DIR` 等；为应用 UID 创建 `XDG_RUNTIME_DIR`；不改 HOME、不强制 `AUDIODEV=dmix` |
 | 大厅 HUD / 快捷菜单 / 虚拟键盘溢出 | 640×480 下 HUD 追加“软解/硬解”徽标、菜单 8 行固定高度、键盘最小宽度 720 | HUD 保留 `硬解 V4L2SL / 软解 4T` 并自动缩小字号；快捷菜单在短屏用 34px 紧凑行；虚拟键盘面板宽度 `min(1080, max(320, viewW-32))`、高度随屏高收缩，标签/图例动态缩放 |
 | 大厅搜索没有输入法、框溢出 | 依赖 `brls::ImeManager`（系统输入法） | 复用 `VirtualKeyboardOverlay` 的本地文本模式（`openForText`），`LobbyKeyboardView` 负责搜索框与绘制；搜索支持中文、全拼和首字母，并对常见别名（`人中之龙`↔`如龙` 等）双向建索引；只在确认输入后重建网格，不再每个字母弹通知造成全屏闪烁。拼音表 `resources/levelup/pinyin_map.txt` 由 `scripts/gen_pinyin_map.py` 生成 |
-| 32 位/缺依赖的“旧包” | 排查里临时从 Debian 13 补库、改二进制路径 | 当前由 Ubuntu 24.04 ARM64 sysroot 交叉构建并递归打包传递依赖；启动器使用 Gizlet Runtime 1 的 loader（自带 Debian forky glibc）。后续若要彻底消除系统库混用，建议在 Gizlet Runtime 1 的工具链环境重建 |
+| 32 位/缺依赖的“旧包” | 排查里临时从 Debian 13 补库、改二进制路径 | 当前由 Ubuntu 24.04 ARM64 sysroot 交叉构建并递归打包传递依赖；启动器使用 Gizlet Runtime 1 的 loader（自带 Debian forky glibc）。GLib/GIO/PCRE2/FFI 等 Runtime 自带基础库不再打包，避免与 Runtime 的 GStreamer 混用旧版本；后续若要彻底消除系统库混用，建议在 Gizlet Runtime 1 的工具链环境重建 |
 
 ## 构建与打包
 
