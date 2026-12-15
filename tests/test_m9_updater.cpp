@@ -326,6 +326,41 @@ int main() {
         assert(cfg2.ignoredUpdateVersion == "0.3.5");
     }
 
+    // 7. Gizlet / R36S .gzl manifest parsing & safe filename rules
+    {
+        const std::string rawSha(64, 'B');
+        const std::string goodGzlJson = R"({
+            "version": "0.5.0",
+            "tag": "v0.5.0",
+            "filename": "io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+            "size": 73400320,
+            "sha256": ")" + rawSha + R"(",
+            "changelog": "R36S",
+            "mirrors": [
+                {"name": "gh-proxy", "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/pkg.gzl", "encoding": "raw", "download_size": 73400320},
+                {"name": "bad", "url": "file:///etc/passwd", "encoding": "raw"}
+            ]
+        })";
+        UpdateManifest m;
+        std::string err;
+        assert(parseGizletUpdateManifest(goodGzlJson, m, &err));
+        assert(m.version == "0.5.0");
+        assert(m.filename == "io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl");
+        assert(m.sha256 == std::string(64, 'b'));
+        assert(m.size == 73400320);
+        assert(m.mirrors.size() == 1);
+        assert(sanitizeGizletUpdateFilename("../../evil.gzl", "0.5.0") == "LevelUp-R36S-v0.5.0.gzl");
+        assert(sanitizeGizletUpdateFilename("Launcher.NRO", "0.5.0") == "LevelUp-R36S-v0.5.0.gzl");
+        assert(sanitizeGizletUpdateFilename("LevelUp-R36S-v0.5.0.gzl", "0.5.0") == "LevelUp-R36S-v0.5.0.gzl");
+        assert(!parseGizletUpdateManifest("{not json", m, &err));
+        assert(!parseGizletUpdateManifest(R"({"version":"0.5.0","sha256":"bad","mirrors":[{"url":"https://a/b.gzl"}]})", m, &err));
+        assert(!parseGizletUpdateManifest(R"({"version":"0.5.0","sha256":")" + rawSha + R"(","mirrors":[]})", m, &err));
+        auto urls = defaultGizletManifestUrls();
+        assert(!urls.empty());
+        bool ghProxyFirst = urls[0].rfind("https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/", 0) == 0;
+        assert(ghProxyFirst);
+    }
+
     fs::remove_all(tmpRoot, ec);
     std::cout << "test_m9_updater: all assertions passed\n";
     return 0;

@@ -179,7 +179,45 @@ int main() {
         assert(cands[0].kind == LinuxDecoderKind::Software);
     }
 
-    // 9. PipelineStatsSnapshot defaults for decoder telemetry
+    // 9. R36S / Hantro: stateless V4L2 node enables the GStreamer candidate first
+    {
+        LinuxDecoderProbeOptions opt;
+        opt.isArm = true;
+        opt.isH265 = false;
+        opt.hwDecodeEnabled = true;
+        opt.hasTegraNvdecNode = false;
+        opt.hasV4l2StatelessH264 = true;
+
+        const auto cands = buildLinuxDecoderCandidates(opt);
+        assert(cands[0].kind == LinuxDecoderKind::GStreamerH264);
+        assert(cands[0].codecName == "v4l2slh264dec");
+        assert(cands[1].kind == LinuxDecoderKind::NamedWrapper && cands[1].codecName == "h264_nvv4l2dec");
+        assert(cands.back().kind == LinuxDecoderKind::Software);
+
+        // H.265 has no stateless GStreamer path in this backend.
+        opt.isH265 = true;
+        const auto hevc = buildLinuxDecoderCandidates(opt);
+        for (const auto& c : hevc) {
+            assert(c.kind != LinuxDecoderKind::GStreamerH264);
+        }
+    }
+
+    // 10. Explicit R36S decoder selection + software spelling
+    {
+        LinuxDecoderProbeOptions opt;
+        opt.isArm = true;
+        opt.hwDecodeEnabled = true;
+        opt.forcedDecoder = "v4l2sl";
+        auto cands = buildLinuxDecoderCandidates(opt);
+        assert(cands[0].kind == LinuxDecoderKind::GStreamerH264);
+
+        opt.forcedDecoder = "software";
+        cands = buildLinuxDecoderCandidates(opt);
+        assert(cands.size() == 1);
+        assert(cands[0].kind == LinuxDecoderKind::Software);
+    }
+
+    // 11. PipelineStatsSnapshot defaults for decoder telemetry
     {
         VideoPipeline pipe;
         const auto st0 = pipe.stats();

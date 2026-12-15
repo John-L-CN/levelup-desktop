@@ -14,6 +14,7 @@
 #include <romfs/romfs.hpp>
 #endif
 #if !defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+#include <borealis/core/assets.hpp>
 #if defined(__SDL3__)
 #include <SDL3/SDL.h>
 #elif defined(__SDL2__)
@@ -200,6 +201,87 @@ GamesLibrary parseLibraryJson(std::string_view raw) {
 
 } // namespace
 
+namespace {
+
+const std::unordered_map<uint32_t, std::string>& pinyinTable() {
+    static const std::unordered_map<uint32_t, std::string> table = []() {
+        std::unordered_map<uint32_t, std::string> out;
+        std::ifstream in;
+#if defined(__SWITCH__) || defined(USE_LIBROMFS)
+        in.open("romfs:/levelup/pinyin_map.txt", std::ios::binary);
+#endif
+        if (!in.is_open()) {
+#if !defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST) && !defined(USE_LIBROMFS)
+            in.open(brls::getResourcesPath() + "levelup/pinyin_map.txt", std::ios::binary);
+#endif
+        }
+        if (!in.is_open()) {
+            in.open("resources/levelup/pinyin_map.txt", std::ios::binary);
+        }
+        if (!in.is_open()) {
+            return out;
+        }
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.size() < 3) {
+                continue;
+            }
+            size_t pos = 0;
+            const uint32_t cp = nextUtf8Codepoint(line, pos);
+            if (pos >= line.size() || line[pos] != '\t') {
+                continue;
+            }
+            std::string py = line.substr(pos + 1);
+            while (!py.empty() && (py.back() == '\r' || py.back() == '\n')) {
+                py.pop_back();
+            }
+            if (cp >= 0x4E00U && cp <= 0x9FFFU && !py.empty()) {
+                out.emplace(cp, std::move(py));
+            }
+        }
+        return out;
+    }();
+    return table;
+}
+
+bool isAsciiAlnumQuery(std::string_view s) {
+    if (s.empty()) {
+        return false;
+    }
+    for (unsigned char c : s) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void buildPinyinForms(std::string_view text, std::string& fullOut, std::string& initialsOut) {
+    fullOut.clear();
+    initialsOut.clear();
+    const auto& table = pinyinTable();
+    size_t i = 0;
+    while (i < text.size()) {
+        const uint32_t cp = nextUtf8Codepoint(text, i);
+        if (cp < 0x80U) {
+            if (std::isalnum(static_cast<unsigned char>(cp))) {
+                const char lower = static_cast<char>(std::tolower(static_cast<unsigned char>(cp)));
+                fullOut.push_back(lower);
+                initialsOut.push_back(lower);
+            }
+            continue;
+        }
+        const auto it = table.find(cp);
+        if (it == table.end() || it->second.empty()) {
+            continue;
+        }
+        fullOut += it->second;
+        initialsOut.push_back(it->second.front());
+    }
+}
+
+} // namespace
+
 std::string normalizeSearchStr(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -265,6 +347,7 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
         compactTokens.push_back(compactSearchStr(tok));
     }
     const std::string qCompact = compactSearchStr(q);
+    const bool pinyinQuery = isAsciiAlnumQuery(qCompact);
 
     struct Scored {
         const GameEntry* game = nullptr;
@@ -281,10 +364,24 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
         const std::string joinedLower = nameLower + " " + fullLower;
         const std::string joinedComp = nameComp + " " + fullComp;
 
+        std::string namePy;
+        std::string nameInitials;
+        std::string fullPy;
+        std::string fullInitials;
+        std::string joinedPinyin;
+        if (pinyinQuery) {
+            buildPinyinForms(g.name, namePy, nameInitials);
+            buildPinyinForms(g.fullName, fullPy, fullInitials);
+            joinedPinyin = namePy + " " + nameInitials + " " + fullPy + " " + fullInitials;
+        }
+
         int rank = -1;
         if (equalsIgnoreCaseAscii(g.gameId, q) ||
             (!qCompact.empty() &&
-             (nameComp.rfind(qCompact, 0) == 0 || fullComp.rfind(qCompact, 0) == 0))) {
+             (nameComp.rfind(qCompact, 0) == 0 || fullComp.rfind(qCompact, 0) == 0)) ||
+            (pinyinQuery && !qCompact.empty() &&
+             (namePy.rfind(qCompact, 0) == 0 || nameInitials.rfind(qCompact, 0) == 0 ||
+              fullPy.rfind(qCompact, 0) == 0 || fullInitials.rfind(qCompact, 0) == 0))) {
             rank = 0;
         } else {
             bool allMatch = true;
@@ -292,7 +389,9 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
                 const bool rawOk = joinedLower.find(tokens[i]) != std::string::npos;
                 const bool compOk = !compactTokens[i].empty() &&
                                     joinedComp.find(compactTokens[i]) != std::string::npos;
-                if (!rawOk && !compOk) {
+                const bool pinyinOk = pinyinQuery && !compactTokens[i].empty() &&
+                                      joinedPinyin.find(compactTokens[i]) != std::string::npos;
+                if (!rawOk && !compOk && !pinyinOk) {
                     allMatch = false;
                     break;
                 }
@@ -458,15 +557,14 @@ std::string Store::defaultLibraryPath() {
     if (fs::exists(kRel, ec)) {
         return kRel;
     }
-#if defined(BRLS_RESOURCES_DIR)
+#if !defined(LEVELUP_HOST_TEST)
     {
-        const std::string installed = std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+        const std::string installed = brls::getResourcesPath() + "levelup/games_library.json";
         if (fs::exists(installed, ec)) {
             return installed;
         }
     }
-#endif
-#if !defined(LEVELUP_HOST_TEST) && (defined(__SDL3__) || defined(__SDL2__))
+#if defined(__SDL3__) || defined(__SDL2__)
     if (const char* base = SDL_GetBasePath(); base && base[0] != '\0') {
         std::string candidate = std::string(base) + kRel;
 #if !defined(__SDL3__)
@@ -477,8 +575,7 @@ std::string Store::defaultLibraryPath() {
         }
     }
 #endif
-#if defined(BRLS_RESOURCES_DIR)
-    return std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+    return brls::getResourcesPath() + "levelup/games_library.json";
 #else
     return kRel;
 #endif

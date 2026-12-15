@@ -19,12 +19,20 @@ class VirtualKeyboardOverlay {
   public:
     using SendKeyFn = std::function<bool(uint16_t vk, bool down, uint8_t mod)>;
     using CloseFn = std::function<void()>;
+    using TextChangedFn = std::function<void(const std::string&)>;
+    using TextConfirmFn = std::function<void(const std::string&)>;
 
     void setCallbacks(SendKeyFn sendKey, CloseFn onClose);
+    void setTextCallbacks(TextChangedFn onChanged, TextConfirmFn onConfirm, CloseFn onClose);
 
+    /// Streaming mode: sends real VK keystrokes to the remote PC.
     void open();
+    /// Local text-input mode (lobby search): edits m_text, no VK keys are sent.
+    void openForText(const std::string& initialText);
     void close();
     bool isOpen() const { return m_open; }
+    bool isTextMode() const { return m_textMode; }
+    const std::string& text() const { return m_text; }
 
     void update(float viewX, float viewY, float viewW, float viewH);
     void draw(NVGcontext* vg, float viewX, float viewY, float viewW, float viewH);
@@ -47,6 +55,8 @@ class VirtualKeyboardOverlay {
         Close,
         Space,
         Enter,
+        Confirm,
+        Clear,
         Backspace,
         ArrowUp,
         ArrowDown,
@@ -85,6 +95,10 @@ class VirtualKeyboardOverlay {
     void toggleImeMode();
     void moveFocus(int dRow, int dCol);
     void releaseAllActiveKeys();
+    void appendText(const std::string& text);
+    void backspaceText();
+    void confirmText();
+    bool handleTextKey(const KeyDef& def);
 
     void sendStroke(uint16_t vk, bool needShift);
     void sendComboStroke(uint16_t vk1, uint16_t vk2, uint8_t mod);
@@ -93,6 +107,7 @@ class VirtualKeyboardOverlay {
     uint8_t currentModifierMask(bool includeShift) const;
 
     bool m_open = false;
+    bool m_textMode = false;
     Page m_page = Page::Letters;
     bool m_shiftActive = false;
     bool m_ctrlActive = false;
@@ -102,6 +117,10 @@ class VirtualKeyboardOverlay {
 
     SendKeyFn m_sendKey;
     CloseFn m_onClose;
+    TextChangedFn m_onTextChanged;
+    TextConfirmFn m_onTextConfirm;
+    std::string m_text;
+    size_t m_maxTextBytes = 96;
 
     input::TouchHitRect m_panelRect{};
     std::vector<std::vector<LayoutKey>> m_rows;

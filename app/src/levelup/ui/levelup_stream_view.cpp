@@ -113,19 +113,8 @@ std::string formatCompactHud(const SessionStatsSnapshot& snap,
                   decBuf,
                   lossBuf);
     std::string out(buf);
-    if (!snap.video.decoderLabel.empty()) {
-        std::string decBadge;
-        if (snap.video.hardwareDecode) {
-            decBadge = "硬解 " + snap.video.decoderLabel;
-        } else if (snap.video.decoderLabel.rfind("SW(", 0) == 0 &&
-                   snap.video.decoderLabel.back() == ')') {
-            decBadge = "软解 " + snap.video.decoderLabel.substr(3, snap.video.decoderLabel.size() - 4);
-        } else {
-            decBadge = "软解 " + snap.video.decoderLabel;
-        }
-        out += " | ";
-        out += decBadge;
-    }
+    // Decoder backend is logged by VideoPipeline and shown in the pause menu;
+    // appending "软解 4T / 硬解 ..." here made the 640px HUD line overflow.
     return out;
 }
 

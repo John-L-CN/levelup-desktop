@@ -101,6 +101,21 @@ python scripts/ci/publish_release.py --tag v0.2.0 --apply
 
 `publish_release.py` 的凭据取自 git 凭据管理器（`git credential fill`），不在任何文件里存 PAT；不带 `--apply` 时只做 dry-run；`--nro` 省略则自动取 `build/switch/` 下最新的 `LevelUp-NX*.nro`。打包逻辑有单测覆盖：`python -m unittest discover -s scripts/ci`。
 
+### R36S / Gizlet OS `.gzl` 包
+
+R36S 特化版以 `io.github.levelup.levelup` 上架 Gizlet Store，产物为
+`dist/io.github.levelup.levelup-<版本>-aarch64-unknown-linux-gnu-lite.gzl`。
+
+- 构建并打包：`./scripts/dev.sh package`（Ubuntu 交叉编译，或原生 aarch64 主机直接构建）。
+- 主机单测：`./scripts/dev.sh test`。
+- 本地运行：`./scripts/dev.sh run`。
+- 在线更新清单：`python3 scripts/ci/publish_gizlet_update.py --tag v0.5.0 --gzl <包> --out update-gizlet.json`，
+  下载节点优先使用 gh-proxy.com / ghproxy.net / ghfast.top 等 GitHub 国内加速镜像。
+
+**不提供 wasm32 网页包**：LevelUP 是原生 ARM64 云游戏串流客户端，依赖 Gizlet Runtime 的
+SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏览器内无法提供同等的延迟、
+手柄和硬件解码体验；商店页与 R36S 安装包已覆盖完整的掌机体验。
+
 ### 变更记录
 
 #### 待发布（unreleased）
@@ -121,6 +136,38 @@ python scripts/ci/publish_release.py --tag v0.2.0 --apply
 - **修复通知胶囊跑到屏幕中间**：
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
+
+#### v0.5.0（2026-12-15，**R36S / Gizlet 专项版**）
+
+- **全新 Gizlet OS `.gzl` 安装包**：入口改为静态 ELF 启动器，直接调用 Gizlet Runtime 1 的
+  `ld-linux-aarch64.so.1 --library-path "<app>/lib:<app>/lib/ffmpeg-fallback:<runtime>/lib"`，
+  不再受 `gizlet-run` 覆盖 `LD_LIBRARY_PATH` 的影响；包内补齐 13 个 Debian 13 传递依赖，
+  并新增 `gizlet.toml` 与商店素材/中英文介绍。
+- **资源路径改为运行时解析**：新增 `scripts/patch_borealis_resource_path.py`，
+  `brls::getResourcesPath()` 依次检查 `LEVELUP_RESOURCE_DIR`、工作目录、可执行文件相邻目录
+  （`<app>/resources`、`../share/LevelUP/resources` 等），去掉写死的
+  `/usr/local/share/moonlight-switch` 前缀；Gizlet 包里的字体、i18n、图标和游戏库全部可直接找到。
+- **界面音效与串流音频共用同一个 SDL 设备**：新增 `DesktopAudioMixer` 软件混音环（游戏 PCM +
+  按键音），解决 Gizlet OS 单硬件 PCM（rk817，无 PulseAudio/PipeWire）下串流无声的问题；
+  R36S 上不再需要 `AUDIODEV=dmix` 的临时绕过。
+- **H.264 无状态 V4L2 硬件解码**：新增动态加载的 GStreamer `v4l2slh264dec` 后端
+  （`h264parse ! v4l2slh264dec ! videoconvert ! NV12 appsink`），自动识别 R36S 的
+  `/dev/video0|1`，H.265 或插件/设备不可用时回退 FFmpeg 软解；`LEVELUP_H264_DECODER`
+  支持 `auto|v4l2sl|v4l2m2m|rkmpp|software`。
+- **R36S 在线更新**：新增 `update-gizlet.json` 与 `.gzl` 更新流程，优先通过
+  gh-proxy / ghproxy.net 等 GitHub 国内加速节点检查与下载，校验 SHA-256 和 ZIP 结构后，
+  调用 `gizlet store upgrade io.github.levelup.levelup` 交给 Gizlet 商店完成屏幕确认安装；
+  非商店安装时保留已校验更新包并给出本地安装路径。
+- **诊断日志**：启动时记录解析到的资源目录、实际音频设备与解码器后端（`V4L2SL(Gst)` / `SW`）。
+- **dArkOS / GO-Super Gamepad 修复**：新增 `scripts/patch_borealis_r36s_gamepad.py`，运行时按设备真实
+  GUID 注册完整 R36S 映射（`back:b12,start:b13`、`a:b1,b:b0`）；Linux 启动时忽略旧的
+  `SDL_JOYSTICK_DEVICE=/dev/input/js0`，避免同一只手柄被枚举两次。
+- **小屏 UI 修复**：串流 HUD 去掉多余的“软解/硬解”徽标（避免 640 宽整行溢出）；大厅快捷菜单在
+  480p 高度下自动压缩行高和间距，底部“退出游戏”完整显示。
+- **自带虚拟键盘 + 拼音搜索**：虚拟键盘自适应 640×480（面板宽度不再超过屏幕），游戏内键盘不再溢出；
+  大厅搜索改用同一套键盘（不依赖系统输入法），支持中文名、全拼（如 `yongjiezhi`）和首字母
+  （如 `yjz`）搜索；中文拼音表由 `scripts/gen_pinyin_map.py` 生成到
+  `resources/levelup/pinyin_map.txt`。搜索框在窄屏下同步缩短显示文本。
 
 #### v0.4.17（2026-12-09，**正式版 / stable**）
 

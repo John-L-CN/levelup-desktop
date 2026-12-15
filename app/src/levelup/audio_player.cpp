@@ -2,6 +2,7 @@
 
 #include "levelup/audren_hub.hpp"
 #include "levelup/audio_jitter.hpp"
+#include "levelup/desktop_audio_mixer.hpp"
 #include "levelup/log.hpp"
 
 #include <algorithm>
@@ -468,11 +469,6 @@ void applyDesktopVolume(int16_t* buf, size_t sampleCount, int volPercent) {
 struct AudioPlayer::Impl {
     AudioPlayer* owner = nullptr;
     OpusDecoder* decoder = nullptr;
-#if defined(__SDL3__)
-    SDL_AudioStream* stream = nullptr;
-#else
-    SDL_AudioDeviceID dev = 0;
-#endif
     std::vector<int16_t> pcmScratch;
 
     mutable std::mutex qmu;
@@ -490,19 +486,8 @@ struct AudioPlayer::Impl {
     }
 
     int queuedMs() const {
-        uint32_t queuedBytes = 0;
-#if defined(__SDL3__)
-        if (stream) {
-            const int q = SDL_GetAudioStreamQueued(stream);
-            if (q > 0) queuedBytes = static_cast<uint32_t>(q);
-        }
-#else
-        if (dev != 0) {
-            queuedBytes = SDL_GetQueuedAudioSize(dev);
-        }
-#endif
-        const uint32_t bytesPerSec = kDesktopSampleRate * kDesktopChannels * sizeof(int16_t);
-        return static_cast<int>((static_cast<uint64_t>(queuedBytes) * 1000ULL) / bytesPerSec);
+        const uint64_t frames = DesktopAudioMixer::instance().gameQueuedFrames();
+        return static_cast<int>((frames * 1000ULL) / kDesktopSampleRate);
     }
 
     void feederLoop() {
@@ -520,11 +505,7 @@ struct AudioPlayer::Impl {
             }
 
             if (queuedMs() > kDesktopMaxQueuedMs) {
-#if defined(__SDL3__)
-                if (stream) SDL_ClearAudioStream(stream);
-#else
-                if (dev != 0) SDL_ClearQueuedAudio(dev);
-#endif
+                DesktopAudioMixer::instance().clearGame();
             }
 
             JitterBuffer::Take action = JitterBuffer::Take::None;
@@ -557,12 +538,10 @@ struct AudioPlayer::Impl {
                 const size_t totalSamples = static_cast<size_t>(decodedSamples) * kDesktopChannels;
                 const int vol = owner ? owner->m_volume.load(std::memory_order_relaxed) : 100;
                 applyDesktopVolume(pcmScratch.data(), totalSamples, vol);
-                const int byteLen = static_cast<int>(totalSamples * sizeof(int16_t));
-#if defined(__SDL3__)
-                if (stream) SDL_PutAudioStreamData(stream, pcmScratch.data(), byteLen);
-#else
-                if (dev != 0) SDL_QueueAudio(dev, pcmScratch.data(), static_cast<Uint32>(byteLen));
-#endif
+                // Mixed into the one shared SDL playback device; UI sounds use
+                // the same device, so Gizlet's single-PCM rk817 never clashes.
+                DesktopAudioMixer::instance().queueGame(
+                    pcmScratch.data(), static_cast<size_t>(decodedSamples));
             }
         }
     }
@@ -587,34 +566,12 @@ bool AudioPlayer::start() {
         return false;
     }
 
-    SDL_InitSubSystem(SDL_INIT_AUDIO);
-    SDL_AudioSpec want{};
-    SDL_zero(want);
-    want.freq = kDesktopSampleRate;
-    want.channels = kDesktopChannels;
-#if defined(__SDL3__)
-    want.format = SDL_AUDIO_S16LE;
-    impl->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
-    if (!impl->stream) {
-        logError(std::string("[Audio] SDL_OpenAudioDeviceStream failed: ") + SDL_GetError());
+    if (!DesktopAudioMixer::instance().ensureStarted()) {
+        logError("[Audio] shared SDL playback device unavailable");
         opus_decoder_destroy(impl->decoder);
         delete impl;
         return false;
     }
-    SDL_ResumeAudioStreamDevice(impl->stream);
-#else
-    want.format = AUDIO_S16LSB;
-    want.samples = 480;
-    SDL_AudioSpec have{};
-    impl->dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (impl->dev == 0) {
-        logError(std::string("[Audio] SDL_OpenAudioDevice failed: ") + SDL_GetError());
-        opus_decoder_destroy(impl->decoder);
-        delete impl;
-        return false;
-    }
-    SDL_PauseAudioDevice(impl->dev, 0);
-#endif
 
     m_decoded.store(0);
     m_dropped.store(0);
@@ -625,7 +582,8 @@ bool AudioPlayer::start() {
     impl->feederRunning.store(true);
     m_running.store(true);
     impl->feeder = std::thread([impl]() { impl->feederLoop(); });
-    logInfo("[Audio] Desktop SDL audio started (48kHz stereo Opus)");
+    logInfo("[Audio] Desktop shared-mixer Opus player started (48kHz stereo, target " +
+            std::to_string(kDesktopTargetQueuedMs) + "ms, UI cues mixed on same device)");
     return true;
 }
 
@@ -649,11 +607,7 @@ void AudioPlayer::stop() {
         m_impl = nullptr;
     }
     if (impl) {
-#if defined(__SDL3__)
-        if (impl->stream) SDL_DestroyAudioStream(impl->stream);
-#else
-        if (impl->dev != 0) SDL_CloseAudioDevice(impl->dev);
-#endif
+        DesktopAudioMixer::instance().clearGame();
         if (impl->decoder) opus_decoder_destroy(impl->decoder);
         delete impl;
     }
@@ -666,11 +620,7 @@ void AudioPlayer::setPaused(bool paused) {
         if (paused) {
             std::lock_guard ringLock(m_impl->qmu);
             m_impl->jitter.reset();
-#if defined(__SDL3__)
-            if (m_impl->stream) SDL_ClearAudioStream(m_impl->stream);
-#else
-            if (m_impl->dev != 0) SDL_ClearQueuedAudio(m_impl->dev);
-#endif
+            DesktopAudioMixer::instance().clearGame();
         }
         m_impl->qcv.notify_all();
     }

@@ -27,9 +27,13 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 
 #include <borealis.hpp>
+#if !defined(__SWITCH__) && !defined(USE_LIBROMFS)
+#include <borealis/core/assets.hpp>
+#endif
 #include <string>
 
 #include "add_host_tab.hpp"
@@ -199,6 +203,14 @@ int main(int argc, char* argv[]) {
     // Set log level
     // Use INFO for normal operation to avoid flooding SD card with per-button debug traces
     brls::Logger::setLogLevel(brls::LogLevel::LOG_INFO);
+#if defined(__linux__) && !defined(__SWITCH__)
+    // SDL 2.30 already enumerates this pad through udev. Forcing the old
+    // /dev/input/js0 interface makes the same GO-Super Gamepad show up twice.
+    if (const char* js = std::getenv("SDL_JOYSTICK_DEVICE"); js && std::strcmp(js, "/dev/input/js0") == 0) {
+        unsetenv("SDL_JOYSTICK_DEVICE");
+        std::fprintf(stderr, "[BOOT] ignored legacy SDL_JOYSTICK_DEVICE=/dev/input/js0\n");
+    }
+#endif
 #ifdef LEVELUP_ENABLE_WEBRTC
     brls::Logger::setThreadSafeLogging(true);
 #endif
@@ -269,6 +281,9 @@ int main(int argc, char* argv[]) {
     brls::Application::createWindow("LevelUp-NX");
 #else
     brls::Application::createWindow("LevelUp");
+#endif
+#if !defined(__SWITCH__) && !defined(USE_LIBROMFS)
+    brls::Logger::info("[BOOT] resources={}", brls::getResourcesPath());
 #endif
     levelup::ui::syncSystemDarkTheme();
     brls::Logger::info("[BOOT] 5. createWindow ok");

@@ -16,6 +16,10 @@
 #include <nlohmann/json.hpp>
 #include <zlib.h>
 
+#if !defined(_WIN32) && !defined(__SWITCH__)
+#include <sys/wait.h>
+#endif
+
 #if defined(LEVELUP_HAS_ZSTD) || __has_include(<zstd.h>)
 #define LEVELUP_UPDATER_WITH_ZSTD 1
 #include <zstd.h>
@@ -1631,6 +1635,426 @@ bool downloadAndInstallUpdate(const UpdateManifest& manifest,
         *errOut = lastErr;
     }
     return false;
+#endif
+}
+
+// --- R36S / Gizlet OS package (.gzl) online updates ------------------------
+
+bool isGizletRuntime() {
+    for (const char* name : {"GIZLET_APP_ID", "GIZLET_APP_DIR", "GIZLET_SAVE_DIR"}) {
+        const char* value = std::getenv(name);
+        if (value != nullptr && value[0] != '\0') {
+            return true;
+        }
+    }
+    std::error_code ec;
+    return fs::is_directory("/run/gizlet/profile", ec) &&
+           fs::is_directory("/data/device/runtime/1", ec);
+}
+
+std::string sanitizeGizletUpdateFilename(std::string_view candidate, std::string_view fallbackVersion) {
+    const std::string trimmed = trimWhitespace(candidate);
+    bool valid = !trimmed.empty() && trimmed.front() != '.' && trimmed.size() <= 128 &&
+                 endsWithIgnoreCaseAscii(trimmed, ".gzl");
+    if (valid) {
+        if (trimmed.find('/') != std::string::npos || trimmed.find('\\') != std::string::npos ||
+            trimmed.find("..") != std::string::npos || trimmed.find(':') != std::string::npos) {
+            valid = false;
+        }
+        for (unsigned char c : trimmed) {
+            if (c < 0x20U) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    if (valid) {
+        return trimmed;
+    }
+    SemVer sv;
+    if (parseSemVer(fallbackVersion, sv)) {
+        return "LevelUp-R36S-v" + sv.str() + ".gzl";
+    }
+    return "LevelUp-R36S-update.gzl";
+}
+
+bool parseGizletUpdateManifest(std::string_view rawJson, UpdateManifest& out, std::string* errOut) {
+    out = UpdateManifest{};
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(rawJson.begin(), rawJson.end());
+    } catch (const std::exception& e) {
+        if (errOut) {
+            *errOut = std::string("manifest JSON parse failed: ") + e.what();
+        }
+        return false;
+    }
+    if (!j.is_object()) {
+        if (errOut) {
+            *errOut = "manifest JSON is not an object";
+        }
+        return false;
+    }
+
+    const std::string rawVersion = j.value("version", "");
+    SemVer sv;
+    if (!parseSemVer(rawVersion, sv)) {
+        if (errOut) {
+            *errOut = "invalid manifest version";
+        }
+        return false;
+    }
+    out.version = sv.str();
+    out.tag = trimWhitespace(j.value("tag", ""));
+    if (out.tag.empty()) {
+        out.tag = "v" + out.version;
+    }
+
+    const std::string sha = trimWhitespace(j.value("sha256", ""));
+    if (!isHex64(sha)) {
+        if (errOut) {
+            *errOut = "invalid or missing manifest sha256";
+        }
+        return false;
+    }
+    out.sha256 = toLowerAscii(sha);
+
+    if (j.contains("size") && j["size"].is_number_unsigned()) {
+        out.size = j["size"].get<uint64_t>();
+    } else if (j.contains("size") && j["size"].is_number_integer() && j["size"].get<int64_t>() >= 0) {
+        out.size = static_cast<uint64_t>(j["size"].get<int64_t>());
+    }
+    if (out.size > kMaxGizletPackageBytes) {
+        if (errOut) {
+            *errOut = "manifest package size exceeds safety limit";
+        }
+        return false;
+    }
+
+    out.filename = sanitizeGizletUpdateFilename(j.value("filename", ""), out.version);
+    out.publishedAt = j.value("published_at", "");
+    out.changelog = j.value("changelog", "");
+
+    if (!j.contains("mirrors") || !j["mirrors"].is_array()) {
+        if (errOut) {
+            *errOut = "missing mirrors array";
+        }
+        return false;
+    }
+    for (const auto& item : j["mirrors"]) {
+        if (!item.is_object()) {
+            continue;
+        }
+        const std::string url = trimWhitespace(item.value("url", ""));
+        if (!isHttpUrl(url)) {
+            continue;
+        }
+        std::string enc = toLowerAscii(trimWhitespace(item.value("encoding", "raw")));
+        if (enc.empty()) {
+            enc = "raw";
+        }
+        if (!isSupportedEncoding(enc)) {
+            continue;
+        }
+        UpdateMirror m;
+        m.name = trimWhitespace(item.value("name", ""));
+        if (m.name.empty()) {
+            m.name = "镜像节点 " + std::to_string(out.mirrors.size() + 1);
+        }
+        m.url = url;
+        m.encoding = enc;
+        if (item.contains("download_size") && item["download_size"].is_number_unsigned()) {
+            m.downloadSize = item["download_size"].get<uint64_t>();
+        } else if (item.contains("download_size") && item["download_size"].is_number_integer() &&
+                   item["download_size"].get<int64_t>() >= 0) {
+            m.downloadSize = static_cast<uint64_t>(item["download_size"].get<int64_t>());
+        } else if (enc == "raw") {
+            m.downloadSize = out.size;
+        }
+        out.mirrors.push_back(std::move(m));
+    }
+    if (out.mirrors.empty()) {
+        if (errOut) {
+            *errOut = "no usable download mirror in manifest";
+        }
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::string> defaultGizletManifestUrls() {
+    return {
+        "https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
+        "https://ghproxy.net/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
+        "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/latest/download/update-gizlet.json",
+        "https://cdn.jsdelivr.net/gh/John-L-CN/levelup-desktop@main/update-gizlet.json",
+        "https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
+    };
+}
+
+std::vector<std::string> resolveGizletManifestUrls(std::string_view dataDir) {
+    std::vector<std::string> urls = defaultGizletManifestUrls();
+    auto prepend = [&urls](const std::string& line) {
+        auto it = std::find(urls.begin(), urls.end(), line);
+        if (it != urls.end()) {
+            urls.erase(it);
+        }
+        urls.insert(urls.begin(), line);
+    };
+    if (const char* env = std::getenv("LEVELUP_GIZLET_UPDATE_URL"); env && env[0] != '\0') {
+        const std::string line = trimWhitespace(env);
+        if (isHttpUrl(line)) {
+            prepend(line);
+        }
+    }
+    if (!dataDir.empty()) {
+        std::string raw;
+        if (readTextFile(joinDirFile(dataDir, "gizlet_update_url.txt"), raw)) {
+            size_t pos = 0;
+            while (pos < raw.size()) {
+                size_t nl = raw.find_first_of("\r\n", pos);
+                if (nl == std::string::npos) {
+                    nl = raw.size();
+                }
+                const std::string line = trimWhitespace(std::string_view(raw).substr(pos, nl - pos));
+                pos = nl + 1;
+                if (line.empty() || line[0] == '#') {
+                    continue;
+                }
+                if (isHttpUrl(line)) {
+                    prepend(line);
+                }
+                break;
+            }
+        }
+    }
+    return urls;
+}
+
+std::string gizletUpdateDownloadDir(std::string_view dataDir) {
+    for (const char* name : {"GIZLET_SHARED_DIR", "GIZLET_SAVE_DIR"}) {
+        const char* value = std::getenv(name);
+        if (value != nullptr && value[0] != '\0') {
+            return joinDirFile(stripTrailingSlashes(stripQuotesAndNormalizeSlashes(value)), "updates");
+        }
+    }
+    if (dataDir.empty()) {
+        return "./levelup-updates";
+    }
+    return joinDirFile(stripTrailingSlashes(stripQuotesAndNormalizeSlashes(dataDir)), "updates");
+}
+
+bool checkGizletUpdate(std::string_view currentVersion,
+                       UpdateManifest& outManifest,
+                       bool& outHasUpdate,
+                       std::string* errOut,
+                       std::string_view dataDir,
+                       const std::atomic<bool>* cancelFlag) {
+    outManifest = UpdateManifest{};
+    outHasUpdate = false;
+#ifdef LEVELUP_NO_CURL
+    (void)currentVersion;
+    (void)dataDir;
+    (void)cancelFlag;
+    if (errOut) {
+        *errOut = "curl disabled in host test build";
+    }
+    return false;
+#else
+    const auto urls = resolveGizletManifestUrls(dataDir);
+    std::string lastErr = "no manifest URLs configured";
+    for (const auto& url : urls) {
+        if (isExiting() || (cancelFlag && cancelFlag->load())) {
+            if (errOut) {
+                *errOut = "cancelled";
+            }
+            return false;
+        }
+        std::string rawJson;
+        std::string fetchErr;
+        if (!fetchUrlText(url, cancelFlag, rawJson, &fetchErr)) {
+            logWarn("[GizletUpdater] manifest fetch failed (" + url + "): " + fetchErr);
+            lastErr = fetchErr;
+            continue;
+        }
+        UpdateManifest parsed;
+        std::string parseErr;
+        if (!parseGizletUpdateManifest(rawJson, parsed, &parseErr)) {
+            logWarn("[GizletUpdater] manifest parse failed (" + url + "): " + parseErr);
+            lastErr = parseErr;
+            continue;
+        }
+        parsed.sourceManifestUrl = url;
+        outManifest = std::move(parsed);
+        outHasUpdate = isNewerVersion(outManifest.version, currentVersion);
+        logInfo("[GizletUpdater] checked " + url + " -> remote=" + outManifest.version +
+                " current=" + std::string(currentVersion) +
+                (outHasUpdate ? " (update available)" : " (up to date)"));
+        return true;
+    }
+    if (errOut) {
+        *errOut = lastErr;
+    }
+    return false;
+#endif
+}
+
+bool downloadGizletUpdate(const UpdateManifest& manifest,
+                          const ProgressCallback& progressCb,
+                          const std::atomic<bool>* cancelFlag,
+                          std::string& outPackagePath,
+                          std::string* errOut,
+                          std::string_view dataDir) {
+    outPackagePath.clear();
+#ifdef LEVELUP_NO_CURL
+    (void)manifest;
+    (void)progressCb;
+    (void)cancelFlag;
+    (void)dataDir;
+    if (errOut) {
+        *errOut = "curl disabled in host test build";
+    }
+    return false;
+#else
+    if (manifest.mirrors.empty()) {
+        if (errOut) {
+            *errOut = "no available download mirrors";
+        }
+        return false;
+    }
+    const std::string dir = gizletUpdateDownloadDir(dataDir);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        if (errOut) {
+            *errOut = "failed creating update folder: " + ec.message();
+        }
+        return false;
+    }
+    const std::string safeName = sanitizeGizletUpdateFilename(manifest.filename, manifest.version);
+    const std::string targetPath = joinDirFile(dir, safeName);
+    const std::string stagingPath = joinDirFile(dir, "." + safeName + ".part");
+    std::string lastErr = "all mirrors failed";
+
+    for (size_t idx = 0; idx < manifest.mirrors.size(); ++idx) {
+        if (isExiting() || (cancelFlag && cancelFlag->load())) {
+            lastErr = "已取消下载";
+            break;
+        }
+        const auto& mirror = manifest.mirrors[idx];
+        if (progressCb) {
+            DownloadProgress p;
+            p.stage = "connecting";
+            p.mirrorIndex = idx;
+            p.mirrorCount = manifest.mirrors.size();
+            p.mirrorName = mirror.name;
+            p.totalBytes = mirror.downloadSize;
+            progressCb(p);
+        }
+        uint64_t writtenBytes = 0;
+        std::string shaHex;
+        std::string mirrorErr;
+        logInfo("[GizletUpdater] trying mirror " + std::to_string(idx + 1) + "/" +
+                std::to_string(manifest.mirrors.size()) + " (" + mirror.name + "): " + mirror.url);
+        if (!downloadMirrorToStaging(mirror, idx, manifest.mirrors.size(), stagingPath,
+                                     progressCb, cancelFlag, writtenBytes, shaHex, &mirrorErr)) {
+            logWarn("[GizletUpdater] mirror failed (" + mirror.name + "): " + mirrorErr);
+            lastErr = mirror.name + ": " + mirrorErr;
+            if (isExiting() || (cancelFlag && cancelFlag->load())) {
+                break;
+            }
+            if (progressCb && idx + 1 < manifest.mirrors.size()) {
+                DownloadProgress p;
+                p.stage = "failover";
+                p.mirrorIndex = idx + 1;
+                p.mirrorCount = manifest.mirrors.size();
+                p.mirrorName = manifest.mirrors[idx + 1].name;
+                progressCb(p);
+            }
+            continue;
+        }
+        if (progressCb) {
+            DownloadProgress p;
+            p.stage = "verifying";
+            p.mirrorIndex = idx;
+            p.mirrorCount = manifest.mirrors.size();
+            p.mirrorName = mirror.name;
+            p.downloadedBytes = writtenBytes;
+            p.totalBytes = manifest.size > 0 ? manifest.size : writtenBytes;
+            progressCb(p);
+        }
+        if (!equalsIgnoreCaseAscii(manifest.sha256, shaHex)) {
+            fs::remove(stagingPath, ec);
+            lastErr = "SHA-256 校验失败";
+            continue;
+        }
+        if (manifest.size > 0 && writtenBytes != manifest.size) {
+            fs::remove(stagingPath, ec);
+            lastErr = "文件大小校验失败";
+            continue;
+        }
+        bool zipMagicOk = false;
+        if (std::FILE* f = std::fopen(stagingPath.c_str(), "rb")) {
+            unsigned char magic[4]{};
+            zipMagicOk = std::fread(magic, 1, 4, f) == 4 && magic[0] == 'P' && magic[1] == 'K' &&
+                         magic[2] == 3 && magic[3] == 4;
+            std::fclose(f);
+        }
+        if (!zipMagicOk) {
+            fs::remove(stagingPath, ec);
+            lastErr = "更新包不是有效的 .gzl (ZIP) 文件";
+            continue;
+        }
+        fs::remove(targetPath, ec);
+        ec.clear();
+        fs::rename(stagingPath, targetPath, ec);
+        if (ec) {
+            fs::remove(stagingPath, ec);
+            lastErr = "无法保存更新包: " + ec.message();
+            continue;
+        }
+        outPackagePath = targetPath;
+        logInfo("[GizletUpdater] verified .gzl saved to " + outPackagePath + " (v" + manifest.version + ")");
+        return true;
+    }
+    if (errOut) {
+        *errOut = lastErr;
+    }
+    return false;
+#endif
+}
+
+int requestGizletStoreUpgrade(std::string* output) {
+#if defined(_WIN32) || defined(__SWITCH__)
+    (void)output;
+    return -1;
+#else
+    std::string captured;
+    std::FILE* pipe = ::popen("gizlet store upgrade io.github.levelup.levelup 2>&1", "r");
+    if (!pipe) {
+        if (output) {
+            *output = "无法启动 gizlet 命令";
+        }
+        return -1;
+    }
+    char buffer[512];
+    while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        captured += buffer;
+        if (captured.size() > 8192) {
+            break;
+        }
+    }
+    const int status = ::pclose(pipe);
+    if (output) {
+        *output = captured;
+    }
+    if (status == -1) {
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return -1;
 #endif
 }
 

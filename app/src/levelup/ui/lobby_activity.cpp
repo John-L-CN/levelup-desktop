@@ -9,6 +9,7 @@
 #include "levelup/rumble_switch.hpp"
 #include "levelup/ui/input_swap_defer.hpp"
 #include "levelup/ui/levelup_stream_view.hpp"
+#include "levelup/ui/virtual_keyboard_overlay.hpp"
 #include "levelup/ui_feedback.hpp"
 #include "levelup/ytcx_client.hpp"
 
@@ -45,6 +46,103 @@ class TranslucentModalActivity : public brls::Activity {
     float getShowAnimationDuration(brls::TransitionAnimation) override {
         return 0.0f;
     }
+};
+
+/// Lobby search: draws the same on-screen keyboard used in stream, but edits a
+/// local UTF-8 string instead of sending remote VK keystrokes. No system IME is
+/// needed (Gizlet / dArkOS have none by default).
+class LobbyKeyboardView : public brls::Box {
+  public:
+    LobbyKeyboardView(std::shared_ptr<VirtualKeyboardOverlay> keyboard, bool dark)
+        : brls::Box(brls::Axis::COLUMN),
+          m_keyboard(std::move(keyboard)),
+          m_dark(dark) {}
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style style,
+              brls::FrameContext* ctx) override {
+        (void)style;
+        (void)ctx;
+        if (!vg || !m_keyboard) {
+            return;
+        }
+        const LobbyPalette& pal = currentLobbyPalette(m_dark);
+        nvgBeginPath(vg);
+        nvgRect(vg, x, y, width, height);
+        nvgFillColor(vg, pal.modalBackdrop);
+        nvgFill(vg);
+
+        if (m_keyboard->isOpen()) {
+            m_keyboard->update(x, y, width, height);
+        }
+
+        const bool compact = height < 520.0f || width < 760.0f;
+        const float padX = compact ? 14.0f : 32.0f;
+        const float titleY = y + (compact ? 10.0f : 18.0f);
+        const float hintY = titleY + (compact ? 19.0f : 24.0f);
+        const float boxY = hintY + (compact ? 19.0f : 24.0f);
+        const float boxH = compact ? 34.0f : 42.0f;
+        const float boxW = std::max(120.0f, width - padX * 2.0f);
+        const int font = brls::Application::getFont(brls::FONT_REGULAR);
+        if (font != brls::FONT_INVALID) {
+            nvgFontFaceId(vg, font);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+            nvgFontSize(vg, compact ? 15.0f : 19.0f);
+            nvgFillColor(vg, pal.inkPrimary);
+            nvgText(vg, x + padX, titleY, "搜索游戏", nullptr);
+            nvgFontSize(vg, compact ? 10.5f : 12.5f);
+            nvgFillColor(vg, pal.inkSecondary);
+            nvgText(vg,
+                    x + padX,
+                    hintY,
+                    "输入英文、拼音全拼或首字母（如 yongjiezhi / yjz）；支持中文名关键字",
+                    nullptr);
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, x + padX, boxY, boxW, boxH, 11.0f);
+            nvgFillColor(vg, pal.modalSurface);
+            nvgFill(vg);
+            nvgStrokeWidth(vg, 1.5f);
+            nvgStrokeColor(vg, pal.accent);
+            nvgStroke(vg);
+
+            const std::string& query = m_keyboard->text();
+            nvgSave(vg);
+            nvgScissor(vg, x + padX + 10.0f, boxY, boxW - 20.0f, boxH);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            nvgFontSize(vg, compact ? 16.0f : 19.0f);
+            if (query.empty()) {
+                nvgFillColor(vg, pal.inkTertiary);
+                nvgText(vg, x + padX + 12.0f, boxY + boxH * 0.5f,
+                        "点按下方键盘输入…", nullptr);
+            } else {
+                nvgFillColor(vg, pal.inkPrimary);
+                nvgText(vg, x + padX + 12.0f, boxY + boxH * 0.5f, query.c_str(), nullptr);
+                float tb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                nvgTextBounds(vg, x + padX + 12.0f, boxY + boxH * 0.5f, query.c_str(), nullptr, tb);
+                const float cursorX = std::min(tb[2] + 2.0f, x + padX + boxW - 12.0f);
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cursorX, boxY + 7.0f);
+                nvgLineTo(vg, cursorX, boxY + boxH - 7.0f);
+                nvgStrokeColor(vg, pal.accent);
+                nvgStrokeWidth(vg, 2.0f);
+                nvgStroke(vg);
+            }
+            nvgRestore(vg);
+        }
+
+        if (m_keyboard->isOpen()) {
+            m_keyboard->draw(vg, x, y, width, height);
+        }
+    }
+
+  private:
+    std::shared_ptr<VirtualKeyboardOverlay> m_keyboard;
+    bool m_dark = false;
 };
 
 // Borealis Box::draw() skips culling for Box children, which overflows deko3d's
@@ -717,7 +815,9 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_updateBadgeBox->setFocusable(true);
     m_updateBadgeBox->setVisibility(brls::Visibility::GONE);
     m_updateBadgeBox->registerClickAction([this](brls::View*) {
-        if (m_availableUpdate.has_value()) {
+        if (m_gizletAvailableUpdate.has_value()) {
+            openGizletUpdateModal(*m_gizletAvailableUpdate);
+        } else if (m_availableUpdate.has_value()) {
             openUpdateModal(*m_availableUpdate);
         } else {
             checkForUpdatesAsync(true);
@@ -1684,9 +1784,13 @@ void LevelUpLobbyActivity::updateHeaderUi() {
     }
 
     if (m_updateBadgeBox) {
-        if (m_availableUpdate.has_value()) {
+        const updater::UpdateManifest* pending =
+            m_gizletAvailableUpdate.has_value()
+                ? &*m_gizletAvailableUpdate
+                : (m_availableUpdate.has_value() ? &*m_availableUpdate : nullptr);
+        if (pending != nullptr) {
             if (m_updateBadgeLabel) {
-                m_updateBadgeLabel->setText("更新 v" + m_availableUpdate->version);
+                m_updateBadgeLabel->setText("更新 v" + pending->version);
                 m_updateBadgeLabel->setTextColor(pal.accentText);
             }
             if (m_updateBadgeIcon) {
@@ -1719,10 +1823,14 @@ void LevelUpLobbyActivity::updateHeaderUi() {
             }
         } else {
 #ifdef __SWITCH__
-            m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 16) + " (-清除)");
+            m_searchChip->setText(
+                "搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
 #else
-            m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, compactHdr ? 8 : 14) +
-                                  (compactHdr ? " (清除)" : " (Select清除)"));
+            if (compactHdr) {
+                m_searchChip->setText("搜: " + truncateUtf8(m_searchQuery, ultraCompactHdr ? 3 : 6));
+            } else {
+                m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
+            }
 #endif
             m_searchChip->setTextColor(pal.accentText);
             if (m_searchIcon) {
@@ -2444,22 +2552,61 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
 }
 
 void LevelUpLobbyActivity::openSearchIme() {
-    auto* ime = brls::Application::getPlatform()->getImeManager();
-    if (!ime) {
-        return;
-    }
-    ime->openForText(
-        [this](std::string text) {
+    // Use our own on-screen keyboard (also used in stream): Gizlet OS and
+    // dArkOS have no system input method, so brls::ImeManager cannot be used.
+    auto keyboard = std::make_shared<VirtualKeyboardOverlay>();
+    auto* view = new LobbyKeyboardView(keyboard, m_isDarkTheme);
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    auto modalOpen = std::make_shared<std::atomic<bool>>(true);
+
+    keyboard->setTextCallbacks(
+        nullptr,
+        [this, alive](const std::string& text) {
+            if (!alive->load()) {
+                return;
+            }
             m_searchQuery = text;
             m_currentPage = 0;
             updateHeaderUi();
             rebuildCategoryStrip();
             rebuildGameGrid();
+            if (!text.empty()) {
+                brls::Application::notify("搜索: " + text);
+            }
         },
-        "搜索 LevelUp 云游戏",
-        "支持中文名 / 英文名 / 拼音或全名关键字（留空确定可重置）",
-        48,
-        m_searchQuery);
+        [modalOpen]() {
+            if (modalOpen->exchange(false)) {
+                brls::sync([]() {
+                    brls::Application::popActivity(brls::TransitionAnimation::NONE);
+                });
+            }
+        });
+
+    view->setFocusable(true);
+    view->registerAction(
+        "取消",
+        brls::BUTTON_B,
+        [keyboard](brls::View*) {
+            if (keyboard->isOpen()) {
+                keyboard->close();
+            }
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+    view->registerAction(
+        "输入",
+        brls::BUTTON_A,
+        [](brls::View*) { return true; },
+        false,
+        false,
+        brls::SOUND_CLICK);
+
+    keyboard->openForText(m_searchQuery);
+    brls::Application::pushActivity(new TranslucentModalActivity(view),
+                                    brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(view);
 }
 
 void LevelUpLobbyActivity::cycleCategory(int delta) {
@@ -3318,6 +3465,12 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     const float cw =
         brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
+    // 640x480 R36S: 8 menu rows plus a title overflowed the bottom of the
+    // screen. Switch to a denser layout on short screens so "退出游戏" stays
+    // fully inside the panel.
+    const bool compactMenu = ch < 560.0f || cw < 760.0f;
 #ifdef __SWITCH__
     float topPad = 104.0f;
     const AppletType appletType = appletGetAppletType();
@@ -3325,18 +3478,21 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         topPad = 136.0f;
     }
 #else
-    float topPad = cw < 760.0f ? 60.0f : 104.0f;
+    float topPad = compactMenu ? 20.0f : 104.0f;
 #endif
 
     auto* backdrop = new brls::Box(brls::Axis::COLUMN);
     backdrop->setJustifyContent(brls::JustifyContent::FLEX_START);
     backdrop->setAlignItems(brls::AlignItems::FLEX_END);
-    backdrop->setPadding(topPad, cw < 760.0f ? 12.0f : 24.0f, 24.0f, 24.0f);
+    backdrop->setPadding(topPad,
+                         compactMenu ? 10.0f : (cw < 760.0f ? 12.0f : 24.0f),
+                         compactMenu ? 10.0f : 24.0f,
+                         compactMenu ? 10.0f : 24.0f);
     backdrop->setBackgroundColor(pal.modalBackdrop);
 
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(std::min(328.0f, cw * 0.90f));
-    panel->setPadding(12.0f);
+    panel->setWidth(std::min(compactMenu ? 312.0f : 328.0f, cw * 0.90f));
+    panel->setPadding(compactMenu ? 8.0f : 12.0f);
     panel->setSurfaceRadius(18.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
     panel->setSurfaceBorderWidth(1.0f);
@@ -3346,9 +3502,13 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     auto* menuTitle = new brls::Label();
     menuTitle->setText(std::string("快捷菜单  ·  v") + APP_VERSION);
-    menuTitle->setFontSize(12.5f);
+    menuTitle->setFontSize(compactMenu ? 11.5f : 12.5f);
     menuTitle->setTextColor(pal.inkTertiary);
-    menuTitle->setMargins(2.0f, 8.0f, 8.0f, 8.0f);
+    if (compactMenu) {
+        menuTitle->setMargins(0.0f, 4.0f, 4.0f, 6.0f);
+    } else {
+        menuTitle->setMargins(2.0f, 8.0f, 8.0f, 8.0f);
+    }
     panel->addView(menuTitle);
 
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
@@ -3371,9 +3531,9 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
                        std::function<void()> onTap,
                        bool destructive = false) -> StyledSurfaceBox* {
         auto* row = new StyledSurfaceBox(brls::Axis::ROW);
-        row->setHeight(44.0f);
-        row->setPadding(0.0f, 12.0f, 0.0f, 12.0f);
-        row->setMarginBottom(6.0f);
+        row->setHeight(compactMenu ? 34.0f : 44.0f);
+        row->setPadding(0.0f, compactMenu ? 10.0f : 12.0f, 0.0f, compactMenu ? 10.0f : 12.0f);
+        row->setMarginBottom(compactMenu ? 3.0f : 6.0f);
         row->setAlignItems(brls::AlignItems::CENTER);
         row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
         row->setSurfaceRadius(11.0f);
@@ -3397,13 +3557,13 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         auto* left = new brls::Box(brls::Axis::ROW);
         left->setAlignItems(brls::AlignItems::CENTER);
 
-        auto* icon = new VectorIconView(iconKind, 17.0f, iconCol);
-        icon->setMarginRight(10.0f);
+        auto* icon = new VectorIconView(iconKind, compactMenu ? 15.0f : 17.0f, iconCol);
+        icon->setMarginRight(compactMenu ? 8.0f : 10.0f);
         left->addView(icon);
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(label);
-        titleLbl->setFontSize(15.0f);
+        titleLbl->setFontSize(compactMenu ? 13.5f : 15.0f);
         titleLbl->setTextColor(destructive ? pal.dangerText : pal.inkPrimary);
         left->addView(titleLbl);
         row->addView(left);
@@ -3413,12 +3573,12 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         if (!hint.empty()) {
             auto* hintLbl = new brls::Label();
             hintLbl->setText(hint);
-            hintLbl->setFontSize(12.5f);
+            hintLbl->setFontSize(compactMenu ? 11.0f : 12.5f);
             hintLbl->setTextColor(pal.inkTertiary);
             hintLbl->setMarginRight(6.0f);
             right->addView(hintLbl);
         }
-        right->addView(new VectorIconView(VectorIconKind::ChevronRight, 12.0f, pal.inkTertiary));
+        right->addView(new VectorIconView(VectorIconKind::ChevronRight, compactMenu ? 10.0f : 12.0f, pal.inkTertiary));
         row->addView(right);
 
         row->registerClickAction([onTap = std::move(onTap)](brls::View*) {
@@ -3474,7 +3634,11 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     auto* divider = new brls::Box(brls::Axis::ROW);
     divider->setHeight(1.0f);
-    divider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    if (compactMenu) {
+        divider->setMargins(2.0f, 6.0f, 4.0f, 6.0f);
+    } else {
+        divider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    }
     divider->setBackgroundColor(pal.hairline);
     panel->addView(divider);
 
@@ -3494,20 +3658,26 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         });
     });
 
-#ifdef __SWITCH__
-    const std::string updateHint = m_availableUpdate.has_value()
-                                       ? ("新版本 v" + m_availableUpdate->version)
+#if defined(__SWITCH__) || defined(__linux__)
+    const updater::UpdateManifest* quickPending =
+        m_gizletAvailableUpdate.has_value()
+            ? &*m_gizletAvailableUpdate
+            : (m_availableUpdate.has_value() ? &*m_availableUpdate : nullptr);
+    const std::string updateHint = quickPending != nullptr
+                                       ? ("新版本 v" + quickPending->version)
                                        : (std::string("v") + APP_VERSION);
     addItem(VectorIconKind::Download,
-            m_availableUpdate.has_value() ? pal.accent : pal.inkSecondary,
-            m_availableUpdate.has_value() ? "更新到最新版" : "检查程序更新",
+            quickPending != nullptr ? pal.accent : pal.inkSecondary,
+            quickPending != nullptr ? "更新到最新版" : "检查程序更新",
             updateHint,
             [this, alive, closeMenu]() {
                 closeMenu([this, alive]() {
                     if (!alive->load()) {
                         return;
                     }
-                    if (m_availableUpdate.has_value()) {
+                    if (m_gizletAvailableUpdate.has_value()) {
+                        openGizletUpdateModal(*m_gizletAvailableUpdate);
+                    } else if (m_availableUpdate.has_value()) {
                         openUpdateModal(*m_availableUpdate);
                     } else {
                         checkForUpdatesAsync(true);
@@ -3554,7 +3724,11 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
     // 走 borealis 的 quit → mainLoop 返回 → main 里统一收尾，直接结束进程。
     auto* quitDivider = new brls::Box(brls::Axis::ROW);
     quitDivider->setHeight(1.0f);
-    quitDivider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    if (compactMenu) {
+        quitDivider->setMargins(2.0f, 6.0f, 4.0f, 6.0f);
+    } else {
+        quitDivider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    }
     quitDivider->setBackgroundColor(pal.hairline);
     panel->addView(quitDivider);
 
@@ -4888,10 +5062,70 @@ void LevelUpLobbyActivity::refreshOnlineDataAsync(bool notifyResult) {
 
 void LevelUpLobbyActivity::checkForUpdatesAsync(bool userInitiated) {
 #ifndef __SWITCH__
-    if (userInitiated) {
-        brls::Application::notify("桌面端暂不支持在线自更新，请前往 GitHub Release 下载新版");
+    {
+    if (!updater::isGizletRuntime()) {
+        if (userInitiated) {
+            brls::Application::notify("当前平台请通过 GitHub Release 更新；R36S / Gizlet 版本支持应用内在线更新");
+        }
+        return;
     }
+    if (m_updateCheckBusy.exchange(true)) {
+        if (userInitiated) {
+            brls::Application::notify("正在检查更新，请稍候...");
+        }
+        return;
+    }
+    if (m_updateCheckThread.joinable()) {
+        m_updateCheckThread.join();
+    }
+    if (userInitiated) {
+        brls::Application::notify("正在通过 GitHub 国内镜像检查 R36S 更新...");
+    }
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    const std::string dataDir = m_store.rootDir();
+    m_updateCheckThread = std::thread([this, alive, dataDir, userInitiated]() {
+        updater::UpdateManifest manifest;
+        bool hasUpdate = false;
+        std::string err;
+        const bool ok =
+            updater::checkGizletUpdate(APP_VERSION, manifest, hasUpdate, &err, dataDir, &m_updateCancel);
+        brls::sync([this, alive, ok, hasUpdate, manifest = std::move(manifest), err, userInitiated]() {
+            m_updateCheckBusy.store(false);
+            if (!alive->load()) {
+                return;
+            }
+            if (!ok) {
+                if (userInitiated) {
+                    brls::Application::notify("检查 R36S 更新失败：" + err);
+                }
+                return;
+            }
+            if (!hasUpdate) {
+                m_gizletAvailableUpdate.reset();
+                updateHeaderUi();
+                if (userInitiated) {
+                    brls::Application::notify(std::string("当前已是最新版本 (v") + APP_VERSION + ")");
+                }
+                return;
+            }
+            m_gizletAvailableUpdate = manifest;
+            updateHeaderUi();
+            if (userInitiated) {
+                openGizletUpdateModal(*m_gizletAvailableUpdate);
+                return;
+            }
+            if (manifest.version != m_cfg.ignoredUpdateVersion && !m_updatePromptShown) {
+                m_updatePromptShown = true;
+                if (isForegroundActivity()) {
+                    openGizletUpdateModal(*m_gizletAvailableUpdate);
+                } else {
+                    brls::Application::notify("发现新版本 v" + manifest.version + "，可点击顶栏角标更新");
+                }
+            }
+        });
+    });
     return;
+    }
 #endif
     if (m_updateCheckBusy.exchange(true)) {
         if (userInitiated) {
@@ -5410,6 +5644,342 @@ void LevelUpLobbyActivity::openUpdateModal(const updater::UpdateManifest& manife
     });
     primaryBtn->registerClickAction([startDownload](brls::View*) {
         startDownload();
+        return true;
+    });
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [closeModal](brls::View*) {
+            closeModal();
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(new TranslucentModalActivity(backdrop),
+                                    brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(primaryBtn);
+}
+
+void LevelUpLobbyActivity::openGizletUpdateModal(const updater::UpdateManifest& manifest) {
+    const bool isDarkSnapshot = m_isDarkTheme;
+    const LobbyPalette& pal = currentLobbyPalette(isDarkSnapshot);
+
+    auto formatMiB = [](uint64_t bytes) -> std::string {
+        char buf[32];
+        const double mib = static_cast<double>(bytes) / (1024.0 * 1024.0);
+        std::snprintf(buf, sizeof(buf), "%.1f MB", mib);
+        return std::string(buf);
+    };
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    const float cw =
+        brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(std::min(600.0f, cw * 0.94f));
+    panel->setHeight(std::min(560.0f, ch * 0.92f));
+    panel->setPadding(24.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* titleLbl = new brls::Label();
+    titleLbl->setText("发现 R36S 新版本 v" + manifest.version);
+    titleLbl->setFontSize(22.0f);
+    titleLbl->setTextColor(pal.inkPrimary);
+    titleLbl->setMarginBottom(8.0f);
+    panel->addView(titleLbl);
+
+    auto* metaLbl = new brls::Label();
+    metaLbl->setText("v" + std::string(APP_VERSION) + " -> v" + manifest.version +
+                     " · 更新包 " + formatMiB(manifest.size) + " · GitHub 镜像 " +
+                     std::to_string(manifest.mirrors.size()) + " 个");
+    metaLbl->setFontSize(13.5f);
+    metaLbl->setTextColor(pal.accentText);
+    metaLbl->setSingleLine(false);
+    metaLbl->setMarginBottom(10.0f);
+    panel->addView(metaLbl);
+
+    auto* infoCard = new StyledSurfaceBox(brls::Axis::COLUMN);
+    infoCard->setGrow(1.0f);
+    infoCard->setPadding(14.0f, 16.0f, 14.0f, 16.0f);
+    infoCard->setMarginBottom(12.0f);
+    infoCard->setSurfaceRadius(14.0f);
+    infoCard->setSurfaceColors(pal.modalSurface, pal.hairline);
+    infoCard->setSurfaceBorderWidth(1.0f);
+
+    auto* notesScroll = new AppleScrollingFrame(isDarkSnapshot);
+    notesScroll->setGrow(1.0f);
+    notesScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    notesScroll->setEdgeFade(true, pal.modalSurface);
+    auto* notesLbl = new brls::Label();
+    notesLbl->setText(manifest.changelog.empty() ? std::string("稳定性改进与 R36S 专项优化。")
+                                                 : manifest.changelog);
+    notesLbl->setFontSize(14.5f);
+    notesLbl->setSingleLine(false);
+    notesLbl->setTextColor(pal.inkPrimary);
+    notesScroll->setContentView(notesLbl);
+    infoCard->addView(notesScroll);
+
+    auto* noteLbl = new brls::Label();
+    noteLbl->setText("下载走 GitHub 国内代理镜像并校验 SHA-256；校验通过后交给 Gizlet 商店更新（屏幕会要求确认）。");
+    noteLbl->setFontSize(12.0f);
+    noteLbl->setSingleLine(false);
+    noteLbl->setTextColor(pal.inkTertiary);
+    noteLbl->setMarginTop(8.0f);
+    infoCard->addView(noteLbl);
+    panel->addView(infoCard);
+
+    auto* progressBox = new StyledSurfaceBox(brls::Axis::COLUMN);
+    progressBox->setPadding(12.0f, 16.0f, 12.0f, 16.0f);
+    progressBox->setMarginBottom(12.0f);
+    progressBox->setSurfaceRadius(12.0f);
+    progressBox->setSurfaceColors(pal.modalSurface, pal.hairline);
+    progressBox->setSurfaceBorderWidth(1.0f);
+    progressBox->setVisibility(brls::Visibility::GONE);
+
+    auto* stageLbl = new brls::Label();
+    stageLbl->setText("准备下载更新包...");
+    stageLbl->setFontSize(13.5f);
+    stageLbl->setSingleLine(true);
+    stageLbl->setTextColor(pal.inkPrimary);
+    stageLbl->setMarginBottom(8.0f);
+    progressBox->addView(stageLbl);
+
+    auto* progressBar = new UpdateProgressBar();
+    progressBar->setColors(pal.hairline, pal.accent);
+    progressBar->setMarginBottom(8.0f);
+    progressBox->addView(progressBar);
+
+    auto* statsLbl = new brls::Label();
+    statsLbl->setText("0.0 MB / 0.0 MB");
+    statsLbl->setFontSize(12.5f);
+    statsLbl->setSingleLine(true);
+    statsLbl->setTextColor(pal.inkSecondary);
+    progressBox->addView(statsLbl);
+    panel->addView(progressBox);
+
+    auto* statusLbl = new brls::Label();
+    statusLbl->setFontSize(13.5f);
+    statusLbl->setSingleLine(false);
+    statusLbl->setMarginBottom(10.0f);
+    statusLbl->setVisibility(brls::Visibility::GONE);
+    panel->addView(statusLbl);
+
+    auto* btnRow = new brls::Box(brls::Axis::ROW);
+    btnRow->setJustifyContent(brls::JustifyContent::FLEX_END);
+    auto* laterBtn = new ApplePillButton("暂不更新", AppleButtonTone::Secondary, pal, 44.0f, 12.0f);
+    laterBtn->setMinWidth(124.0f);
+    laterBtn->setMarginRight(10.0f);
+    auto* primaryBtn = new ApplePillButton("立即更新", AppleButtonTone::Primary, pal, 44.0f, 12.0f);
+    primaryBtn->setMinWidth(170.0f);
+    btnRow->addView(laterBtn);
+    btnRow->addView(primaryBtn);
+    panel->addView(btnRow);
+
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    auto modalOpen = std::make_shared<std::atomic<bool>>(true);
+
+    auto closeModal = [this, modalOpen]() {
+        m_updateCancel.store(true);
+        if (modalOpen->exchange(false)) {
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+
+    auto startUpdate = [this,
+                        alive,
+                        modalOpen,
+                        manifest,
+                        isDarkSnapshot,
+                        pal,
+                        formatMiB,
+                        progressBox,
+                        stageLbl,
+                        progressBar,
+                        statsLbl,
+                        statusLbl,
+                        laterBtn,
+                        primaryBtn]() {
+        if (m_updateDownloadBusy.load()) {
+            return;
+        }
+        m_updateCancel.store(true);
+        if (m_updateDownloadThread.joinable()) {
+            m_updateDownloadThread.join();
+        }
+        m_updateCancel.store(false);
+        m_updateDownloadBusy.store(true);
+
+        progressBox->setVisibility(brls::Visibility::VISIBLE);
+        progressBar->setProgress(0.0f);
+        statusLbl->setVisibility(brls::Visibility::GONE);
+        stageLbl->setText("正在连接 GitHub 国内镜像...");
+        stageLbl->setTextColor(pal.inkPrimary);
+        statsLbl->setText("准备下载 " + manifest.filename);
+        primaryBtn->setVisibility(brls::Visibility::GONE);
+        laterBtn->setText("取消下载");
+        laterBtn->setEnabled(true);
+        brls::Application::giveFocus(laterBtn);
+
+        const std::string dataDir = m_store.rootDir();
+        m_updateDownloadThread = std::thread([this,
+                                              alive,
+                                              modalOpen,
+                                              manifest,
+                                              dataDir,
+                                              isDarkSnapshot,
+                                              formatMiB,
+                                              stageLbl,
+                                              progressBar,
+                                              statsLbl,
+                                              statusLbl,
+                                              laterBtn,
+                                              primaryBtn]() {
+            auto onProgress = [alive,
+                               modalOpen,
+                               formatMiB,
+                               stageLbl,
+                               progressBar,
+                               statsLbl](const updater::DownloadProgress& prog) {
+                brls::sync([alive, modalOpen, prog, formatMiB, stageLbl, progressBar, statsLbl]() {
+                    if (!alive->load() || !modalOpen->load()) {
+                        return;
+                    }
+                    const std::string prefix = "节点 " + std::to_string(prog.mirrorIndex + 1) + "/" +
+                                               std::to_string(std::max<size_t>(1, prog.mirrorCount)) +
+                                               "：" + prog.mirrorName;
+                    if (prog.stage == "connecting") {
+                        stageLbl->setText(prefix + "（连接中）");
+                        progressBar->setProgress(0.0f);
+                        statsLbl->setText("正在请求更新包...");
+                    } else if (prog.stage == "failover") {
+                        stageLbl->setText("当前节点不可用，切换至 " + prefix);
+                        progressBar->setProgress(0.0f);
+                        statsLbl->setText("等待备用节点响应...");
+                    } else if (prog.stage == "verifying") {
+                        stageLbl->setText("下载完成，正在校验 SHA-256 与 .gzl 结构...");
+                        progressBar->setProgress(1.0f);
+                        statsLbl->setText("请勿退出程序");
+                    } else {
+                        stageLbl->setText(prefix);
+                        if (prog.totalBytes > 0) {
+                            const float ratio = static_cast<float>(prog.downloadedBytes) /
+                                                static_cast<float>(prog.totalBytes);
+                            progressBar->setProgress(ratio);
+                            const int pct = static_cast<int>(std::lround(std::clamp(ratio, 0.0f, 1.0f) * 100.0f));
+                            statsLbl->setText(formatMiB(prog.downloadedBytes) + " / " +
+                                              formatMiB(prog.totalBytes) + " (" + std::to_string(pct) + "%)");
+                        } else {
+                            statsLbl->setText(formatMiB(prog.downloadedBytes));
+                        }
+                    }
+                });
+            };
+
+            std::string packagePath;
+            std::string err;
+            const bool ok = updater::downloadGizletUpdate(
+                manifest, onProgress, &m_updateCancel, packagePath, &err, dataDir);
+            if (!ok) {
+                brls::sync([this, alive, modalOpen, isDarkSnapshot, err, stageLbl, statsLbl, statusLbl, laterBtn, primaryBtn]() {
+                    m_updateDownloadBusy.store(false);
+                    if (!alive->load() || !modalOpen->load()) {
+                        return;
+                    }
+                    const LobbyPalette& p = currentLobbyPalette(isDarkSnapshot);
+                    stageLbl->setText("下载或校验失败");
+                    stageLbl->setTextColor(p.dangerText);
+                    statsLbl->setText("原有版本不受影响");
+                    statusLbl->setText("错误：" + err);
+                    statusLbl->setTextColor(p.dangerText);
+                    statusLbl->setVisibility(brls::Visibility::VISIBLE);
+                    primaryBtn->setText("重试");
+                    primaryBtn->setVisibility(brls::Visibility::VISIBLE);
+                    laterBtn->setText("关闭");
+                    brls::Application::giveFocus(primaryBtn);
+                });
+                return;
+            }
+
+            brls::sync([alive, modalOpen, stageLbl, statsLbl]() {
+                if (!alive->load() || !modalOpen->load()) {
+                    return;
+                }
+                stageLbl->setText("校验通过，等待 Gizlet 商店确认安装...");
+                statsLbl->setText("请在屏幕提示中按方向键与 A 确认；B 可取消");
+            });
+
+            std::string cliOut;
+            const int rc = updater::requestGizletStoreUpgrade(&cliOut);
+
+            brls::sync([this,
+                        alive,
+                        modalOpen,
+                        packagePath,
+                        cliOut,
+                        rc,
+                        isDarkSnapshot,
+                        stageLbl,
+                        progressBar,
+                        statsLbl,
+                        statusLbl,
+                        laterBtn,
+                        primaryBtn]() {
+                m_updateDownloadBusy.store(false);
+                if (!alive->load() || !modalOpen->load()) {
+                    return;
+                }
+                const LobbyPalette& p = currentLobbyPalette(isDarkSnapshot);
+                progressBar->setProgress(1.0f);
+                stageLbl->setText("更新包已下载并通过 SHA-256 校验");
+                stageLbl->setTextColor(p.successText);
+                statsLbl->setText("已保存至：" + packagePath);
+                if (rc == 0) {
+                    statusLbl->setText("已提交到 Gizlet 商店更新队列，请按屏幕提示确认安装；"
+                                       "安装完成后请从启动器重新打开 LevelUP。");
+                    statusLbl->setTextColor(p.successText);
+                } else if (rc == 75) {
+                    statusLbl->setText("更新请求已提交。返回启动器后会弹出确认框，确认后完成安装；"
+                                       "已校验的更新包也保留在上述路径。");
+                    statusLbl->setTextColor(p.successText);
+                } else {
+                    std::string hint = "当前未能自动交给 Gizlet 商店安装（" +
+                                       (cliOut.empty() ? std::string("gizlet 不可用") : cliOut) + "）。";
+                    hint += "请通过 Gizlet 远程连接（Settings → Remote Connection）上传更新包，"
+                            "或在 SSH 中执行：gizlet install " + packagePath;
+                    statusLbl->setText(hint);
+                    statusLbl->setTextColor(p.accentText);
+                }
+                statusLbl->setVisibility(brls::Visibility::VISIBLE);
+                primaryBtn->setVisibility(brls::Visibility::GONE);
+                laterBtn->setText("关闭");
+                laterBtn->setEnabled(true);
+                brls::Application::giveFocus(laterBtn);
+            });
+        });
+    };
+
+    laterBtn->registerClickAction([closeModal, startUpdate](brls::View*) {
+        closeModal();
+        return true;
+    });
+    primaryBtn->registerClickAction([startUpdate](brls::View*) {
+        startUpdate();
         return true;
     });
 

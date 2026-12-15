@@ -78,7 +78,7 @@ set(VERSION_MAJOR "1")
 set(VERSION_MINOR "6")
 set(VERSION_ALTER "0")
 set(VERSION_BUILD "1")
-set(LEVELUP_VERSION "0.4.17") # 必须与对外发布的 git tag（vX.Y.Z）一致
+set(LEVELUP_VERSION "0.5.0") # 必须与对外发布的 git tag（vX.Y.Z）一致
 if (LEVELUP_ENABLE_WEBRTC)
     set(MOONLIGHT_APP_VERSION "${LEVELUP_VERSION}")
 else ()
@@ -92,11 +92,11 @@ set(PROJECT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/resources/img/levelup_icon.jpg)
 set(PROJECT_RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/resources)
 
 if (PLATFORM_DESKTOP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT USE_LIBROMFS)
-    # Borealis appends "/resources/" to this prefix. This keeps non-embedded
-    # installed builds FHS-compliant instead of depending on their working
-    # directory.
-    set(BRLS_RESOURCES_DIR "${CMAKE_INSTALL_FULL_DATADIR}/moonlight-switch"
-        CACHE STRING "Installed Borealis resource prefix" FORCE)
+    # Resources are resolved at runtime by brls::getResourcesPath() (patched via
+    # scripts/patch_borealis_resource_path.py): LEVELUP_RESOURCE_DIR, the
+    # working directory, or paths relative to the executable. Keep this
+    # relative so no build-machine prefix such as /usr/local/share is embedded.
+    set(BRLS_RESOURCES_DIR "." CACHE STRING "Installed Borealis resource prefix" FORCE)
 endif ()
 
 function(moonlight_define_multi_sdk_mbedtls_targets)
