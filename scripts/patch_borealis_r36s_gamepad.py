@@ -3,9 +3,12 @@
 
 On dArkOS/ArkOS the R36S GO-Super Gamepad reports Select/Start as
 BTN_TRIGGER_HAPPY (buttons 12/13) and physical A/B on buttons 1/0. SDL 2.30's
-built-in mapping lacks back/start and maps A/B in Xbox order. This patch
-registers a full mapping at runtime (using the device's real GUID, which on
-SDL 2.30 includes a mapping CRC) before any controller is opened.
+built-in mapping lacks back/start and maps A/B in Xbox order. Gizlet OS exposes
+the same hardware as "r36s_Gamepad"; without this mapping SDL falls back to the
+Xbox-order A/B layout while X/Y already match, so only A/B look swapped in
+streamed games. This patch registers a full mapping at runtime (using the
+device's real GUID, which on SDL 2.30 includes a mapping CRC) before any
+controller is opened.
 
 Usage:
     patch_borealis_r36s_gamepad.py --selftest
@@ -34,7 +37,10 @@ PATCH = """    // """ + SENTINEL + """: GO-Super Gamepad (R36S) mapping, before 
         for (int i = 0; i < joystickCount; ++i)
         {
             const char* deviceName = SDL_JoystickNameForIndex(i);
-            if (!deviceName || !strstr(deviceName, "GO-Super Gamepad"))
+            if (!deviceName ||
+                (!strstr(deviceName, "GO-Super Gamepad") &&
+                 !strstr(deviceName, "r36s_Gamepad") &&
+                 !strstr(deviceName, "R36S Gamepad")))
                 continue;
             SDL_JoystickGUID deviceGuid = SDL_JoystickGetDeviceGUID(i);
             char guidText[64] = {};
@@ -67,6 +73,7 @@ PATCH = """    // """ + SENTINEL + """: GO-Super Gamepad (R36S) mapping, before 
 
 def selftest() -> int:
     assert "SDL_JoystickGetDeviceGUID" in PATCH
+    assert "r36s_Gamepad" in PATCH
     assert "a:b1,b:b0" in PATCH
     assert "back:b12,start:b13" in PATCH
     assert SENTINEL in PATCH
