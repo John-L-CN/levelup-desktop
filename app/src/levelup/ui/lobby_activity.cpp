@@ -2582,6 +2582,7 @@ void LevelUpLobbyActivity::openSearchIme() {
             }
         });
 
+    view->setHideHighlight(true);
     view->setFocusable(true);
     view->registerAction(
         "取消",
