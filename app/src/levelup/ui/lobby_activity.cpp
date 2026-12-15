@@ -2582,6 +2582,7 @@ void LevelUpLobbyActivity::openSearchIme() {
             }
         });
 
+    view->setFocusable(true);
     view->registerAction(
         "取消",
         brls::BUTTON_B,
@@ -2594,10 +2595,18 @@ void LevelUpLobbyActivity::openSearchIme() {
         false,
         false,
         brls::SOUND_BACK);
+    view->registerAction(
+        "输入",
+        brls::BUTTON_A,
+        [](brls::View*) { return true; },
+        false,
+        false,
+        brls::SOUND_CLICK);
 
     keyboard->openForText(m_searchQuery);
     brls::Application::pushActivity(new TranslucentModalActivity(view),
                                     brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(view);
 }
 
 void LevelUpLobbyActivity::cycleCategory(int delta) {
@@ -5053,6 +5062,7 @@ void LevelUpLobbyActivity::refreshOnlineDataAsync(bool notifyResult) {
 
 void LevelUpLobbyActivity::checkForUpdatesAsync(bool userInitiated) {
 #ifndef __SWITCH__
+    {
     if (!updater::isGizletRuntime()) {
         if (userInitiated) {
             brls::Application::notify("当前平台请通过 GitHub Release 更新；R36S / Gizlet 版本支持应用内在线更新");
@@ -5115,6 +5125,7 @@ void LevelUpLobbyActivity::checkForUpdatesAsync(bool userInitiated) {
         });
     });
     return;
+    }
 #endif
     if (m_updateCheckBusy.exchange(true)) {
         if (userInitiated) {
@@ -5795,6 +5806,7 @@ void LevelUpLobbyActivity::openGizletUpdateModal(const updater::UpdateManifest& 
                         modalOpen,
                         manifest,
                         isDarkSnapshot,
+                        pal,
                         formatMiB,
                         progressBox,
                         stageLbl,

@@ -34,7 +34,7 @@ run_test() {
         -lz -lzstd -lpthread -o /tmp/t_m9
     /tmp/t_m9
     g++ -std=c++20 -DLEVELUP_HOST_TEST -DLEVELUP_NO_CURL -Iapp/src tests/test_m5_store_search.cpp \
-        app/src/levelup/store.cpp -lpthread -o /tmp/t_m5
+        app/src/levelup/store.cpp app/src/levelup/crypto_util.cpp -lpthread -o /tmp/t_m5
     /tmp/t_m5
     python3 scripts/patch_borealis_resource_path.py --selftest
     python3 scripts/patch_borealis_r36s_gamepad.py --selftest

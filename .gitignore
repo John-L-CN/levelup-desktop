@@ -47,6 +47,7 @@ dist/
 
 # Android build outputs and host toolchain staged for Gradle
 dist-android/
+dist-gizlet/
 dist-linux-*/
 dist-win*/
 libromfs-generator.exe

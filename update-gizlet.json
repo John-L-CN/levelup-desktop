@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "version": "0.5.0",
+  "tag": "v0.5.0",
+  "filename": "io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 74267381,
+  "sha256": "0db1db03a729a8b6164fa7ae95770fa156fdffb6e1329cc1e92e11ec95f168ac",
+  "published_at": "2026-12-15T07:34:35Z",
+  "changelog": "- 全新 Gizlet OS .gzl 安装包：入口改为静态 ELF 启动器，直接调用 Gizlet Runtime 1 的\nld-linux-aarch64.so.1 --library-path \"<app>/lib:<app>/lib/ffmpeg-fallback:<runtime>/lib\"，\n不再受 gizlet-run 覆盖 LD_LIBRARY_PATH 的影响；包内补齐 13 个 Debian 13 传递依赖，\n并新增 gizlet.toml 与商店素材/中英文介绍。\n- 资源路径改为运行时解析：新增 scripts/patch_borealis_resource_path.py，\nbrls::getResourcesPath() 依次检查 LEVELUP_RESOURCE_DIR、工作目录、可执行文件相邻目录\n（<app>/resources、../share/LevelUP/resources 等），去掉写死的\n/usr/local/share/moonlight-switch 前缀；Gizlet 包里的字体、i18n、图标和游戏库全部可直接找到。\n- 界面音效与串流音频共用同一个 SDL 设备：新增 DesktopAudioMixer 软件混音环（游戏 PCM +\n按键音），解决 Gizlet OS 单硬件 PCM（rk817，无 PulseAudio/PipeWire）下串流无声的问题；\nR36S 上不再需要 AUDIODEV=dmix 的临时绕过。\n- H.264 无状态 V4L2 硬件解码：新增动态加载的 GStreamer v4l2slh264dec 后端\n（h264parse ! v4l2slh264dec ! videoconvert ! NV12 appsink），自动识别 R36S 的\n/dev/video0|1，H.265 或插件/设备不可用时回退 FFmpeg 软解；LEVELUP_H264_DECODER\n支持 auto|v4l2sl|v4l2m2m|rkmpp|software。\n- R36S 在线更新：新增 update-gizlet.json 与 .gzl 更新流程，优先通过",
+  "mirrors": [
+    {
+      "name": "GitHub 加速节点 1 (gh-proxy)",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+      "encoding": "raw",
+      "download_size": 74267381
+    },
+    {
+      "name": "GitHub 加速节点 2 (ghproxy.net)",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+      "encoding": "raw",
+      "download_size": 74267381
+    },
+    {
+      "name": "GitHub 加速节点 3 (ghfast.top)",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+      "encoding": "raw",
+      "download_size": 74267381
+    },
+    {
+      "name": "GitHub 官方直连",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/io.github.levelup.levelup-0.5.0-aarch64-unknown-linux-gnu-lite.gzl",
+      "encoding": "raw",
+      "download_size": 74267381
+    }
+  ]
+}

@@ -45,6 +45,7 @@ jobs:
         run: |
           docker run --rm --platform linux/arm64 -v "$PWD:/work" -w /work arm64v8/ubuntu:24.04 bash -lc '
             set -euo pipefail
+            unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q
             apt-get install -y -q --no-install-recommends \

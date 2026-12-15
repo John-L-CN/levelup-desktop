@@ -103,10 +103,15 @@ def is_blacklisted(name: str) -> bool:
 
 
 def needed_libs(elf: Path) -> list[str]:
+    # readelf localises its output ("共享库：[...]") under non-C locales; the
+    # packaging regex is English, so force the C locale.
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
     out = run(
         [READELF, "-d", str(elf)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        env=env,
     ).stdout
     return re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", out)
 
@@ -123,6 +128,7 @@ def bundle_libraries(binary: Path, lib_dir: Path, sysroot: Path, build_dir: Path
     search_dirs = [
         sysroot / "usr/local/lib",
         sysroot / "usr/lib/aarch64-linux-gnu",
+        sysroot / "usr/lib/aarch64-linux-gnu/pulseaudio",
         sysroot / "lib/aarch64-linux-gnu",
         sysroot / "usr/lib",
         build_dir,

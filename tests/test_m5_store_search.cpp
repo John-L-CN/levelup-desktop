@@ -208,9 +208,9 @@ int main() {
         b.gameId = "pinyin-b";
         b.name = "最终幻想 共鸣";
         games.push_back(b);
-        auto full = matchGames(games, "yongjiezhi");
+        auto full = matchGames(games, "yongzhezhishi");
         assert(full.size() == 1 && full[0].gameId == "pinyin-a");
-        auto initials = matchGames(games, "yjzsy");
+        auto initials = matchGames(games, "yzzs");
         assert(initials.size() == 1 && initials[0].gameId == "pinyin-a");
         auto second = matchGames(games, "zuizhong");
         assert(second.size() == 1 && second[0].gameId == "pinyin-b");
