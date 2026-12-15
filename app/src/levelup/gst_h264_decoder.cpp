@@ -138,6 +138,7 @@ void ensureGizletGstEnvironment() {
             if (!ec) {
                 const fs::path registry = cacheDir / "registry-1.0.bin";
                 ::setenv("GST_REGISTRY", registry.c_str(), 1);
+                ::setenv("GST_REGISTRY_1_0", registry.c_str(), 1);
             }
         }
     }

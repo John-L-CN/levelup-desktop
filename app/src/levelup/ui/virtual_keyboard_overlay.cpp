@@ -38,6 +38,16 @@ constexpr uint16_t kVkF10 = 0x79;
 void VirtualKeyboardOverlay::setCallbacks(SendKeyFn sendKey, CloseFn onClose) {
     m_sendKey = std::move(sendKey);
     m_onClose = std::move(onClose);
+    m_textMode = false;
+}
+
+void VirtualKeyboardOverlay::setTextCallbacks(TextChangedFn onChanged,
+                                              TextConfirmFn onConfirm,
+                                              CloseFn onClose) {
+    m_onTextChanged = std::move(onChanged);
+    m_onTextConfirm = std::move(onConfirm);
+    m_onClose = std::move(onClose);
+    m_sendKey = nullptr;
 }
 
 void VirtualKeyboardOverlay::open() {
@@ -45,6 +55,7 @@ void VirtualKeyboardOverlay::open() {
         return;
     }
     m_open = true;
+    m_textMode = false;
     m_page = Page::Letters;
     m_shiftActive = false;
     m_ctrlActive = false;
@@ -92,6 +103,53 @@ void VirtualKeyboardOverlay::open() {
     }
 }
 
+void VirtualKeyboardOverlay::openForText(const std::string& initialText) {
+    if (m_open) {
+        return;
+    }
+    m_open = true;
+    m_textMode = true;
+    m_text = initialText;
+    m_page = Page::Letters;
+    m_shiftActive = false;
+    m_ctrlActive = false;
+    m_altActive = false;
+    m_winActive = false;
+    m_cnMode = false;
+    m_activeFingerId = -1;
+    m_pressedRow = -1;
+    m_pressedCol = -1;
+    m_touchOutsideStarted = false;
+    m_heldTouchVk = 0;
+    m_heldTouchShift = false;
+    m_heldTouchMod = 0;
+    m_focusRow = 2;
+    m_focusCol = 4;
+    m_showFocusRing = true;
+    m_navHeldDir = -1;
+    m_heldCtrlVk = 0;
+    m_heldCtrlShift = false;
+    m_heldCtrlRow = -1;
+    m_heldCtrlCol = -1;
+    m_flashRow = -1;
+    m_flashCol = -1;
+    std::fill(std::begin(m_prevButtons), std::end(m_prevButtons), false);
+
+    if (auto* plat = brls::Application::getPlatform()) {
+        if (auto* im = plat->getInputManager()) {
+            brls::ControllerState st{};
+            im->updateUnifiedControllerState(&st);
+            if (brls::Application::isSwapInputKeys()) {
+                std::swap(st.buttons[brls::BUTTON_A], st.buttons[brls::BUTTON_B]);
+                std::swap(st.buttons[brls::BUTTON_X], st.buttons[brls::BUTTON_Y]);
+            }
+            for (int i = 0; i < brls::_BUTTON_MAX; ++i) {
+                m_prevButtons[i] = st.buttons[i];
+            }
+        }
+    }
+}
+
 void VirtualKeyboardOverlay::close() {
     if (!m_open) {
         return;
@@ -120,28 +178,41 @@ void VirtualKeyboardOverlay::update(float viewX, float viewY, float viewW, float
 }
 
 void VirtualKeyboardOverlay::rebuildLayout(float viewX, float viewY, float viewW, float viewH) {
-    const float panelW = std::min(1080.0f, std::max(720.0f, viewW - 80.0f));
-    const float panelH = 366.0f;
+    // Must fit 640x480 R36S: never wider than the screen, and leave the top
+    // 100px free for the lobby's search field (or stream HUD).
+    const float panelW = std::min(1080.0f, std::max(320.0f, viewW - 32.0f));
+    const float panelH = std::min(366.0f, std::max(240.0f, viewH - 100.0f));
     const float panelX = viewX + (viewW - panelW) * 0.5f;
-    const float panelY = viewY + viewH - panelH - 12.0f;
+    const float panelY = viewY + viewH - panelH - 8.0f;
     m_panelRect = {panelX, panelY, panelW, panelH};
 
     // Build key definitions for current page.
     std::vector<std::vector<KeyDef>> defs;
     defs.reserve(6);
 
-    // Row 0: Compact top utility & modifier bar
-    defs.push_back({
-        {"Esc", "", kVkEscape, 0, false, false, 0.85f, KeyRole::Function},
-        {"Tab", "", kVkTab, 0, false, false, 0.85f, KeyRole::Function},
-        {"Ctrl", "", input::kVkCtrl, 0, false, false, 0.85f, KeyRole::Ctrl},
-        {"Alt", "", input::kVkAlt, 0, false, false, 0.8f, KeyRole::Alt},
-        {"Win+Space", "", 0, 0, false, false, 1.3f, KeyRole::WinSpace},
-        {"Ctrl+Shift", "", 0, 0, false, false, 1.25f, KeyRole::CtrlShift},
-        {"", "", kVkUp, 0, false, false, 0.8f, KeyRole::ArrowUp},
-        {"", "", kVkDown, 0, false, false, 0.8f, KeyRole::ArrowDown},
-        {"收起", "", 0, 0, false, false, 1.05f, KeyRole::Close},
-    });
+    // Row 0: utility & modifier bar. Text mode keeps only what a local search
+    // field needs (no Ctrl/Alt/Win or Chinese IME toggles).
+    if (m_textMode) {
+        defs.push_back({
+            {"取消", "", 0, 0, false, false, 0.95f, KeyRole::Close},
+            {"清空", "", 0, 0, false, false, 0.95f, KeyRole::Clear},
+            {"⇧", "", 0, 0, false, false, 0.85f, KeyRole::Shift},
+            {"空格", "", kVkSpace, 0, false, false, 1.5f, KeyRole::Space},
+            {"确定", "", 0, 0, false, false, 1.15f, KeyRole::Confirm},
+        });
+    } else {
+        defs.push_back({
+            {"Esc", "", kVkEscape, 0, false, false, 0.85f, KeyRole::Function},
+            {"Tab", "", kVkTab, 0, false, false, 0.85f, KeyRole::Function},
+            {"Ctrl", "", input::kVkCtrl, 0, false, false, 0.85f, KeyRole::Ctrl},
+            {"Alt", "", input::kVkAlt, 0, false, false, 0.8f, KeyRole::Alt},
+            {"Win+Space", "", 0, 0, false, false, 1.3f, KeyRole::WinSpace},
+            {"Ctrl+Shift", "", 0, 0, false, false, 1.25f, KeyRole::CtrlShift},
+            {"", "", kVkUp, 0, false, false, 0.8f, KeyRole::ArrowUp},
+            {"", "", kVkDown, 0, false, false, 0.8f, KeyRole::ArrowDown},
+            {"收起", "", 0, 0, false, false, 1.05f, KeyRole::Close},
+        });
+    }
 
     if (m_page == Page::Letters) {
         // Row 1: Numbers + Backspace (critical for Chinese Pinyin candidate selection)
@@ -198,14 +269,23 @@ void VirtualKeyboardOverlay::rebuildLayout(float viewX, float viewY, float viewW
             {".", ">", 0xBE, 0xBE, false, true, 1.0f, KeyRole::Normal},
         });
         // Row 5: Bottom action bar
-        defs.push_back({
-            {"符号", "", 0, 0, false, false, 1.35f, KeyRole::PageSwitch},
-            {"中/英", "", 0, 0, false, false, 1.35f, KeyRole::ImeToggle},
-            {"空格", "", kVkSpace, 0, false, false, 4.4f, KeyRole::Space},
-            {"", "", kVkLeft, 0, false, false, 1.0f, KeyRole::ArrowLeft},
-            {"", "", kVkRight, 0, false, false, 1.0f, KeyRole::ArrowRight},
-            {"/", "?", 0xBF, 0xBF, false, true, 1.0f, KeyRole::Normal},
-        });
+        if (m_textMode) {
+            defs.push_back({
+                {"符号", "", 0, 0, false, false, 1.25f, KeyRole::PageSwitch},
+                {"空格", "", kVkSpace, 0, false, false, 2.8f, KeyRole::Space},
+                {"⌫", "", kVkBackspace, 0, false, false, 1.4f, KeyRole::Backspace},
+                {"确定", "", 0, 0, false, false, 1.5f, KeyRole::Confirm},
+            });
+        } else {
+            defs.push_back({
+                {"符号", "", 0, 0, false, false, 1.35f, KeyRole::PageSwitch},
+                {"中/英", "", 0, 0, false, false, 1.35f, KeyRole::ImeToggle},
+                {"空格", "", kVkSpace, 0, false, false, 4.4f, KeyRole::Space},
+                {"", "", kVkLeft, 0, false, false, 1.0f, KeyRole::ArrowLeft},
+                {"", "", kVkRight, 0, false, false, 1.0f, KeyRole::ArrowRight},
+                {"/", "?", 0xBF, 0xBF, false, true, 1.0f, KeyRole::Normal},
+            });
+        }
     } else {
         // Symbols & F-keys page
         defs.push_back({
@@ -256,14 +336,23 @@ void VirtualKeyboardOverlay::rebuildLayout(float viewX, float viewY, float viewW
             {"F9", "", kVkF9, 0, false, false, 1.0f, KeyRole::Function},
             {"F10", "", kVkF10, 0, false, false, 1.0f, KeyRole::Function},
         });
-        defs.push_back({
-            {"字母", "", 0, 0, false, false, 1.35f, KeyRole::PageSwitch},
-            {"中/英", "", 0, 0, false, false, 1.35f, KeyRole::ImeToggle},
-            {"空格", "", kVkSpace, 0, false, false, 4.4f, KeyRole::Space},
-            {"", "", kVkLeft, 0, false, false, 1.0f, KeyRole::ArrowLeft},
-            {"", "", kVkRight, 0, false, false, 1.0f, KeyRole::ArrowRight},
-            {"Del", "", kVkDelete, 0, false, false, 1.0f, KeyRole::Function},
-        });
+        if (m_textMode) {
+            defs.push_back({
+                {"字母", "", 0, 0, false, false, 1.25f, KeyRole::PageSwitch},
+                {"空格", "", kVkSpace, 0, false, false, 2.8f, KeyRole::Space},
+                {"⌫", "", kVkBackspace, 0, false, false, 1.4f, KeyRole::Backspace},
+                {"确定", "", 0, 0, false, false, 1.5f, KeyRole::Confirm},
+            });
+        } else {
+            defs.push_back({
+                {"字母", "", 0, 0, false, false, 1.35f, KeyRole::PageSwitch},
+                {"中/英", "", 0, 0, false, false, 1.35f, KeyRole::ImeToggle},
+                {"空格", "", kVkSpace, 0, false, false, 4.4f, KeyRole::Space},
+                {"", "", kVkLeft, 0, false, false, 1.0f, KeyRole::ArrowLeft},
+                {"", "", kVkRight, 0, false, false, 1.0f, KeyRole::ArrowRight},
+                {"Del", "", kVkDelete, 0, false, false, 1.0f, KeyRole::Function},
+            });
+        }
     }
 
     constexpr float kPadX = 14.0f;
@@ -469,19 +558,35 @@ void VirtualKeyboardOverlay::handleController() {
         releaseHeldControllerKey();
     } else if (justPressed(brls::BUTTON_X)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
-        sendStroke(kVkBackspace, false);
+        if (m_textMode) {
+            backspaceText();
+        } else {
+            sendStroke(kVkBackspace, false);
+        }
     } else if (justPressed(brls::BUTTON_Y)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
-        sendStroke(kVkSpace, false);
+        if (m_textMode) {
+            appendText(" ");
+        } else {
+            sendStroke(kVkSpace, false);
+        }
     } else if (justPressed(brls::BUTTON_LB)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
         m_shiftActive = !m_shiftActive;
     } else if (justPressed(brls::BUTTON_RB)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
-        toggleImeMode();
+        if (m_textMode) {
+            m_page = (m_page == Page::Letters) ? Page::Symbols : Page::Letters;
+        } else {
+            toggleImeMode();
+        }
     } else if (justPressed(brls::BUTTON_START)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
-        sendStroke(kVkReturn, false);
+        if (m_textMode) {
+            confirmText();
+        } else {
+            sendStroke(kVkReturn, false);
+        }
     } else if (justPressed(brls::BUTTON_BACK)) {
         levelup::feedback::playSound(levelup::feedback::kSoundClick);
         m_page = (m_page == Page::Letters) ? Page::Symbols : Page::Letters;
@@ -524,7 +629,119 @@ void VirtualKeyboardOverlay::moveFocus(int dRow, int dCol) {
     }
 }
 
+void VirtualKeyboardOverlay::appendText(const std::string& text) {
+    if (text.empty()) {
+        return;
+    }
+    if (m_text.size() + text.size() > m_maxTextBytes) {
+        return;
+    }
+    m_text += text;
+    if (m_onTextChanged) {
+        m_onTextChanged(m_text);
+    }
+}
+
+void VirtualKeyboardOverlay::backspaceText() {
+    if (m_text.empty()) {
+        return;
+    }
+    size_t pos = m_text.size() - 1;
+    while (pos > 0 && (static_cast<unsigned char>(m_text[pos]) & 0xC0U) == 0x80U) {
+        --pos;
+    }
+    m_text.erase(pos);
+    if (m_onTextChanged) {
+        m_onTextChanged(m_text);
+    }
+}
+
+void VirtualKeyboardOverlay::confirmText() {
+    if (!m_textMode) {
+        return;
+    }
+    const std::string result = m_text;
+    if (m_onTextConfirm) {
+        m_onTextConfirm(result);
+    }
+    close();
+}
+
+bool VirtualKeyboardOverlay::handleTextKey(const KeyDef& def) {
+    if (!m_textMode) {
+        return false;
+    }
+    switch (def.role) {
+    case KeyRole::Close:
+        levelup::feedback::playSound(levelup::feedback::kSoundBack);
+        close();
+        return true;
+    case KeyRole::PageSwitch:
+        levelup::feedback::playSound(levelup::feedback::kSoundClick);
+        m_page = (m_page == Page::Letters) ? Page::Symbols : Page::Letters;
+        return true;
+    case KeyRole::Shift:
+        levelup::feedback::playSound(levelup::feedback::kSoundClick);
+        m_shiftActive = !m_shiftActive;
+        return true;
+    case KeyRole::Clear:
+        levelup::feedback::playSound(levelup::feedback::kSoundClick);
+        if (!m_text.empty()) {
+            m_text.clear();
+            if (m_onTextChanged) {
+                m_onTextChanged(m_text);
+            }
+        }
+        return true;
+    case KeyRole::Confirm:
+    case KeyRole::Enter:
+        levelup::feedback::playSound(levelup::feedback::kSoundClick);
+        confirmText();
+        return true;
+    case KeyRole::Backspace:
+        levelup::feedback::playSound(levelup::feedback::kSoundClick);
+        backspaceText();
+        return true;
+    case KeyRole::Space:
+        levelup::feedback::playSound(levelup::feedback::kSoundTouch);
+        appendText(" ");
+        return true;
+    case KeyRole::ArrowUp:
+    case KeyRole::ArrowDown:
+    case KeyRole::ArrowLeft:
+    case KeyRole::ArrowRight:
+        return true;
+    case KeyRole::ImeToggle:
+    case KeyRole::Ctrl:
+    case KeyRole::Alt:
+    case KeyRole::Win:
+    case KeyRole::WinSpace:
+    case KeyRole::CtrlShift:
+    case KeyRole::Function:
+        return true;
+    case KeyRole::Normal:
+    default:
+        break;
+    }
+    const std::string& text =
+        (m_shiftActive && !def.shiftLabel.empty()) ? def.shiftLabel : def.label;
+    if (text.empty()) {
+        return true;
+    }
+    levelup::feedback::playSound(levelup::feedback::kSoundTouch);
+    appendText(text);
+    // Shift is one-shot for letters, as on a phone keyboard.
+    if (m_shiftActive) {
+        m_shiftActive = false;
+    }
+    return true;
+}
+
 void VirtualKeyboardOverlay::pressKeyDown(const KeyDef& def) {
+    if (m_textMode) {
+        handleTextKey(def);
+        return;
+    }
     switch (def.role) {
     case KeyRole::Close:
         levelup::feedback::playSound(levelup::feedback::kSoundBack);
@@ -597,6 +814,10 @@ void VirtualKeyboardOverlay::releaseHeldTouchKey() {
 }
 
 void VirtualKeyboardOverlay::pressKeyControllerDown(const KeyDef& def) {
+    if (m_textMode) {
+        handleTextKey(def);
+        return;
+    }
     switch (def.role) {
     case KeyRole::Close:
         levelup::feedback::playSound(levelup::feedback::kSoundBack);
@@ -846,10 +1067,14 @@ void VirtualKeyboardOverlay::draw(NVGcontext* vg, float viewX, float viewY, floa
 
         if (font != brls::FONT_INVALID) {
             nvgFontFaceId(vg, font);
-            nvgFontSize(vg, 15.5f);
+            nvgFontSize(vg, 14.5f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             nvgFillColor(vg, m_cnMode ? pal.accentText : pal.inkSecondary);
-            nvgText(vg, px + pw * 0.5f, py + ph * 0.5f, m_cnMode ? "中文输入" : "英文输入", nullptr);
+            nvgText(vg,
+                    px + pw * 0.5f,
+                    py + ph * 0.5f,
+                    m_textMode ? "拼音搜索" : (m_cnMode ? "中文输入" : "英文输入"),
+                    nullptr);
         }
     }
 
@@ -936,13 +1161,32 @@ void VirtualKeyboardOverlay::draw(NVGcontext* vg, float viewX, float viewY, floa
             if (isVectorIcon) {
                 drawKeyIcon(vg, lk.def.role, rect, fg, isToggled);
             } else if (font != brls::FONT_INVALID) {
+                const bool compactKey = m_panelRect.w < 700.0f || m_panelRect.h < 320.0f;
                 const bool showShift = m_shiftActive && !lk.def.shiftLabel.empty();
                 const std::string& text = showShift ? lk.def.shiftLabel : lk.def.label;
+                // In streaming mode the narrow top bar's long labels are shortened.
+                std::string drawText = text;
+                if (compactKey && !m_textMode && r == 0) {
+                    if (lk.def.role == KeyRole::WinSpace) drawText = "Win";
+                    else if (lk.def.role == KeyRole::CtrlShift) drawText = "C+S";
+                }
+                float fontPx = (r == 0 || isFunc) ? 16.0f : 20.0f;
+                if (compactKey) {
+                    fontPx *= 0.82f;
+                }
                 nvgFontFaceId(vg, font);
-                nvgFontSize(vg, (r == 0 || isFunc) ? 16.0f : 20.0f);
+                nvgFontSize(vg, fontPx);
+                float tb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                nvgTextBounds(vg, 0.0f, 0.0f, drawText.c_str(), nullptr, tb);
+                const float availW = std::max(4.0f, rect.w - 8.0f);
+                const float textW = tb[2] - tb[0];
+                if (textW > availW && textW > 0.0f) {
+                    fontPx = std::max(7.5f, fontPx * availW / textW);
+                    nvgFontSize(vg, fontPx);
+                }
                 nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
                 nvgFillColor(vg, fg);
-                nvgText(vg, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f, text.c_str(), nullptr);
+                nvgText(vg, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f, drawText.c_str(), nullptr);
             }
         }
     }
@@ -964,9 +1208,20 @@ void VirtualKeyboardOverlay::draw(NVGcontext* vg, float viewX, float viewY, floa
         nvgStroke(vg);
 
         const char* legendText =
-            "十字键 / 左摇杆 移动   ·   A 按下   ·   X 退格   ·   Y 空格   ·   L 大小写   ·   R 中/英   ·   + 回车   ·   - 符号   ·   B 收起";
+            m_textMode
+                ? "十字键 移动 · A 输入 · X 退格 · Y 空格 · L 大写 · + 确定 · R 符号 · B 取消"
+                : "十字键 移动 · A 按下 · X 退格 · Y 空格 · L 大写 · R 中/英 · + 回车 · - 符号 · B 收起";
         nvgFontFaceId(vg, font);
-        nvgFontSize(vg, 13.5f);
+        float legendFont = 13.5f;
+        nvgFontSize(vg, legendFont);
+        float legendBounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        nvgTextBounds(vg, 0.0f, 0.0f, legendText, nullptr, legendBounds);
+        const float legendAvail = std::max(40.0f, legendW - 16.0f);
+        const float legendTextW = legendBounds[2] - legendBounds[0];
+        if (legendTextW > legendAvail) {
+            legendFont = std::max(8.0f, legendFont * legendAvail / legendTextW);
+            nvgFontSize(vg, legendFont);
+        }
         nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
         if (isDark) {
             nvgFillColor(vg, nvgRGBA(0, 0, 0, 160));

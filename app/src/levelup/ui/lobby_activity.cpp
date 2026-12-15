@@ -9,6 +9,7 @@
 #include "levelup/rumble_switch.hpp"
 #include "levelup/ui/input_swap_defer.hpp"
 #include "levelup/ui/levelup_stream_view.hpp"
+#include "levelup/ui/virtual_keyboard_overlay.hpp"
 #include "levelup/ui_feedback.hpp"
 #include "levelup/ytcx_client.hpp"
 
@@ -45,6 +46,103 @@ class TranslucentModalActivity : public brls::Activity {
     float getShowAnimationDuration(brls::TransitionAnimation) override {
         return 0.0f;
     }
+};
+
+/// Lobby search: draws the same on-screen keyboard used in stream, but edits a
+/// local UTF-8 string instead of sending remote VK keystrokes. No system IME is
+/// needed (Gizlet / dArkOS have none by default).
+class LobbyKeyboardView : public brls::Box {
+  public:
+    LobbyKeyboardView(std::shared_ptr<VirtualKeyboardOverlay> keyboard, bool dark)
+        : brls::Box(brls::Axis::COLUMN),
+          m_keyboard(std::move(keyboard)),
+          m_dark(dark) {}
+
+    void draw(NVGcontext* vg,
+              float x,
+              float y,
+              float width,
+              float height,
+              brls::Style style,
+              brls::FrameContext* ctx) override {
+        (void)style;
+        (void)ctx;
+        if (!vg || !m_keyboard) {
+            return;
+        }
+        const LobbyPalette& pal = currentLobbyPalette(m_dark);
+        nvgBeginPath(vg);
+        nvgRect(vg, x, y, width, height);
+        nvgFillColor(vg, pal.modalBackdrop);
+        nvgFill(vg);
+
+        if (m_keyboard->isOpen()) {
+            m_keyboard->update(x, y, width, height);
+        }
+
+        const bool compact = height < 520.0f || width < 760.0f;
+        const float padX = compact ? 14.0f : 32.0f;
+        const float titleY = y + (compact ? 10.0f : 18.0f);
+        const float hintY = titleY + (compact ? 19.0f : 24.0f);
+        const float boxY = hintY + (compact ? 19.0f : 24.0f);
+        const float boxH = compact ? 34.0f : 42.0f;
+        const float boxW = std::max(120.0f, width - padX * 2.0f);
+        const int font = brls::Application::getFont(brls::FONT_REGULAR);
+        if (font != brls::FONT_INVALID) {
+            nvgFontFaceId(vg, font);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+            nvgFontSize(vg, compact ? 15.0f : 19.0f);
+            nvgFillColor(vg, pal.inkPrimary);
+            nvgText(vg, x + padX, titleY, "搜索游戏", nullptr);
+            nvgFontSize(vg, compact ? 10.5f : 12.5f);
+            nvgFillColor(vg, pal.inkSecondary);
+            nvgText(vg,
+                    x + padX,
+                    hintY,
+                    "输入英文、拼音全拼或首字母（如 yongjiezhi / yjz）；支持中文名关键字",
+                    nullptr);
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, x + padX, boxY, boxW, boxH, 11.0f);
+            nvgFillColor(vg, pal.modalSurface);
+            nvgFill(vg);
+            nvgStrokeWidth(vg, 1.5f);
+            nvgStrokeColor(vg, pal.accent);
+            nvgStroke(vg);
+
+            const std::string& query = m_keyboard->text();
+            nvgSave(vg);
+            nvgScissor(vg, x + padX + 10.0f, boxY, boxW - 20.0f, boxH);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            nvgFontSize(vg, compact ? 16.0f : 19.0f);
+            if (query.empty()) {
+                nvgFillColor(vg, pal.inkTertiary);
+                nvgText(vg, x + padX + 12.0f, boxY + boxH * 0.5f,
+                        "点按下方键盘输入…", nullptr);
+            } else {
+                nvgFillColor(vg, pal.inkPrimary);
+                nvgText(vg, x + padX + 12.0f, boxY + boxH * 0.5f, query.c_str(), nullptr);
+                float tb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                nvgTextBounds(vg, x + padX + 12.0f, boxY + boxH * 0.5f, query.c_str(), nullptr, tb);
+                const float cursorX = std::min(tb[2] + 2.0f, x + padX + boxW - 12.0f);
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cursorX, boxY + 7.0f);
+                nvgLineTo(vg, cursorX, boxY + boxH - 7.0f);
+                nvgStrokeColor(vg, pal.accent);
+                nvgStrokeWidth(vg, 2.0f);
+                nvgStroke(vg);
+            }
+            nvgRestore(vg);
+        }
+
+        if (m_keyboard->isOpen()) {
+            m_keyboard->draw(vg, x, y, width, height);
+        }
+    }
+
+  private:
+    std::shared_ptr<VirtualKeyboardOverlay> m_keyboard;
+    bool m_dark = false;
 };
 
 // Borealis Box::draw() skips culling for Box children, which overflows deko3d's
@@ -1725,10 +1823,14 @@ void LevelUpLobbyActivity::updateHeaderUi() {
             }
         } else {
 #ifdef __SWITCH__
-            m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 16) + " (-清除)");
+            m_searchChip->setText(
+                "搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
 #else
-            m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, compactHdr ? 8 : 14) +
-                                  (compactHdr ? " (清除)" : " (Select清除)"));
+            if (compactHdr) {
+                m_searchChip->setText("搜: " + truncateUtf8(m_searchQuery, ultraCompactHdr ? 3 : 6));
+            } else {
+                m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
+            }
 #endif
             m_searchChip->setTextColor(pal.accentText);
             if (m_searchIcon) {
@@ -2450,22 +2552,52 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
 }
 
 void LevelUpLobbyActivity::openSearchIme() {
-    auto* ime = brls::Application::getPlatform()->getImeManager();
-    if (!ime) {
-        return;
-    }
-    ime->openForText(
-        [this](std::string text) {
+    // Use our own on-screen keyboard (also used in stream): Gizlet OS and
+    // dArkOS have no system input method, so brls::ImeManager cannot be used.
+    auto keyboard = std::make_shared<VirtualKeyboardOverlay>();
+    auto* view = new LobbyKeyboardView(keyboard, m_isDarkTheme);
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    auto modalOpen = std::make_shared<std::atomic<bool>>(true);
+
+    keyboard->setTextCallbacks(
+        nullptr,
+        [this, alive](const std::string& text) {
+            if (!alive->load()) {
+                return;
+            }
             m_searchQuery = text;
             m_currentPage = 0;
             updateHeaderUi();
             rebuildCategoryStrip();
             rebuildGameGrid();
+            if (!text.empty()) {
+                brls::Application::notify("搜索: " + text);
+            }
         },
-        "搜索 LevelUp 云游戏",
-        "支持中文名 / 英文名 / 拼音或全名关键字（留空确定可重置）",
-        48,
-        m_searchQuery);
+        [modalOpen]() {
+            if (modalOpen->exchange(false)) {
+                brls::sync([]() {
+                    brls::Application::popActivity(brls::TransitionAnimation::NONE);
+                });
+            }
+        });
+
+    view->registerAction(
+        "取消",
+        brls::BUTTON_B,
+        [keyboard](brls::View*) {
+            if (keyboard->isOpen()) {
+                keyboard->close();
+            }
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    keyboard->openForText(m_searchQuery);
+    brls::Application::pushActivity(new TranslucentModalActivity(view),
+                                    brls::TransitionAnimation::NONE);
 }
 
 void LevelUpLobbyActivity::cycleCategory(int delta) {
@@ -3324,6 +3456,12 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     const float cw =
         brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
+    // 640x480 R36S: 8 menu rows plus a title overflowed the bottom of the
+    // screen. Switch to a denser layout on short screens so "退出游戏" stays
+    // fully inside the panel.
+    const bool compactMenu = ch < 560.0f || cw < 760.0f;
 #ifdef __SWITCH__
     float topPad = 104.0f;
     const AppletType appletType = appletGetAppletType();
@@ -3331,18 +3469,21 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         topPad = 136.0f;
     }
 #else
-    float topPad = cw < 760.0f ? 60.0f : 104.0f;
+    float topPad = compactMenu ? 20.0f : 104.0f;
 #endif
 
     auto* backdrop = new brls::Box(brls::Axis::COLUMN);
     backdrop->setJustifyContent(brls::JustifyContent::FLEX_START);
     backdrop->setAlignItems(brls::AlignItems::FLEX_END);
-    backdrop->setPadding(topPad, cw < 760.0f ? 12.0f : 24.0f, 24.0f, 24.0f);
+    backdrop->setPadding(topPad,
+                         compactMenu ? 10.0f : (cw < 760.0f ? 12.0f : 24.0f),
+                         compactMenu ? 10.0f : 24.0f,
+                         compactMenu ? 10.0f : 24.0f);
     backdrop->setBackgroundColor(pal.modalBackdrop);
 
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(std::min(328.0f, cw * 0.90f));
-    panel->setPadding(12.0f);
+    panel->setWidth(std::min(compactMenu ? 312.0f : 328.0f, cw * 0.90f));
+    panel->setPadding(compactMenu ? 8.0f : 12.0f);
     panel->setSurfaceRadius(18.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
     panel->setSurfaceBorderWidth(1.0f);
@@ -3352,9 +3493,13 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     auto* menuTitle = new brls::Label();
     menuTitle->setText(std::string("快捷菜单  ·  v") + APP_VERSION);
-    menuTitle->setFontSize(12.5f);
+    menuTitle->setFontSize(compactMenu ? 11.5f : 12.5f);
     menuTitle->setTextColor(pal.inkTertiary);
-    menuTitle->setMargins(2.0f, 8.0f, 8.0f, 8.0f);
+    if (compactMenu) {
+        menuTitle->setMargins(0.0f, 4.0f, 4.0f, 6.0f);
+    } else {
+        menuTitle->setMargins(2.0f, 8.0f, 8.0f, 8.0f);
+    }
     panel->addView(menuTitle);
 
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
@@ -3377,9 +3522,9 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
                        std::function<void()> onTap,
                        bool destructive = false) -> StyledSurfaceBox* {
         auto* row = new StyledSurfaceBox(brls::Axis::ROW);
-        row->setHeight(44.0f);
-        row->setPadding(0.0f, 12.0f, 0.0f, 12.0f);
-        row->setMarginBottom(6.0f);
+        row->setHeight(compactMenu ? 34.0f : 44.0f);
+        row->setPadding(0.0f, compactMenu ? 10.0f : 12.0f, 0.0f, compactMenu ? 10.0f : 12.0f);
+        row->setMarginBottom(compactMenu ? 3.0f : 6.0f);
         row->setAlignItems(brls::AlignItems::CENTER);
         row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
         row->setSurfaceRadius(11.0f);
@@ -3403,13 +3548,13 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         auto* left = new brls::Box(brls::Axis::ROW);
         left->setAlignItems(brls::AlignItems::CENTER);
 
-        auto* icon = new VectorIconView(iconKind, 17.0f, iconCol);
-        icon->setMarginRight(10.0f);
+        auto* icon = new VectorIconView(iconKind, compactMenu ? 15.0f : 17.0f, iconCol);
+        icon->setMarginRight(compactMenu ? 8.0f : 10.0f);
         left->addView(icon);
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(label);
-        titleLbl->setFontSize(15.0f);
+        titleLbl->setFontSize(compactMenu ? 13.5f : 15.0f);
         titleLbl->setTextColor(destructive ? pal.dangerText : pal.inkPrimary);
         left->addView(titleLbl);
         row->addView(left);
@@ -3419,12 +3564,12 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         if (!hint.empty()) {
             auto* hintLbl = new brls::Label();
             hintLbl->setText(hint);
-            hintLbl->setFontSize(12.5f);
+            hintLbl->setFontSize(compactMenu ? 11.0f : 12.5f);
             hintLbl->setTextColor(pal.inkTertiary);
             hintLbl->setMarginRight(6.0f);
             right->addView(hintLbl);
         }
-        right->addView(new VectorIconView(VectorIconKind::ChevronRight, 12.0f, pal.inkTertiary));
+        right->addView(new VectorIconView(VectorIconKind::ChevronRight, compactMenu ? 10.0f : 12.0f, pal.inkTertiary));
         row->addView(right);
 
         row->registerClickAction([onTap = std::move(onTap)](brls::View*) {
@@ -3480,7 +3625,11 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
 
     auto* divider = new brls::Box(brls::Axis::ROW);
     divider->setHeight(1.0f);
-    divider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    if (compactMenu) {
+        divider->setMargins(2.0f, 6.0f, 4.0f, 6.0f);
+    } else {
+        divider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    }
     divider->setBackgroundColor(pal.hairline);
     panel->addView(divider);
 
@@ -3566,7 +3715,11 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
     // 走 borealis 的 quit → mainLoop 返回 → main 里统一收尾，直接结束进程。
     auto* quitDivider = new brls::Box(brls::Axis::ROW);
     quitDivider->setHeight(1.0f);
-    quitDivider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    if (compactMenu) {
+        quitDivider->setMargins(2.0f, 6.0f, 4.0f, 6.0f);
+    } else {
+        quitDivider->setMargins(4.0f, 6.0f, 10.0f, 6.0f);
+    }
     quitDivider->setBackgroundColor(pal.hairline);
     panel->addView(quitDivider);
 

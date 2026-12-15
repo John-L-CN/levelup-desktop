@@ -1325,7 +1325,11 @@ void VideoPipeline::decodeLoop() {
             closeCodec();
         }
 
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
         if (!codecCtx && !gstDecoder) {
+#else
+        if (!codecCtx) {
+#endif
 #if defined(PLATFORM_ANDROID)
             if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec() && envHwDecodeEnabled() &&
                 curExtradata.empty() && androidWaitParamFrames < 60) {

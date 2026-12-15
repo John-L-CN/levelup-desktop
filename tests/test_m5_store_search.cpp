@@ -197,6 +197,29 @@ int main() {
         (void)mNier;
     }
 
+    // 4b. Pinyin full-name and initials search for Chinese titles
+    {
+        std::vector<GameEntry> games;
+        GameEntry a;
+        a.gameId = "pinyin-a";
+        a.name = "勇者之誓约的场所";
+        games.push_back(a);
+        GameEntry b;
+        b.gameId = "pinyin-b";
+        b.name = "最终幻想 共鸣";
+        games.push_back(b);
+        auto full = matchGames(games, "yongjiezhi");
+        assert(full.size() == 1 && full[0].gameId == "pinyin-a");
+        auto initials = matchGames(games, "yjzsy");
+        assert(initials.size() == 1 && initials[0].gameId == "pinyin-a");
+        auto second = matchGames(games, "zuizhong");
+        assert(second.size() == 1 && second[0].gameId == "pinyin-b");
+        auto multi = matchGames(games, "zhong huan");
+        assert(multi.size() == 1 && multi[0].gameId == "pinyin-b");
+        auto none = matchGames(games, "zzzzzz");
+        assert(none.empty());
+    }
+
     // 5. Corrupted / null-typed games_library.json must not throw, falls back to bundled romfs
     {
         std::ofstream ofs(store.libraryCachePath(), std::ios::binary | std::ios::trunc);

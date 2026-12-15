@@ -1,0 +1,109 @@
+name: Gizlet CI and Store Release
+
+# Pull requests build and test. Every push to main publishes a development
+# release <version>-dev.<run number> to the Store's dev channel; pushing the tag
+# v<version> on main publishes the stable release. Do not add paths filters.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: store-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  package:
+    name: Test and package (Gizlet OS / R36S)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Checkout required submodules
+        run: |
+          git submodule update --init \
+            extern/borealis extern/moonlight-common-c extern/CImg extern/mdns
+          git -C extern/borealis submodule update --init --recursive
+      # Writes this run's version, such as 0.5.0-dev.12, into the runner's gizlet.toml.
+      - uses: gizlet/.github/.github/actions/version@latest
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 git file \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev \
+            libcurl4-openssl-dev libjansson-dev libexpat1-dev libpng-dev \
+            libopus-dev libzstd-dev zlib1g-dev libmbedtls-dev libsdl2-dev \
+            libgl-dev libegl-dev libgles-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libxinerama-dev libwayland-dev libxkbcommon-dev \
+            libssl-dev libsrtp2-dev libva-dev libdrm-dev nlohmann-json3-dev
+      - name: Build libdatachannel
+        run: |
+          git clone --depth 1 --branch v0.24.9 https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+          git -C /tmp/libdatachannel submodule update --init --recursive
+          cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DNO_EXAMPLES=ON -DNO_TESTS=ON -DUSE_MBEDTLS=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/libdatachannel/build -j"$(nproc)"
+          sudo cmake --install /tmp/libdatachannel/build
+          sudo ldconfig
+      - name: Host tests
+        run: ./scripts/dev.sh test
+      - name: Build and package .gzl
+        run: ./scripts/dev.sh package
+      - name: Generate update manifest
+        run: |
+          GZL="$(ls -1 dist/io.github.levelup.levelup-*-aarch64-unknown-linux-gnu-lite.gzl | head -1)"
+          VERSION="$(basename "$GZL" | sed -E 's/^io\.github\.levelup\.levelup-(.*)-aarch64-unknown-linux-gnu-lite\.gzl$/\1/')"
+          python3 scripts/ci/publish_gizlet_update.py --tag "v$VERSION" --gzl "$GZL" --out dist/update-gizlet.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages
+          path: |
+            dist/*.gzl
+            dist/update-gizlet.json
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Publish to Gizlet Store
+    needs: package
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))
+    permissions:
+      contents: write
+      id-token: write
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
+
+  update-manifest:
+    name: Attach in-app update manifest
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gizlet-packages
+          path: gizlet-release-packages
+      - name: Upload update-gizlet.json to the release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" gizlet-release-packages/update-gizlet.json --clobber

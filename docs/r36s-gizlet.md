@@ -1,0 +1,60 @@
+# R36S / Gizlet OS 特化说明
+
+面向 Game Console R36S V30（RK3326，aarch64，640×480）与 Gizlet OS Runtime 1 的构建、打包和在线更新说明。对应 `LevelUP-Gizlet-排查汇总.md` 中的问题逐项修复。
+
+## 修复对照
+
+| 排查项 | 根因 | 本次修复 |
+|---|---|---|
+| 启动缺 `libjansson.so.4` / 自带库不被搜索 | `gizlet-run` 用 `--library-path "$runtime/lib"` 覆盖了应用设置的 `LD_LIBRARY_PATH` | 新增静态 ELF 入口 `tools/gizlet-launcher/launcher.c`，它直接调用 runtime loader：`ld-linux-aarch64.so.1 --library-path "<app>/lib:<app>/lib/ffmpeg-fallback:<runtime>/lib" bin/levelup`。`scripts/package_gizlet.py` 递归打包全部非 runtime 依赖（含排查里缺的 13 个库） |
+| 白屏 / 无字体 / 资源找不到 | 二进制内写死 `/usr/local/share/moonlight-switch/resources` | `scripts/patch_borealis_resource_path.py`（CMake 配置期自动应用）把 `BRLS_RESOURCES` / `BRLS_ASSET` 改为运行时 `brls::getResourcesPath()`：先看 `LEVELUP_RESOURCE_DIR`，再看工作目录、可执行文件相邻的 `resources/`、`../share/LevelUP/resources` 等；启动日志打印实际资源目录 |
+| 只有按键音、串流无声 | UI 音效和串流音频各开一个 SDL 设备，占满 rk817 唯一 PCM（无 PulseAudio/PipeWire） | 新增 `levelup::audio::DesktopAudioMixer`：进程内只开一个 48 kHz 立体声 S16 SDL 播放设备，游戏 PCM 与 UI 音效在软件环形缓冲中混音；`audio_player.cpp` / `ui_feedback.cpp` 都改走同一个设备 |
+| H.264 只能软解 | R36S 的 Hantro `/dev/video1` 只提供 V4L2 无状态 `S264` 输入；FFmpeg `h264_v4l2m2m` 是有状态接口，且包里没有 `h264_rkmpp` / MPP | 新增 `GstH264Decoder`，动态 `dlopen` Gizlet Runtime 1 的 GStreamer：`appsrc ! h264parse ! v4l2slh264dec ! videoconvert ! video/x-raw,format=NV12 ! appsink`，把 NV12 帧拷入现有 `AVFrameHolder`；缺失插件/打开失败/非 H.264 时自动回退 FFmpeg 软解。`LEVELUP_H264_DECODER=auto|v4l2sl|v4l2m2m|rkmpp|software` |
+| 在线更新只支持 Switch NRO | 原 updater 只认 `.nro` | 新增 `.gzl` 清单解析/下载/校验：`update-gizlet.json`，默认按 gh-proxy → ghproxy.net → ghfast.top → GitHub 直连尝试；校验 SHA-256、大小和 ZIP 头后保存到 `GIZLET_SHARED_DIR/updates`（或保存目录），再调用 `gizlet store upgrade io.github.levelup.levelup` 走商店屏幕确认安装 |
+| 32 位/缺依赖的“旧包” | 排查里临时从 Debian 13 补库、改二进制路径 | 当前由 Ubuntu 24.04 ARM64 sysroot 交叉构建并递归打包传递依赖；启动器使用 Gizlet Runtime 1 的 loader（自带 Debian forky glibc）。后续若要彻底消除系统库混用，建议在 Gizlet Runtime 1 的工具链环境重建 |
+
+## 构建与打包
+
+```bash
+# Ubuntu x86_64 交叉构建（工具链/ sysroot 默认在 /home/niu）
+./scripts/dev.sh package
+
+# 原生 aarch64 构建时使用系统包，并生成同一 .gzl
+./scripts/dev.sh package
+
+# 主机单测（混音环、解码候选策略、更新清单解析、资源补丁自测）
+./scripts/dev.sh test
+
+# 本地启动
+./scripts/dev.sh run
+```
+
+产物：`dist/io.github.levelup.levelup-<version>-aarch64-unknown-linux-gnu-lite.gzl`。
+
+包结构：
+
+```
+bin/launcher           静态 ELF 启动器（Gizlet 商店检查要求 entry 为 ELF）
+bin/levelup            主程序（动态 ELF，由 runtime loader 启动）
+lib/*.so*              递归打包的依赖（SDL2、FFmpeg、cURL、fontconfig/FreeType 等）
+resources/             字体、i18n、图标、游戏库（运行时解析到 <app>/resources）
+icon.png / manifest.json / CHECKSUMS
+```
+
+不要修改已安装的包目录：Gizlet OS 以独立非 root 用户运行应用，包目录只读。需要更新时走 Gizlet 商店或“远程连接上传 `.gzl` → `gizlet install`”。
+
+## 在线更新
+
+1. 发布时用 `scripts/ci/publish_gizlet_update.py` 生成 `update-gizlet.json`，与 `.gzl` 一起上传到 GitHub Release。
+2. 客户端 `checkGizletUpdate()` 从 `gh-proxy.com` / `ghproxy.net` / `ghfast.top` 等代理读取清单，比较版本。
+3. 用户点“立即更新”后，按镜像顺序下载 `.gzl`（支持断点切换节点），校验 SHA-256、文件大小和 ZIP 头。
+4. 校验通过后执行 `gizlet store upgrade io.github.levelup.levelup`；Gizlet 会在屏幕上显示确认序列，确认后由商店队列安全替换包，用户数据保留。
+5. 不是从 Gizlet 商店安装的副本无法由商店升级时，保留已校验的更新包路径，并提示通过 Gizlet 远程连接/SSH `gizlet install <path>` 安装。
+
+GitHub 仓库的 `.github/workflows/store-ci.yml` 在 tag `vX.Y.Z` 上构建 `.gzl`、生成 `update-gizlet.json`，由 `gizlet/.github` 的 `store-channels.yml` 发布到 Gizlet Store，并把更新清单附加到 Release。
+
+## 验证状态
+
+- 主机单测：`test_m14_desktop_audio_mixer`、`test_m13_hw_decoder_policy`、`test_m9_updater` 通过。
+- ARM64 交叉编译与 `.gzl` 结构校验：见构建日志/ Release。
+- 仍需真机确认：R36S 上 `v4l2slh264dec` 实际是否成功打开 `/dev/video1`、GStreamer 插件/扫描器在 Runtime 1 中是否可加载、共享 SDL 混音后扬声器音量与延迟、Gizlet 商店的屏幕确认升级流程。代码均带自动回退与详细日志。

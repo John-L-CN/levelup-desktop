@@ -77,6 +77,18 @@ if (PLATFORM_DESKTOP)
         else ()
             message(STATUS "borealis resource path patch: ${_levelup_resource_path_out}")
         endif ()
+        execute_process(
+            COMMAND "${_levelup_py_exe}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/patch_borealis_r36s_gamepad.py"
+                    "${_levelup_resource_borealis}"
+            RESULT_VARIABLE _levelup_r36s_pad_rc
+            OUTPUT_VARIABLE _levelup_r36s_pad_out
+            ERROR_VARIABLE _levelup_r36s_pad_err)
+        string(STRIP "${_levelup_r36s_pad_out}" _levelup_r36s_pad_out)
+        if (NOT _levelup_r36s_pad_rc EQUAL 0)
+            message(WARNING "borealis R36S gamepad patch failed (rc=${_levelup_r36s_pad_rc}): ${_levelup_r36s_pad_err}")
+        else ()
+            message(STATUS "borealis R36S gamepad patch: ${_levelup_r36s_pad_out}")
+        endif ()
     endif ()
 endif ()
 
