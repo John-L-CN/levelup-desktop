@@ -53,3 +53,5 @@ dist-win*/
 libromfs-generator.exe
 tools/cmake/
 
+
+dist-darkos/
