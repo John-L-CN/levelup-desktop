@@ -19,8 +19,14 @@
 
 ## 构建与打包
 
+x86_64 宿主机使用原生 `aarch64-linux-gnu-*` 交叉工具链，编译阶段不经过 QEMU：
+
 ```bash
-# Ubuntu x86_64 交叉构建（工具链/ sysroot 默认在 /home/niu）
+# Ubuntu x86_64：指向 Ubuntu 24.04 ARM64 sysroot 与依赖前缀
+export GIZLET_ARM64_SYSROOT="$HOME/levelup-r36s-sysroot"
+export GIZLET_ARM64_DEPS_PREFIX="$HOME/levelup-r36s-deps"
+# 先按固定提交 2afeedc70878043bcd59d2d726e1476824f687c3 用同一 toolchain
+# 交叉编译并安装 libdatachannel 到 GIZLET_ARM64_DEPS_PREFIX，然后：
 ./scripts/dev.sh package
 
 # 原生 aarch64 构建时使用系统包，并生成同一 .gzl
@@ -32,6 +38,10 @@
 # 本地启动
 ./scripts/dev.sh run
 ```
+
+CMake 通过 `scripts/gizlet_arm64_toolchain.cmake` 指定交叉编译器、sysroot、库搜索根与 pkg-config 目录；
+`scripts/dev.sh` 同时导出 `CC` / `CXX` / `AR` / `LD` / `STRIP`。GitHub CI 在 x86_64 runner 上使用同一
+toolchain 交叉编译依赖和客户端，不再运行 qemu-user 或 ARM64 容器来编译。
 
 产物：`dist/io.github.levelup.levelup-<version>-aarch64-unknown-linux-gnu-lite.gzl`。
 

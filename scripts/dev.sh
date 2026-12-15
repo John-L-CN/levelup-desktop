@@ -2,8 +2,8 @@
 # Thin Gizlet build/test adapter.
 #   ./scripts/dev.sh test      host-side unit tests (no borealis/FFmpeg needed)
 #   ./scripts/dev.sh package   build + pack the R36S .gzl into dist/
-# On x86_64 the cross toolchain/sysroot from scripts/ubuntu_cross_build.sh is
-# used; on a native aarch64 host the system packages are used directly.
+# On x86_64 the native aarch64-linux-gnu cross toolchain is used (no QEMU
+# emulation); on a native aarch64 host the system packages are used directly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,12 +60,36 @@ run_package() {
             --binary build-gizlet/LevelUP --build-dir build-gizlet \
             --sysroot / --out-dir dist
     else
-        ARM64_SYSROOT="${ARM64_SYSROOT:-/home/niu/arm64-sysroot}"
-        export ARM64_SYSROOT
-        bash scripts/ubuntu_cross_build.sh linux-arm64
+        : "${GIZLET_ARM64_SYSROOT:?set GIZLET_ARM64_SYSROOT to the extracted Ubuntu 24.04 ARM64 sysroot}"
+        if [ -z "${GIZLET_ARM64_DEPS_PREFIX:-}" ]; then
+            if [ -n "${CMAKE_PREFIX_PATH:-}" ]; then
+                GIZLET_ARM64_DEPS_PREFIX="${CMAKE_PREFIX_PATH%%:*}"
+            else
+                GIZLET_ARM64_DEPS_PREFIX="${HOME}/levelup-r36s-deps"
+            fi
+        fi
+        export GIZLET_ARM64_SYSROOT GIZLET_ARM64_DEPS_PREFIX
+        export CC=aarch64-linux-gnu-gcc
+        export CXX=aarch64-linux-gnu-g++
+        export AR=aarch64-linux-gnu-ar
+        export LD=aarch64-linux-gnu-ld
+        export STRIP=aarch64-linux-gnu-strip
+        export CMAKE_PREFIX_PATH="${GIZLET_ARM64_DEPS_PREFIX}${CMAKE_PREFIX_PATH:+:${CMAKE_PREFIX_PATH}}"
+
+        cmake -B build-gizlet -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/gizlet_arm64_toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DPLATFORM_DESKTOP=ON \
+            -DMOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES=ON \
+            -DUSE_GLES3=ON \
+            -DUSE_SDL2=ON \
+            -DMOONLIGHT_LINUX_REQUIRE_VAAPI=OFF \
+            -DLEVELUP_ENABLE_WEBRTC=ON
+        cmake --build build-gizlet -j"$(nproc)"
         python3 scripts/package_gizlet.py --version "$VERSION" \
-            --binary build-linux-arm64/LevelUP --build-dir build-linux-arm64 \
-            --sysroot "$ARM64_SYSROOT" --out-dir dist
+            --binary build-gizlet/LevelUP --build-dir build-gizlet \
+            --sysroot "$GIZLET_ARM64_SYSROOT" --out-dir dist
     fi
 }
 

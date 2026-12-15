@@ -136,8 +136,27 @@ def find_lib(name: str, search_dirs: list[Path]) -> Path | None:
     return None
 
 
+def dependency_library_dirs() -> list[Path]:
+    """Explicit dependency prefixes used by the Gizlet ARM64 build.
+
+    CMake finds imported libraries such as libdatachannel through
+    CMAKE_PREFIX_PATH, so the packager must search those same prefixes.
+    LD_LIBRARY_PATH entries are already library directories.
+    """
+    dirs: list[Path] = []
+    for raw in os.environ.get("CMAKE_PREFIX_PATH", "").split(os.pathsep):
+        if raw:
+            prefix = Path(raw)
+            dirs.extend((prefix / "lib", prefix / "lib64"))
+    for raw in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep):
+        if raw:
+            dirs.append(Path(raw))
+    return dirs
+
+
 def bundle_libraries(binary: Path, lib_dir: Path, sysroot: Path, build_dir: Path) -> int:
     search_dirs = [
+        *dependency_library_dirs(),
         sysroot / "usr/local/lib",
         sysroot / "usr/lib/aarch64-linux-gnu",
         sysroot / "usr/lib/aarch64-linux-gnu/pulseaudio",
