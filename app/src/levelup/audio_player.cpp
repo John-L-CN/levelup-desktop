@@ -206,11 +206,22 @@ struct AudioPlayer::Impl {
             JitterBuffer::Take action = JitterBuffer::Take::None;
             {
                 std::unique_lock lock(qmu);
-                action = jitter.take(steadyMs(), payload);
+                const int64_t nowMs = steadyMs();
+                action = jitter.take(nowMs, payload);
                 if (action == JitterBuffer::Take::None) {
-                    qcv.wait_for(lock, std::chrono::milliseconds(kFeederEmptyWaitMs), [this]() {
-                        return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
-                    });
+                    const int64_t waitMs = jitter.nextWaitMs(nowMs);
+                    if (waitMs < 0) {
+                        qcv.wait_for(lock, std::chrono::milliseconds(kFeederEmptyWaitMs), [this]() {
+                            return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
+                        });
+                    } else {
+                        const size_t prevSize = jitter.size();
+                        const int64_t sleepMs = std::clamp<int64_t>(waitMs, 1, kFeederEmptyWaitMs);
+                        qcv.wait_for(lock, std::chrono::milliseconds(sleepMs), [this, prevSize]() {
+                            return !feederRunning.load(std::memory_order_relaxed) ||
+                                   jitter.size() != prevSize;
+                        });
+                    }
                     continue;
                 }
             }
@@ -448,9 +459,11 @@ constexpr int kDesktopSampleRate = 48000;
 constexpr int kDesktopChannels = 2;
 constexpr int kDesktopMaxFrameSamples = 2880;
 constexpr size_t kDesktopMaxPayloadBytes = 1500;
-constexpr int kDesktopTargetQueuedMs = 45;
-constexpr int kDesktopMaxQueuedMs = 120;
-constexpr int64_t kDesktopJitterReleaseMs = 30;
+constexpr int kDesktopPrebufferMs = 60;
+constexpr int kDesktopTargetQueuedMs = 75;
+constexpr int kDesktopMaxQueuedMs = 180;
+constexpr int64_t kDesktopJitterReleaseMs = 0;
+constexpr int64_t kDesktopGapWaitMs = 28;
 
 int64_t desktopSteadyMs() {
     using namespace std::chrono;
@@ -494,6 +507,7 @@ struct AudioPlayer::Impl {
     void feederLoop() {
         std::vector<uint8_t> payload;
         payload.reserve(kDesktopMaxPayloadBytes);
+        int lastDecodedSamples = 480;
 
         while (feederRunning.load(std::memory_order_relaxed)) {
             if (owner && owner->m_paused.load(std::memory_order_relaxed)) {
@@ -516,12 +530,23 @@ struct AudioPlayer::Impl {
             JitterBuffer::Take action = JitterBuffer::Take::None;
             {
                 std::unique_lock lk(qmu);
-                action = jitter.take(desktopSteadyMs(), payload, kDesktopJitterReleaseMs);
+                const int64_t nowMs = desktopSteadyMs();
+                action = jitter.take(nowMs, payload, kDesktopJitterReleaseMs);
                 syncCountersLocked();
                 if (action == JitterBuffer::Take::None) {
-                    qcv.wait_for(lk, std::chrono::milliseconds(8), [&]() {
-                        return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
-                    });
+                    const int64_t waitMs = jitter.nextWaitMs(nowMs, kDesktopJitterReleaseMs);
+                    if (waitMs < 0) {
+                        qcv.wait_for(lk, std::chrono::milliseconds(10), [&]() {
+                            return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
+                        });
+                    } else {
+                        const size_t prevSize = jitter.size();
+                        const int64_t sleepMs = std::clamp<int64_t>(waitMs, 1, 10);
+                        qcv.wait_for(lk, std::chrono::milliseconds(sleepMs), [&]() {
+                            return !feederRunning.load(std::memory_order_relaxed) ||
+                                   jitter.size() != prevSize;
+                        });
+                    }
                     continue;
                 }
             }
@@ -532,12 +557,17 @@ struct AudioPlayer::Impl {
                                              static_cast<opus_int32>(payload.size()),
                                              pcmScratch.data(), kDesktopMaxFrameSamples, 0);
                 if (decodedSamples <= 0) {
-                    decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
-                } else if (owner) {
-                    owner->m_decoded.fetch_add(1, std::memory_order_relaxed);
+                    decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), lastDecodedSamples, 0);
+                } else {
+                    if (decodedSamples <= kDesktopMaxFrameSamples) {
+                        lastDecodedSamples = decodedSamples;
+                    }
+                    if (owner) {
+                        owner->m_decoded.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
             } else {
-                decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), 480, 0);
+                decodedSamples = opus_decode(decoder, nullptr, 0, pcmScratch.data(), lastDecodedSamples, 0);
             }
             if (decodedSamples > 0) {
                 const size_t totalSamples = static_cast<size_t>(decodedSamples) * kDesktopChannels;
@@ -547,6 +577,9 @@ struct AudioPlayer::Impl {
                 // the same device, so Gizlet's single-PCM rk817 never clashes.
                 DesktopAudioMixer::instance().queueGame(
                     pcmScratch.data(), static_cast<size_t>(decodedSamples));
+                if (owner) {
+                    owner->m_latencyMs.store(queuedMs(), std::memory_order_relaxed);
+                }
             }
         }
     }
@@ -578,17 +611,30 @@ bool AudioPlayer::start() {
         return false;
     }
 
+    impl->jitter.setGapWaitMs(kDesktopGapWaitMs);
+    impl->jitter.setWatermarks(24, 12);
+    impl->jitter.setHardCap(36);
+
+    DesktopAudioMixer::instance().clearGame();
+    DesktopAudioMixer::instance().resetGameStats();
+    DesktopAudioMixer::instance().setGamePrebufferFrames(
+        static_cast<size_t>((static_cast<uint64_t>(kDesktopPrebufferMs) * kDesktopSampleRate) / 1000ULL));
+
     m_decoded.store(0);
     m_dropped.store(0);
     m_concealed.store(0);
     m_trimmed.store(0);
+    m_latencyMs.store(0);
     m_paused.store(false, std::memory_order_relaxed);
     m_impl = impl;
     impl->feederRunning.store(true);
     m_running.store(true);
     impl->feeder = std::thread([impl]() { impl->feederLoop(); });
-    logInfo("[Audio] Desktop shared-mixer Opus player started (48kHz stereo, target " +
-            std::to_string(kDesktopTargetQueuedMs) + "ms, UI cues mixed on same device)");
+    logInfo("[Audio] Desktop shared-mixer Opus player started (48kHz stereo, prebuffer " +
+            std::to_string(kDesktopPrebufferMs) + "ms, target " +
+            std::to_string(kDesktopTargetQueuedMs) + "ms, max " +
+            std::to_string(kDesktopMaxQueuedMs) + "ms, gapWait " +
+            std::to_string(kDesktopGapWaitMs) + "ms, UI cues mixed on same device)");
     return true;
 }
 
@@ -612,6 +658,7 @@ void AudioPlayer::stop() {
         m_impl = nullptr;
     }
     if (impl) {
+        DesktopAudioMixer::instance().setGamePrebufferFrames(0);
         DesktopAudioMixer::instance().clearGame();
         if (impl->decoder) opus_decoder_destroy(impl->decoder);
         delete impl;

@@ -125,6 +125,76 @@ int main() {
         mixer.shutdown();
     }
 
+    // 7. requestTrimTo is idempotent: calling it repeatedly before the next
+    // audio callback leaves keepFrames queued instead of over-discarding.
+    {
+        StereoRingBuffer ring(64);
+        std::vector<int16_t> src;
+        for (int i = 0; i < 10; ++i) {
+            src.push_back(static_cast<int16_t>((i + 1) * 100));
+            src.push_back(static_cast<int16_t>(-(i + 1) * 100));
+        }
+        assert(ring.push(src.data(), 10) == 10);
+        for (int repeat = 0; repeat < 5; ++repeat) {
+            ring.requestTrimTo(3);
+        }
+        assert(ring.size() == 10);
+        int16_t out[12] = {};
+        assert(ring.popWrite(out, 6) == 3);
+        assert(out[0] == 800 && out[1] == -800);
+        assert(out[2] == 900 && out[3] == -900);
+        assert(out[4] == 1000 && out[5] == -1000);
+        assert(out[6] == 0 && out[7] == 0);
+        assert(ring.size() == 0);
+    }
+
+    // 8. Prebuffering holds game audio until cushion is full while UI SFX still
+    // plays immediately, absorbs short RTT spikes, and re-primes after underrun.
+    {
+        auto& mixer = DesktopAudioMixer::instance();
+        assert(mixer.ensureStarted());
+        mixer.resetGameStats();
+        mixer.setGamePrebufferFrames(4);
+        mixer.clearGame();
+        mixer.clearSfx();
+
+        // Push 2 game frames (below 4-frame prebuffer) + 1 SFX frame.
+        const int16_t gamePart1[4] = {1000, 1000, 1000, 1000};
+        const int16_t sfxTone[4] = {250, -250, 300, -300};
+        mixer.queueGame(gamePart1, 2);
+        mixer.queueSfx(sfxTone, 2);
+
+        int16_t out[8] = {};
+        mixer.renderFramesForTest(out, 2);
+        // Game stayed priming, SFX still mixed through, and underruns stayed 0.
+        assert(out[0] == 250 && out[1] == -250);
+        assert(out[2] == 300 && out[3] == -300);
+        assert(mixer.gameQueuedFrames() == 2);
+        assert(mixer.underrunFrames() == 0);
+
+        // Push 4 more game frames (total 6 >= 4 prebuffer): playback starts.
+        const int16_t gamePart2[8] = {2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000};
+        mixer.queueGame(gamePart2, 4);
+        mixer.renderFramesForTest(out, 2);
+        assert(mixer.gameQueuedFrames() == 4);
+        assert(mixer.underrunFrames() == 0);
+
+        // RTT spike simulation: consume remaining 4 frames without new pushes -> still no underrun.
+        mixer.renderFramesForTest(out, 4);
+        assert(mixer.gameQueuedFrames() == 0);
+        assert(mixer.underrunFrames() == 0);
+
+        // Next callback runs dry -> underrun recorded and re-priming activates.
+        mixer.renderFramesForTest(out, 2);
+        assert(mixer.underrunFrames() == 2);
+        mixer.queueGame(gamePart1, 2); // still below 4-frame re-prime cushion
+        mixer.renderFramesForTest(out, 2);
+        assert(mixer.gameQueuedFrames() == 2); // held back to rebuild cushion
+        assert(mixer.underrunFrames() == 2);
+
+        mixer.shutdown();
+    }
+
     std::cout << "test_m14_desktop_audio_mixer: ALL PASSED\n";
     return 0;
 }

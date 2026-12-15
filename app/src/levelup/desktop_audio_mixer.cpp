@@ -57,22 +57,32 @@ size_t StereoRingBuffer::push(const int16_t* interleaved, size_t frames) {
 
 void StereoRingBuffer::applyPendingDiscard() {
     const size_t requested = m_discardRequest.exchange(0, std::memory_order_acq_rel);
-    if (requested == 0) {
+    const size_t trimTarget = m_trimToFrames.exchange(kNoTrim, std::memory_order_acq_rel);
+    if (requested == 0 && trimTarget == kNoTrim) {
         return;
     }
-    const size_t read = m_read.load(std::memory_order_relaxed);
+    size_t read = m_read.load(std::memory_order_relaxed);
     const size_t write = m_write.load(std::memory_order_acquire);
-    const size_t available = write - read;
-    const size_t drop = std::min(requested, available);
-    if (drop > 0) {
-        m_read.store(read + drop, std::memory_order_release);
+    size_t available = write - read;
+    if (requested > 0) {
+        const size_t drop = std::min(requested, available);
+        read += drop;
+        available -= drop;
     }
+    if (trimTarget != kNoTrim && available > trimTarget) {
+        read += (available - trimTarget);
+    }
+    m_read.store(read, std::memory_order_release);
 }
 
 void StereoRingBuffer::requestDiscard(size_t frames) {
     if (frames > 0) {
         m_discardRequest.fetch_add(frames, std::memory_order_relaxed);
     }
+}
+
+void StereoRingBuffer::requestTrimTo(size_t keepFrames) {
+    m_trimToFrames.store(keepFrames, std::memory_order_release);
 }
 
 size_t StereoRingBuffer::popWrite(int16_t* dst, size_t frames) {
@@ -119,6 +129,8 @@ size_t StereoRingBuffer::popAdd(int16_t* dst, size_t frames) {
 }
 
 void StereoRingBuffer::clear() {
+    m_discardRequest.store(0, std::memory_order_relaxed);
+    m_trimToFrames.store(kNoTrim, std::memory_order_relaxed);
     const size_t write = m_write.load(std::memory_order_acquire);
     m_read.store(write, std::memory_order_release);
 }
@@ -166,13 +178,22 @@ void DesktopAudioMixer::queueSfx(const int16_t* interleaved, size_t frames) {
 
 void DesktopAudioMixer::clearGame() {
     m_game.clear();
+    if (m_gamePrebufferFrames.load(std::memory_order_relaxed) > 0) {
+        m_gamePriming.store(true, std::memory_order_release);
+    }
 }
 
 void DesktopAudioMixer::trimGameTo(size_t keepFrames) {
-    const size_t used = m_game.size();
-    if (used > keepFrames) {
-        m_game.requestDiscard(used - keepFrames);
-    }
+    m_game.requestTrimTo(keepFrames);
+}
+
+void DesktopAudioMixer::setGamePrebufferFrames(size_t frames) {
+    m_gamePrebufferFrames.store(frames, std::memory_order_release);
+    m_gamePriming.store(frames > 0, std::memory_order_release);
+}
+
+void DesktopAudioMixer::resetGameStats() {
+    m_underrunFrames.store(0, std::memory_order_relaxed);
 }
 
 void DesktopAudioMixer::clearSfx() {
@@ -180,11 +201,51 @@ void DesktopAudioMixer::clearSfx() {
 }
 
 void DesktopAudioMixer::renderFrames(int16_t* dst, size_t frames) {
-    const size_t statsBefore = m_game.size();
-    mixInto(m_game, m_sfx, dst, frames);
-    if (statsBefore == 0 && frames > 0) {
-        m_underrunFrames.fetch_add(frames, std::memory_order_relaxed);
+    if (dst == nullptr || frames == 0) {
+        return;
     }
+    const size_t prebuf = m_gamePrebufferFrames.load(std::memory_order_acquire);
+    if (prebuf > 0 && m_gamePriming.load(std::memory_order_acquire)) {
+        if (m_game.size() >= prebuf) {
+            m_gamePriming.store(false, std::memory_order_release);
+            m_fadeInNext = true;
+        } else {
+            // Keep UI feedback snappy while the game audio buffer builds its cushion.
+            std::memset(dst, 0, frames * kFrameBytes);
+            m_sfx.popAdd(dst, frames);
+            return;
+        }
+    }
+
+    const size_t got = m_game.popWrite(dst, frames);
+    if (m_fadeInNext && got > 0) {
+        const size_t fadeLen = std::min(got, size_t{64});
+        for (size_t i = 0; i < fadeLen; ++i) {
+            const float scale = static_cast<float>(i) / static_cast<float>(fadeLen);
+            dst[i * kChannels] = static_cast<int16_t>(static_cast<float>(dst[i * kChannels]) * scale);
+            dst[i * kChannels + 1] =
+                static_cast<int16_t>(static_cast<float>(dst[i * kChannels + 1]) * scale);
+        }
+        m_fadeInNext = false;
+    }
+    if (got < frames) {
+        if (got > 0) {
+            const size_t fadeLen = std::min(got, size_t{64});
+            const size_t start = got - fadeLen;
+            for (size_t i = 0; i < fadeLen; ++i) {
+                const float scale = static_cast<float>(fadeLen - 1 - i) / static_cast<float>(fadeLen);
+                const size_t idx = (start + i) * kChannels;
+                dst[idx] = static_cast<int16_t>(static_cast<float>(dst[idx]) * scale);
+                dst[idx + 1] = static_cast<int16_t>(static_cast<float>(dst[idx + 1]) * scale);
+            }
+        }
+        m_underrunFrames.fetch_add(frames - got, std::memory_order_relaxed);
+        if (prebuf > 0) {
+            // Re-prime a fresh cushion on underrun rather than popping every 21ms at 0ms.
+            m_gamePriming.store(true, std::memory_order_release);
+        }
+    }
+    m_sfx.popAdd(dst, frames);
 }
 
 bool DesktopAudioMixer::ensureStarted() {
@@ -218,9 +279,11 @@ bool DesktopAudioMixer::ensureStarted() {
     }
     SDL_ResumeAudioStreamDevice(m_stream);
     const char* driver = SDL_GetCurrentAudioDriver();
+    const int activeFreq = kSampleRate;
+    const int activeSamples = 1024;
 #else
     want.format = AUDIO_S16SYS;
-    want.samples = 2048;
+    want.samples = 1024;
     want.callback = &DesktopAudioMixer::audioCallback;
     want.userdata = this;
     SDL_AudioSpec have{};
@@ -231,11 +294,14 @@ bool DesktopAudioMixer::ensureStarted() {
     }
     SDL_PauseAudioDevice(m_device, 0);
     const char* driver = SDL_GetCurrentAudioDriver();
+    const int activeFreq = have.freq > 0 ? have.freq : kSampleRate;
+    const int activeSamples = have.samples > 0 ? have.samples : want.samples;
 #endif
 
     m_started.store(true, std::memory_order_release);
-    logInfo(std::string("[AudioMixer] shared SDL playback ready (") + std::to_string(kSampleRate) +
-            " Hz stereo S16, driver=" + (driver ? driver : "unknown") +
+    logInfo(std::string("[AudioMixer] shared SDL playback ready (") + std::to_string(activeFreq) +
+            " Hz stereo S16, samples=" + std::to_string(activeSamples) +
+            ", driver=" + (driver ? driver : "unknown") +
             ", game + UI SFX in one device)");
     return true;
 #endif
@@ -244,6 +310,9 @@ bool DesktopAudioMixer::ensureStarted() {
 void DesktopAudioMixer::shutdown() {
 #if defined(__SWITCH__) || defined(LEVELUP_HOST_TEST)
     m_started.store(false, std::memory_order_release);
+    setGamePrebufferFrames(0);
+    clearGame();
+    clearSfx();
 #else
     std::lock_guard lock(m_deviceMu);
     if (!m_started.exchange(false, std::memory_order_acq_rel)) {
@@ -271,6 +340,7 @@ void DesktopAudioMixer::shutdown() {
         m_device = 0;
     }
 #endif
+    setGamePrebufferFrames(0);
     clearGame();
     clearSfx();
     logInfo("[AudioMixer] shared SDL playback stopped");

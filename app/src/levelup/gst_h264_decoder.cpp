@@ -19,16 +19,24 @@
 
 namespace levelup::video {
 
+bool gstStateChangeSucceeded(int stateChangeReturn) {
+    return stateChangeReturn != 0 /* GST_STATE_CHANGE_FAILURE */;
+}
+
 #if LEVELUP_DYNAMIC_GSTREAMER
 
 namespace {
 
-// Opaque GStreamer / GLib types. Only pointers and the public GError layout
-// are needed; no GStreamer headers or link-time dependency.
+// Opaque GStreamer / GLib types. Only pointers and the ABI-stable GError /
+// GstVideoMeta prefix layouts are needed; no GStreamer headers or link-time dep.
 struct GError {
     uint32_t domain;
     int32_t code;
     char* message;
+};
+struct GstMetaHeader {
+    uint32_t flags;
+    const void* info;
 };
 using GstElement = void;
 using GstBuffer = void;
@@ -37,12 +45,31 @@ using GstCaps = void;
 using GstStructure = void;
 using GstAppSrc = void;
 using GstAppSink = void;
+using GstBus = void;
+using GstMessage = void;
+
+struct GstVideoMetaPrefix {
+    GstMetaHeader meta;
+    GstBuffer* buffer;
+    uint32_t flags;
+    int32_t format;
+    uint32_t id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t n_planes;
+    size_t offset[4];
+    int32_t stride[4];
+};
 
 using FnGstInit = void (*)(int*, char***);
 using FnGstParseLaunch = GstElement* (*)(const char*, GError**);
 using FnGstBinGetByName = GstElement* (*)(GstElement*, const char*);
 using FnGstObjectUnref = void (*)(void*);
 using FnGstElementSetState = int (*)(GstElement*, int);
+using FnGstElementGetBus = GstBus* (*)(GstElement*);
+using FnGstBusPopFiltered = GstMessage* (*)(GstBus*, unsigned int);
+using FnGstMessageParseError = void (*)(GstMessage*, GError**, char**);
+using FnGstMiniObjectUnref = void (*)(void*);
 using FnGstAppSrcPushBuffer = int (*)(GstAppSrc*, GstBuffer*);
 using FnGstAppSrcSetDoTimestamp = void (*)(GstAppSrc*, int);
 using FnGstBufferNewAllocate = GstBuffer* (*)(void*, size_t, void*);
@@ -58,18 +85,25 @@ using FnGstCapsGetStructure = GstStructure* (*)(const GstCaps*, unsigned int);
 using FnGstStructureGetName = const char* (*)(const GstStructure*);
 using FnGstStructureGetInt = int (*)(const GstStructure*, const char*, int*);
 using FnGstStructureGetString = const char* (*)(const GstStructure*, const char*);
+using FnGstBufferGetVideoMeta = const GstVideoMetaPrefix* (*)(GstBuffer*);
 using FnGErrorFree = void (*)(GError*);
+using FnGFree = void (*)(void*);
 using FnGstDeinit = void (*)();
 
 struct GstApi {
     void* core = nullptr;
     void* app = nullptr;
     void* glib = nullptr;
+    void* video = nullptr;
     FnGstInit init = nullptr;
     FnGstParseLaunch parseLaunch = nullptr;
     FnGstBinGetByName binGetByName = nullptr;
     FnGstObjectUnref objectUnref = nullptr;
     FnGstElementSetState elementSetState = nullptr;
+    FnGstElementGetBus elementGetBus = nullptr;
+    FnGstBusPopFiltered busPopFiltered = nullptr;
+    FnGstMessageParseError messageParseError = nullptr;
+    FnGstMiniObjectUnref miniObjectUnref = nullptr;
     FnGstAppSrcPushBuffer appSrcPushBuffer = nullptr;
     FnGstAppSrcSetDoTimestamp appSrcSetDoTimestamp = nullptr;
     FnGstBufferNewAllocate bufferNewAllocate = nullptr;
@@ -85,7 +119,9 @@ struct GstApi {
     FnGstStructureGetName structureGetName = nullptr;
     FnGstStructureGetInt structureGetInt = nullptr;
     FnGstStructureGetString structureGetString = nullptr;
+    FnGstBufferGetVideoMeta bufferGetVideoMeta = nullptr;
     FnGErrorFree errorFree = nullptr;
+    FnGFree gFree = nullptr;
     FnGstDeinit deinit = nullptr;
     bool loaded = false;
     bool ready = false;
@@ -102,16 +138,78 @@ struct GstApi {
         return true;
     }
 
+    template <typename T>
+    void resolveOptional(void* handle, const char* name, T& out) {
+        if (handle == nullptr) {
+            return;
+        }
+        if (void* sym = dlsym(handle, name)) {
+            out = reinterpret_cast<T>(sym);
+        }
+    }
+
     bool ensureLoaded();
 };
 
 std::mutex g_apiMu;
 
+std::string drainPipelineBusError(GstApi& api, GstElement* pipeline) {
+    if (pipeline == nullptr || !api.elementGetBus || !api.busPopFiltered ||
+        !api.messageParseError || !api.miniObjectUnref || !api.objectUnref) {
+        return {};
+    }
+    GstBus* bus = api.elementGetBus(pipeline);
+    if (bus == nullptr) {
+        return {};
+    }
+    std::string collected;
+    constexpr unsigned int kGstMessageError = (1U << 1);
+    while (GstMessage* msg = api.busPopFiltered(bus, kGstMessageError)) {
+        GError* err = nullptr;
+        char* dbg = nullptr;
+        api.messageParseError(msg, &err, &dbg);
+        std::string item;
+        if (err && err->message) {
+            item = err->message;
+        }
+        if (dbg && dbg[0] != '\0') {
+            if (!item.empty()) {
+                item += " (";
+                item += dbg;
+                item += ")";
+            } else {
+                item = dbg;
+            }
+        }
+        if (!item.empty()) {
+            if (!collected.empty()) {
+                collected += "; ";
+            }
+            collected += item;
+        }
+        if (err && api.errorFree) {
+            api.errorFree(err);
+        }
+        if (dbg && api.gFree) {
+            api.gFree(dbg);
+        }
+        api.miniObjectUnref(msg);
+    }
+    api.objectUnref(bus);
+    return collected;
+}
+
 void ensureGizletGstEnvironment() {
     namespace fs = std::filesystem;
     std::error_code ec;
-    if (const char* existing = std::getenv("GST_PLUGIN_PATH"); existing == nullptr || existing[0] == '\0') {
+    const char* pluginPath = std::getenv("GST_PLUGIN_PATH");
+    const char* sysPluginPath = std::getenv("GST_PLUGIN_SYSTEM_PATH_1_0");
+    if ((pluginPath == nullptr || pluginPath[0] == '\0') &&
+        (sysPluginPath == nullptr || sysPluginPath[0] == '\0')) {
         std::vector<std::string> roots;
+        if (const char* running = std::getenv("GIZLET_RUNNING_RUNTIME"); running && running[0] != '\0') {
+            roots.emplace_back(running);
+        }
         if (const char* runtime = std::getenv("GIZLET_RUNTIME_1"); runtime && runtime[0] != '\0') {
             roots.emplace_back(runtime);
         }
@@ -197,6 +295,16 @@ bool GstApi::ensureLoaded() {
     if (!ok) {
         return false;
     }
+
+    // Optional bus error + stride metadata helpers (must never fail ensureLoaded).
+    resolveOptional(core, "gst_element_get_bus", elementGetBus);
+    resolveOptional(core, "gst_bus_pop_filtered", busPopFiltered);
+    resolveOptional(core, "gst_message_parse_error", messageParseError);
+    resolveOptional(core, "gst_mini_object_unref", miniObjectUnref);
+    resolveOptional(glib, "g_free", gFree);
+    video = dlopen("libgstvideo-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    resolveOptional(video, "gst_buffer_get_video_meta", bufferGetVideoMeta);
+
     init(nullptr, nullptr);
     ready = true;
     logInfo("[GstH264] GStreamer core + app library loaded dynamically");
@@ -216,8 +324,10 @@ struct GstH264Decoder::Impl {
     GstAppSink* appSink = nullptr;
     int width = 0;
     int height = 0;
+    bool directNv12 = false;
     uint64_t pushed = 0;
     uint64_t pulled = 0;
+    std::vector<uint8_t> rawScratch;
 };
 
 #else
@@ -250,7 +360,7 @@ bool GstH264Decoder::probeAvailability(std::string* errOut) {
 #endif
 }
 
-bool GstH264Decoder::open(int width, int height, std::string* errOut) {
+bool GstH264Decoder::open(int width, int height, std::string* errOut, bool allowDirectNv12) {
 #if LEVELUP_DYNAMIC_GSTREAMER
     close();
     auto& api = gstApi();
@@ -265,23 +375,26 @@ bool GstH264Decoder::open(int width, int height, std::string* errOut) {
     // appsrc pushes complete Annex-B access units. h264parse aligns them for
     // v4l2slh264dec; with the NV12 caps filter the decoder can output system
     // memory directly (the RK3326 Hantro decoder supports both DMABuf and
-    // normal NV12). A software videoconvert is only used as a fallback because
-    // it is expensive on the R36S CPU and was a source of frame drops.
+    // normal NV12). A software videoconvert is used as a fallback if direct
+    // NV12 caps/layout fails to negotiate.
     const char* descriptions[] = {
         "appsrc name=src format=time stream-type=stream do-timestamp=true "
         "caps=\"video/x-h264,stream-format=byte-stream,alignment=au\" ! "
         "h264parse ! v4l2slh264dec ! video/x-raw,format=NV12 ! "
-        "appsink name=sink sync=false max-buffers=4 drop=true",
+        "appsink name=sink sync=false max-buffers=2 drop=true",
         "appsrc name=src format=time stream-type=stream do-timestamp=true "
         "caps=\"video/x-h264,stream-format=byte-stream,alignment=au\" ! "
         "h264parse ! v4l2slh264dec ! videoconvert ! video/x-raw,format=NV12 ! "
-        "appsink name=sink sync=false max-buffers=4 drop=true",
+        "appsink name=sink sync=false max-buffers=2 drop=true",
     };
     GstElement* pipeline = nullptr;
     GstAppSrc* appSrc = nullptr;
     GstAppSink* appSink = nullptr;
+    bool chosenDirectNv12 = false;
+    int chosenStateResult = 0;
     std::string lastError;
-    for (size_t variant = 0; variant < sizeof(descriptions) / sizeof(descriptions[0]); ++variant) {
+    const size_t startVariant = allowDirectNv12 ? 0U : 1U;
+    for (size_t variant = startVariant; variant < sizeof(descriptions) / sizeof(descriptions[0]); ++variant) {
         GError* error = nullptr;
         pipeline = api.parseLaunch(descriptions[variant], &error);
         if (pipeline == nullptr) {
@@ -305,19 +418,27 @@ bool GstH264Decoder::open(int width, int height, std::string* errOut) {
             lastError = "appsink/appsrc missing from GStreamer pipeline";
             continue;
         }
-        if (api.elementSetState(pipeline, 4 /* GST_STATE_PLAYING */) != 0) {
+        const int stateResult = api.elementSetState(pipeline, 4 /* GST_STATE_PLAYING */);
+        if (!gstStateChangeSucceeded(stateResult)) {
+            const std::string busErr = drainPipelineBusError(api, pipeline);
+            api.elementSetState(pipeline, 1 /* GST_STATE_NULL */);
             api.objectUnref(appSrc);
             api.objectUnref(appSink);
             api.objectUnref(pipeline);
             appSrc = nullptr;
             appSink = nullptr;
             pipeline = nullptr;
-            lastError = "GStreamer v4l2slh264dec failed to enter PLAYING";
+            lastError = "GStreamer v4l2slh264dec failed to enter PLAYING (rc=" +
+                        std::to_string(stateResult) + ")" +
+                        (busErr.empty() ? std::string() : (": " + busErr));
             logWarn("[GstH264] pipeline variant " + std::to_string(variant) + " failed: " + lastError);
             continue;
         }
+        chosenDirectNv12 = (variant == 0);
+        chosenStateResult = stateResult;
         logInfo("[GstH264] pipeline variant " + std::to_string(variant) +
-                (variant == 0 ? " (direct NV12)" : " (videoconvert fallback)") + " ready");
+                (chosenDirectNv12 ? " (direct NV12)" : " (videoconvert fallback)") +
+                " ready (stateRc=" + std::to_string(stateResult) + ")");
         break;
     }
     if (pipeline == nullptr) {
@@ -333,18 +454,21 @@ bool GstH264Decoder::open(int width, int height, std::string* errOut) {
     impl->appSink = appSink;
     impl->width = width;
     impl->height = height;
+    impl->directNv12 = chosenDirectNv12;
     m_impl = impl;
 
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-    logInfo("[GstH264] pipeline ready: h264parse ! v4l2slh264dec ! NV12 appsink (" +
-            std::to_string(width) + "x" + std::to_string(height) + ", init=" +
-            std::to_string(ms) + "ms)");
+    logInfo(std::string("[GstH264] pipeline ready: h264parse ! v4l2slh264dec ! ") +
+            (chosenDirectNv12 ? "NV12 appsink (" : "videoconvert ! NV12 appsink (") +
+            std::to_string(width) + "x" + std::to_string(height) + ", stateRc=" +
+            std::to_string(chosenStateResult) + ", init=" + std::to_string(ms) + "ms)");
     return true;
 #else
     (void)width;
     (void)height;
+    (void)allowDirectNv12;
     if (errOut) {
         *errOut = "GStreamer backend not available on this platform";
     }
@@ -377,6 +501,14 @@ bool GstH264Decoder::isOpen() const {
     return m_impl != nullptr;
 }
 
+bool GstH264Decoder::usingDirectNv12() const {
+#if LEVELUP_DYNAMIC_GSTREAMER
+    return m_impl != nullptr && m_impl->directNv12;
+#else
+    return false;
+#endif
+}
+
 bool GstH264Decoder::pushAccessUnit(const uint8_t* annexb, size_t len, std::string* errOut) {
 #if LEVELUP_DYNAMIC_GSTREAMER
     if (m_impl == nullptr || annexb == nullptr || len == 0) {
@@ -397,7 +529,11 @@ bool GstH264Decoder::pushAccessUnit(const uint8_t* annexb, size_t len, std::stri
     }
     const int flow = api.appSrcPushBuffer(m_impl->appSrc, buffer); // takes ownership
     if (flow != 0 /* GST_FLOW_OK */) {
-        if (errOut) *errOut = "appsrc push returned flow " + std::to_string(flow);
+        const std::string busErr = drainPipelineBusError(api, m_impl->pipeline);
+        if (errOut) {
+            *errOut = "appsrc push returned flow " + std::to_string(flow) +
+                      (busErr.empty() ? std::string() : (": " + busErr));
+        }
         return false;
     }
     m_impl->pushed++;
@@ -453,13 +589,71 @@ GstH264Decoder::PullResult GstH264Decoder::pullFrame(int& width,
         if (errOut) *errOut = "GStreamer buffer smaller than NV12 frame";
         return PullResult::Error;
     }
-    nv12.resize(expected);
-    const size_t copied = api.bufferExtract(buffer, 0, nv12.data(), expected);
-    api.sampleUnref(sample);
-    if (copied != expected) {
-        if (errOut) *errOut = "gst_buffer_extract short read";
-        return PullResult::Error;
+
+    size_t yOffset = 0;
+    size_t uvOffset = static_cast<size_t>(w) * static_cast<size_t>(h);
+    size_t yStride = static_cast<size_t>(w);
+    size_t uvStride = static_cast<size_t>(w);
+    if (api.bufferGetVideoMeta != nullptr) {
+        const GstVideoMetaPrefix* meta = api.bufferGetVideoMeta(buffer);
+        if (meta != nullptr && meta->buffer == buffer &&
+            meta->width == static_cast<uint32_t>(w) &&
+            meta->height == static_cast<uint32_t>(h) &&
+            meta->n_planes >= 2 &&
+            meta->stride[0] >= w && meta->stride[1] >= w) {
+            const size_t ys = static_cast<size_t>(meta->stride[0]);
+            const size_t uvs = static_cast<size_t>(meta->stride[1]);
+            const size_t yo = meta->offset[0];
+            const size_t uvo = meta->offset[1];
+            if (yo <= bufferSize && ys * static_cast<size_t>(h) <= bufferSize - yo &&
+                uvo <= bufferSize && uvs * static_cast<size_t>(h / 2) <= bufferSize - uvo) {
+                yOffset = yo;
+                uvOffset = uvo;
+                yStride = ys;
+                uvStride = uvs;
+            }
+        }
     }
+
+    if (m_impl->pulled == 0) {
+        logInfo("[GstH264] first frame caps=" + std::to_string(w) + "x" + std::to_string(h) +
+                " fmt=NV12 bufSize=" + std::to_string(bufferSize) +
+                " stride=(" + std::to_string(yStride) + "," + std::to_string(uvStride) + ")" +
+                " offset=(" + std::to_string(yOffset) + "," + std::to_string(uvOffset) + ")");
+    }
+
+    nv12.resize(expected);
+    if (yOffset == 0 && uvOffset == static_cast<size_t>(w) * static_cast<size_t>(h) &&
+        yStride == static_cast<size_t>(w) && uvStride == static_cast<size_t>(w)) {
+        const size_t copied = api.bufferExtract(buffer, 0, nv12.data(), expected);
+        api.sampleUnref(sample);
+        if (copied != expected) {
+            if (errOut) *errOut = "gst_buffer_extract short read";
+            return PullResult::Error;
+        }
+    } else {
+        m_impl->rawScratch.resize(bufferSize);
+        const size_t copied = api.bufferExtract(buffer, 0, m_impl->rawScratch.data(), bufferSize);
+        api.sampleUnref(sample);
+        if (copied != bufferSize) {
+            if (errOut) *errOut = "gst_buffer_extract short read";
+            return PullResult::Error;
+        }
+        const uint8_t* src = m_impl->rawScratch.data();
+        uint8_t* yDst = nv12.data();
+        for (int row = 0; row < h; ++row) {
+            std::memcpy(yDst + static_cast<size_t>(row) * static_cast<size_t>(w),
+                        src + yOffset + static_cast<size_t>(row) * yStride,
+                        static_cast<size_t>(w));
+        }
+        uint8_t* uvDst = nv12.data() + static_cast<size_t>(w) * static_cast<size_t>(h);
+        for (int row = 0; row < h / 2; ++row) {
+            std::memcpy(uvDst + static_cast<size_t>(row) * static_cast<size_t>(w),
+                        src + uvOffset + static_cast<size_t>(row) * uvStride,
+                        static_cast<size_t>(w));
+        }
+    }
+
     width = w;
     height = h;
     m_impl->width = w;

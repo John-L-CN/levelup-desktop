@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -125,6 +126,33 @@ class JitterBuffer {
             return Take::Conceal;
         }
         return Take::None;
+    }
+
+    /// 返回在调用方没有新包到达的情况下，下一次 `take()` 才可能推进的状态等待毫秒数：
+    ///   -1 表示队列为空（需要等新包到达唤醒）；
+    ///    0 表示当前已可推进（可立即再次 `take()`）；
+    ///   >0 表示正在等待乱序/释放延迟窗口，至少还需睡 `waitMs` 毫秒。
+    int64_t nextWaitMs(int64_t nowMs, int64_t releaseDelayMs = 0) const {
+        if (!m_seqInit || m_queue.empty()) {
+            return -1;
+        }
+        const auto& front = m_queue.front();
+        if (static_cast<int32_t>(front.extSeq - m_nextSeq) < 0) {
+            return 0;
+        }
+        int64_t wait = 0;
+        if (releaseDelayMs > 0) {
+            wait = std::max<int64_t>(wait, (front.arrivalMs + releaseDelayMs) - nowMs);
+        }
+        const int32_t lead = static_cast<int32_t>(front.extSeq - m_nextSeq);
+        if (lead == 0) {
+            return std::max<int64_t>(0, wait);
+        }
+        if (lead > m_maxGap) {
+            return 0;
+        }
+        wait = std::max<int64_t>(wait, (front.arrivalMs + m_gapWaitMs) - nowMs);
+        return std::max<int64_t>(0, wait);
     }
 
     size_t size() const { return m_queue.size(); }

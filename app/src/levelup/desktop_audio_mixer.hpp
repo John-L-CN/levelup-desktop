@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -21,6 +22,8 @@ namespace levelup::audio {
 /// The capacity is rounded up to a power of two.
 class StereoRingBuffer {
   public:
+    static constexpr size_t kNoTrim = std::numeric_limits<size_t>::max();
+
     explicit StereoRingBuffer(size_t requestedFrames = 48000);
 
     /// Copies as many frames as fit and returns the number written.
@@ -37,6 +40,11 @@ class StereoRingBuffer {
     /// instead of mutating the consumer index directly.
     void requestDiscard(size_t frames);
 
+    /// Idempotent trim target: asks the consumer to discard oldest frames so
+    /// no more than `keepFrames` remain queued before the next pop. Repeated
+    /// producer calls before the next audio callback overwrite rather than sum.
+    void requestTrimTo(size_t keepFrames);
+
     void clear();
     size_t size() const;
     size_t capacity() const { return m_capacity; }
@@ -48,6 +56,7 @@ class StereoRingBuffer {
     std::atomic<size_t> m_read{0};
     std::atomic<size_t> m_write{0};
     std::atomic<size_t> m_discardRequest{0};
+    std::atomic<size_t> m_trimToFrames{kNoTrim};
 };
 
 /// One process-wide SDL playback device shared by game audio and UI sounds.
@@ -67,6 +76,8 @@ class DesktopAudioMixer {
     void queueSfx(const int16_t* interleaved, size_t frames);
     void clearGame();
     void trimGameTo(size_t keepFrames);
+    void setGamePrebufferFrames(size_t frames);
+    void resetGameStats();
     void clearSfx();
 
     size_t gameQueuedFrames() const { return m_game.size(); }
@@ -76,6 +87,8 @@ class DesktopAudioMixer {
 
     /// Exposed for host tests: mixes into `dst` without touching SDL.
     static void mixInto(StereoRingBuffer& game, StereoRingBuffer& sfx, int16_t* dst, size_t frames);
+    /// Exposed for host tests: exercises prebuffering, fades, and re-priming.
+    void renderFramesForTest(int16_t* dst, size_t frames) { renderFrames(dst, frames); }
 
   private:
     DesktopAudioMixer();
@@ -99,6 +112,9 @@ class DesktopAudioMixer {
     StereoRingBuffer m_sfx;
     std::mutex m_deviceMu;
     std::atomic<bool> m_started{false};
+    std::atomic<size_t> m_gamePrebufferFrames{0};
+    std::atomic<bool> m_gamePriming{false};
+    bool m_fadeInNext = false;
     std::atomic<uint64_t> m_underrunFrames{0};
 };
 

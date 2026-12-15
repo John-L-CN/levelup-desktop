@@ -7,6 +7,11 @@
 
 namespace levelup::video {
 
+/// GStreamer `gst_element_set_state()` returns `GstStateChangeReturn`:
+/// `0 = GST_STATE_CHANGE_FAILURE`, `1 = SUCCESS`, `2 = ASYNC`, `3 = NO_PREROLL`.
+/// Only `0` means failure; `ASYNC`/`NO_PREROLL` are normal transitions.
+bool gstStateChangeSucceeded(int stateChangeReturn);
+
 /// H.264 stateless V4L2 hardware decoder backed by GStreamer
 /// (`v4l2slh264dec`), loaded dynamically so builds without GStreamer headers or
 /// libraries still compile and fall back to FFmpeg software decode.
@@ -27,9 +32,10 @@ class GstH264Decoder {
     GstH264Decoder(const GstH264Decoder&) = delete;
     GstH264Decoder& operator=(const GstH264Decoder&) = delete;
 
-    bool open(int width, int height, std::string* errOut = nullptr);
+    bool open(int width, int height, std::string* errOut = nullptr, bool allowDirectNv12 = true);
     void close();
     bool isOpen() const;
+    bool usingDirectNv12() const;
 
     bool pushAccessUnit(const uint8_t* annexb, size_t len, std::string* errOut = nullptr);
 

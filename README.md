@@ -137,6 +137,23 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
 
+#### v0.5.2（2026-12-15，**R36S / Gizlet 修复版**）
+
+- **Gizlet 手柄按键错乱修复**：`scripts/patch_borealis_r36s_gamepad.py`（V2）把 dArkOS 的
+  `GO-Super Gamepad`（`back:b12,start:b13,dpup:b8..dpright:b11`）与 Gizlet OS 的
+  `r36s_Gamepad` 区分开：`r36s_Gamepad` 优先读取 `SDL_GameControllerMappingForDeviceIndex`
+  并只交换 `a:b0` 与 `b:b1`，找不到系统映射时再回退到 Gizlet 标准 evdev 键位
+  （`back:b8,start:b9,dpup:b13..dpright:b16`），彻底解决左十字键变成 `+`、Select/Start 变成上下键的问题。
+- **GStreamer V4L2SL 硬解真正启用**：修复 `gst_element_set_state(..., PLAYING)` 返回值判断反转
+  （`0 = GST_STATE_CHANGE_FAILURE`，`1/2/3` 均表示成功而非失败）导致每次都直接退回 `软解 4T` 的问题；
+  补齐 `GstBus` 错误解析、基于 `GstVideoMeta` 的跨距对齐解包，并在首帧前对直出 NV12 失败自动切换至
+  `videoconvert` 回退管线。
+- **音频防卡顿与低 CPU 占用**：修复 `AudioPlayer` 喂料线程在等待乱序/释放窗口时 `jitter.size() > 0`
+  导致条件变量 0µs 忙等占满一核 CPU 的问题（新增 `JitterBuffer::nextWaitMs()` 精确睡眠）；去掉对已到达包
+  叠加 30ms 释放延迟的 RTT 放大效应，将积压裁剪改为幂等的 `requestTrimTo()` 防止连续扣多帧清空缓冲；
+  SDL 音频块回调调回 1024 帧（21.3ms）并在 `DesktopAudioMixer` 增加 60ms 预缓冲（欠载后平滑淡出/淡入重蓄水），
+  显著抑制高 RTT 抖动与软解 CPU 波动下的卡顿和爆音。
+
 #### v0.5.1（2026-12-15，**R36S / Gizlet 修复版**）
 
 - **启动器补齐 Gizlet Runtime 环境**：静态 `bin/launcher` 现在与 `gizlet-run` 一致地导出
