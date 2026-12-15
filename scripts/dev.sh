@@ -27,10 +27,10 @@ run_test() {
     /tmp/t_m14
     g++ -std=c++20 -Iapp/src tests/test_m6_audio_jitter.cpp -o /tmp/t_m6
     /tmp/t_m6
-    g++ -std=c++20 -DLEVELUP_HOST_TEST -Iapp/src -pthread tests/test_m13_hw_decoder_policy.cpp \
+    g++ -std=c++20 -DLEVELUP_HOST_TEST -DLEVELUP_TEST_DYNAMIC_GSTREAMER -Iapp/src -pthread tests/test_m13_hw_decoder_policy.cpp \
         app/src/levelup/video_pipeline.cpp app/src/levelup/gst_h264_decoder.cpp \
         app/src/levelup/crypto_util.cpp app/src/levelup/h264_depacketizer.cpp \
-        app/src/levelup/h265_depacketizer.cpp -o /tmp/t_m13
+        app/src/levelup/h265_depacketizer.cpp -ldl -o /tmp/t_m13
     # The host pipeline start/stop test occasionally deadlocks in CI; rerun once
     # on timeout, while still surfacing assertion failures immediately.
     set +e

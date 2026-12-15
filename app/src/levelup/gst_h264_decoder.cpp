@@ -8,7 +8,8 @@
 #include <filesystem>
 #include <mutex>
 
-#if defined(__linux__) && defined(PLATFORM_DESKTOP) && !defined(LEVELUP_HOST_TEST)
+#if (defined(__linux__) && defined(PLATFORM_DESKTOP) && !defined(LEVELUP_HOST_TEST)) || \
+    (defined(__linux__) && defined(LEVELUP_TEST_DYNAMIC_GSTREAMER))
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -71,7 +72,6 @@ using FnGstBusPopFiltered = GstMessage* (*)(GstBus*, unsigned int);
 using FnGstMessageParseError = void (*)(GstMessage*, GError**, char**);
 using FnGstMiniObjectUnref = void (*)(void*);
 using FnGstAppSrcPushBuffer = int (*)(GstAppSrc*, GstBuffer*);
-using FnGstAppSrcSetDoTimestamp = void (*)(GstAppSrc*, int);
 using FnGstBufferNewAllocate = GstBuffer* (*)(void*, size_t, void*);
 using FnGstBufferFill = size_t (*)(GstBuffer*, size_t, const void*, size_t);
 using FnGstBufferGetSize = size_t (*)(GstBuffer*);
@@ -82,13 +82,11 @@ using FnGstSampleGetBuffer = GstBuffer* (*)(GstSample*);
 using FnGstSampleGetCaps = GstCaps* (*)(GstSample*);
 using FnGstSampleUnref = void (*)(GstSample*);
 using FnGstCapsGetStructure = GstStructure* (*)(const GstCaps*, unsigned int);
-using FnGstStructureGetName = const char* (*)(const GstStructure*);
 using FnGstStructureGetInt = int (*)(const GstStructure*, const char*, int*);
 using FnGstStructureGetString = const char* (*)(const GstStructure*, const char*);
 using FnGstBufferGetVideoMeta = const GstVideoMetaPrefix* (*)(GstBuffer*);
 using FnGErrorFree = void (*)(GError*);
 using FnGFree = void (*)(void*);
-using FnGstDeinit = void (*)();
 
 struct GstApi {
     void* core = nullptr;
@@ -105,7 +103,6 @@ struct GstApi {
     FnGstMessageParseError messageParseError = nullptr;
     FnGstMiniObjectUnref miniObjectUnref = nullptr;
     FnGstAppSrcPushBuffer appSrcPushBuffer = nullptr;
-    FnGstAppSrcSetDoTimestamp appSrcSetDoTimestamp = nullptr;
     FnGstBufferNewAllocate bufferNewAllocate = nullptr;
     FnGstBufferFill bufferFill = nullptr;
     FnGstBufferGetSize bufferGetSize = nullptr;
@@ -116,13 +113,11 @@ struct GstApi {
     FnGstSampleGetCaps sampleGetCaps = nullptr;
     FnGstSampleUnref sampleUnref = nullptr;
     FnGstCapsGetStructure capsGetStructure = nullptr;
-    FnGstStructureGetName structureGetName = nullptr;
     FnGstStructureGetInt structureGetInt = nullptr;
     FnGstStructureGetString structureGetString = nullptr;
     FnGstBufferGetVideoMeta bufferGetVideoMeta = nullptr;
     FnGErrorFree errorFree = nullptr;
     FnGFree gFree = nullptr;
-    FnGstDeinit deinit = nullptr;
     bool loaded = false;
     bool ready = false;
     std::string loadError;
@@ -269,6 +264,10 @@ bool GstApi::ensureLoaded() {
         return false;
     }
 
+    // Resolve mini-object unref first so buffer/sample unref can fall back to it
+    // if a GStreamer build exposes them only as inline header wrappers.
+    resolveOptional(core, "gst_mini_object_unref", miniObjectUnref);
+
     bool ok = true;
     ok = ok && resolve(core, "gst_init", init);
     ok = ok && resolve(core, "gst_parse_launch", parseLaunch);
@@ -276,22 +275,33 @@ bool GstApi::ensureLoaded() {
     ok = ok && resolve(core, "gst_object_unref", objectUnref);
     ok = ok && resolve(core, "gst_element_set_state", elementSetState);
     ok = ok && resolve(app, "gst_app_src_push_buffer", appSrcPushBuffer);
-    ok = ok && resolve(app, "gst_app_src_set_do_timestamp", appSrcSetDoTimestamp);
     ok = ok && resolve(core, "gst_buffer_new_allocate", bufferNewAllocate);
     ok = ok && resolve(core, "gst_buffer_fill", bufferFill);
     ok = ok && resolve(core, "gst_buffer_get_size", bufferGetSize);
     ok = ok && resolve(core, "gst_buffer_extract", bufferExtract);
-    ok = ok && resolve(core, "gst_buffer_unref", bufferUnref);
+    resolveOptional(core, "gst_buffer_unref", bufferUnref);
+    if (bufferUnref == nullptr) {
+        bufferUnref = miniObjectUnref;
+    }
+    if (ok && bufferUnref == nullptr) {
+        loadError = "missing GStreamer symbol: gst_buffer_unref";
+        ok = false;
+    }
     ok = ok && resolve(app, "gst_app_sink_try_pull_sample", appSinkTryPullSample);
     ok = ok && resolve(core, "gst_sample_get_buffer", sampleGetBuffer);
     ok = ok && resolve(core, "gst_sample_get_caps", sampleGetCaps);
-    ok = ok && resolve(core, "gst_sample_unref", sampleUnref);
+    resolveOptional(core, "gst_sample_unref", sampleUnref);
+    if (sampleUnref == nullptr) {
+        sampleUnref = miniObjectUnref;
+    }
+    if (ok && sampleUnref == nullptr) {
+        loadError = "missing GStreamer symbol: gst_sample_unref";
+        ok = false;
+    }
     ok = ok && resolve(core, "gst_caps_get_structure", capsGetStructure);
-    ok = ok && resolve(core, "gst_structure_get_name", structureGetName);
     ok = ok && resolve(core, "gst_structure_get_int", structureGetInt);
     ok = ok && resolve(core, "gst_structure_get_string", structureGetString);
     ok = ok && resolve(glib, "g_error_free", errorFree);
-    ok = ok && resolve(core, "gst_deinit", deinit);
     if (!ok) {
         return false;
     }
@@ -300,7 +310,6 @@ bool GstApi::ensureLoaded() {
     resolveOptional(core, "gst_element_get_bus", elementGetBus);
     resolveOptional(core, "gst_bus_pop_filtered", busPopFiltered);
     resolveOptional(core, "gst_message_parse_error", messageParseError);
-    resolveOptional(core, "gst_mini_object_unref", miniObjectUnref);
     resolveOptional(glib, "g_free", gFree);
     video = dlopen("libgstvideo-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
     resolveOptional(video, "gst_buffer_get_video_meta", bufferGetVideoMeta);
@@ -559,6 +568,13 @@ GstH264Decoder::PullResult GstH264Decoder::pullFrame(int& width,
     const uint64_t timeoutNs = timeoutMs * 1000000ULL;
     GstSample* sample = api.appSinkTryPullSample(m_impl->appSink, timeoutNs);
     if (sample == nullptr) {
+        const std::string busErr = drainPipelineBusError(api, m_impl->pipeline);
+        if (!busErr.empty()) {
+            if (errOut) {
+                *errOut = "GStreamer pipeline bus error: " + busErr;
+            }
+            return PullResult::Error;
+        }
         return PullResult::Empty;
     }
     GstBuffer* buffer = api.sampleGetBuffer(sample);

@@ -137,6 +137,11 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
 
+#### v0.5.3（2026-12-15，**R36S / Gizlet 硬解符号修复版**）
+
+- **修复 R36S 硬解初始化误判跳过问题**：删除 `GstH264Decoder` 动态加载检查里并不存在的 `gst_app_src_set_do_timestamp` 符号查找（此前该 `dlsym` 报错 `missing GStreamer symbol: gst_app_src_set_do_timestamp`，导致 `v4l2slh264dec` 尚未打开即回退 `软解 4T`；而 `appsrc` 的 `do-timestamp=true` 属性本就已在 `gst_parse_launch` 管线描述中启用）。同时清理另外两个未使用的强依赖符号（`gst_structure_get_name`、`gst_deinit`），并在找不到 `gst_buffer_unref` / `gst_sample_unref` 符号时回退到 `gst_mini_object_unref`。
+- **补全管线异步错误与主机动态加载回归测试**：`GstH264Decoder::pullFrame()` 拉不到样本时会立即排空 `GstBus` 错误并输出具体报错及触发回退，不再静默超时；`test_m13_hw_decoder_policy`（`./scripts/dev.sh test`）现会在宿主机上实测 `GstH264Decoder::probeAvailability()` 校验全部 `dlsym` 符号真实存在。
+
 #### v0.5.2（2026-12-15，**R36S / Gizlet 修复版**）
 
 - **Gizlet 手柄按键错乱修复**：`scripts/patch_borealis_r36s_gamepad.py`（V2）把 dArkOS 的
