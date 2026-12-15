@@ -14,6 +14,7 @@
 #include <romfs/romfs.hpp>
 #endif
 #if !defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+#include <borealis/core/assets.hpp>
 #if defined(__SDL3__)
 #include <SDL3/SDL.h>
 #elif defined(__SDL2__)
@@ -458,15 +459,14 @@ std::string Store::defaultLibraryPath() {
     if (fs::exists(kRel, ec)) {
         return kRel;
     }
-#if defined(BRLS_RESOURCES_DIR)
+#if !defined(LEVELUP_HOST_TEST)
     {
-        const std::string installed = std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+        const std::string installed = brls::getResourcesPath() + "levelup/games_library.json";
         if (fs::exists(installed, ec)) {
             return installed;
         }
     }
-#endif
-#if !defined(LEVELUP_HOST_TEST) && (defined(__SDL3__) || defined(__SDL2__))
+#if defined(__SDL3__) || defined(__SDL2__)
     if (const char* base = SDL_GetBasePath(); base && base[0] != '\0') {
         std::string candidate = std::string(base) + kRel;
 #if !defined(__SDL3__)
@@ -477,8 +477,7 @@ std::string Store::defaultLibraryPath() {
         }
     }
 #endif
-#if defined(BRLS_RESOURCES_DIR)
-    return std::string(BRLS_RESOURCES_DIR) + "/" + kRel;
+    return brls::getResourcesPath() + "levelup/games_library.json";
 #else
     return kRel;
 #endif

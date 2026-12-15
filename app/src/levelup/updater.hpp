@@ -12,6 +12,7 @@ namespace levelup::updater {
 inline constexpr const char* kDefaultDataDir = "sdmc:/switch/levelup-nx";
 inline constexpr const char* kDefaultFallbackInstallDir = "sdmc:/switch/LevelUp-NX";
 inline constexpr uint64_t kMaxDecompressedNroBytes = 96ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kMaxGizletPackageBytes = 512ULL * 1024ULL * 1024ULL;
 
 struct SemVer {
     int major = 0;
@@ -167,5 +168,50 @@ bool downloadAndInstallUpdate(const UpdateManifest& manifest,
 // Switch hot-restart helpers
 bool canHotRestartToNewNro();
 bool scheduleHotRestart(const std::string& targetNroPath, std::string* errOut = nullptr);
+
+// --- R36S / Gizlet OS package (.gzl) online updates -------------------------
+// Gizlet OS runs apps as their own unprivileged user and mounts the package
+// directory read-only, so the package cannot replace itself. The in-app
+// updater checks update-gizlet.json through GitHub proxy mirrors, downloads and
+// verifies the new .gzl into a writable folder, then asks Gizlet's broker
+// (`gizlet store upgrade`) to install it after the player confirms on screen.
+
+/// True inside a Gizlet OS app (GIZLET_APP_ID / GIZLET_APP_DIR / GIZLET_SAVE_DIR).
+bool isGizletRuntime();
+
+/// Manifest URLs tried in order: GitHub proxies first, then jsDelivr / upstream raw.
+std::vector<std::string> defaultGizletManifestUrls();
+std::vector<std::string> resolveGizletManifestUrls(std::string_view dataDir);
+
+/// Parses the .gzl update manifest (SHA-256, size, mirrors; filename must end .gzl).
+bool parseGizletUpdateManifest(std::string_view rawJson,
+                               UpdateManifest& out,
+                               std::string* errOut = nullptr);
+
+std::string sanitizeGizletUpdateFilename(std::string_view candidate, std::string_view fallbackVersion);
+
+/// Writable folder for downloaded .gzl updates (GIZLET_SHARED_DIR/updates or
+/// GIZLET_SAVE_DIR/updates; otherwise dataDir/updates).
+std::string gizletUpdateDownloadDir(std::string_view dataDir);
+
+bool checkGizletUpdate(std::string_view currentVersion,
+                       UpdateManifest& outManifest,
+                       bool& outHasUpdate,
+                       std::string* errOut = nullptr,
+                       std::string_view dataDir = kDefaultDataDir,
+                       const std::atomic<bool>* cancelFlag = nullptr);
+
+/// Downloads the .gzl through mirrors, verifies SHA-256/size and ZIP magic,
+/// and atomically moves it to <downloadDir>/<filename>.
+bool downloadGizletUpdate(const UpdateManifest& manifest,
+                          const ProgressCallback& progressCb,
+                          const std::atomic<bool>* cancelFlag,
+                          std::string& outPackagePath,
+                          std::string* errOut = nullptr,
+                          std::string_view dataDir = kDefaultDataDir);
+
+/// Runs `gizlet store upgrade io.github.levelup.levelup` through the app broker.
+/// Returns the CLI exit status (0 queued, 75 waits for the Launcher), or -1.
+int requestGizletStoreUpgrade(std::string* output = nullptr);
 
 } // namespace levelup::updater

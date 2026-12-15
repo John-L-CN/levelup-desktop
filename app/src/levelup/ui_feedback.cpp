@@ -1,6 +1,7 @@
 #include "levelup/ui_feedback.hpp"
 
 #include "levelup/audren_hub.hpp"
+#include "levelup/desktop_audio_mixer.hpp"
 #include "levelup/log.hpp"
 
 #include <algorithm>
@@ -610,11 +611,6 @@ bool loadSynthFallbackIntoSound(int soundId, LoadedSound& outSound) {
 
 #if !defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 std::array<std::vector<int16_t>, kSoundMax> g_desktopSounds{};
-#if defined(__SDL3__)
-SDL_AudioStream* g_desktopSfxStream = nullptr;
-#else
-SDL_AudioDeviceID g_desktopSfxDev = 0;
-#endif
 
 void initDesktopSfxAudio() {
     for (int id = 1; id < kSoundMax; ++id) {
@@ -627,27 +623,11 @@ void initDesktopSfxAudio() {
             stereo[i * 2 + 1] = s;
         }
     }
-    SDL_InitSubSystem(SDL_INIT_AUDIO);
-    SDL_AudioSpec want{};
-    SDL_zero(want);
-    want.freq = 48000;
-    want.channels = 2;
-#if defined(__SDL3__)
-    want.format = SDL_AUDIO_S16LE;
-    g_desktopSfxStream = SDL_OpenAudioDeviceStream(
-        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
-    if (g_desktopSfxStream) {
-        SDL_ResumeAudioStreamDevice(g_desktopSfxStream);
+    // Do NOT open a second SDL device here: the UI and game audio share one
+    // software mixer, which matters on Gizlet OS (single ALSA PCM, no dmix).
+    if (!audio::DesktopAudioMixer::instance().ensureStarted()) {
+        logError("[UiFeedback] shared SDL playback device unavailable; UI sounds disabled");
     }
-#else
-    want.format = AUDIO_S16LSB;
-    want.samples = 512;
-    SDL_AudioSpec have{};
-    g_desktopSfxDev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (g_desktopSfxDev != 0) {
-        SDL_PauseAudioDevice(g_desktopSfxDev, 0);
-    }
-#endif
     brls::NullAudioPlayer::onLoadHook = levelupSwitchAudioLoad;
     brls::NullAudioPlayer::onPlayHook = levelupSwitchAudioPlay;
 }
@@ -655,20 +635,11 @@ void initDesktopSfxAudio() {
 void shutdownDesktopSfxAudio() {
     brls::NullAudioPlayer::onLoadHook = nullptr;
     brls::NullAudioPlayer::onPlayHook = nullptr;
-#if defined(__SDL3__)
-    if (g_desktopSfxStream) {
-        SDL_DestroyAudioStream(g_desktopSfxStream);
-        g_desktopSfxStream = nullptr;
-    }
-#else
-    if (g_desktopSfxDev != 0) {
-        SDL_CloseAudioDevice(g_desktopSfxDev);
-        g_desktopSfxDev = 0;
-    }
-#endif
+    audio::DesktopAudioMixer::instance().clearSfx();
     for (auto& s : g_desktopSounds) {
         s.clear();
     }
+    audio::DesktopAudioMixer::instance().shutdown();
 }
 
 void playDesktopSfx(int soundId, float pitch) {
@@ -700,22 +671,8 @@ void playDesktopSfx(int soundId, float pitch) {
         dataPtr = resampled.data();
         sampleCount = resampled.size();
     }
-    const int byteLen = static_cast<int>(sampleCount * sizeof(int16_t));
-#if defined(__SDL3__)
-    if (g_desktopSfxStream) {
-        if (SDL_GetAudioStreamQueued(g_desktopSfxStream) > 4800) {
-            SDL_ClearAudioStream(g_desktopSfxStream);
-        }
-        SDL_PutAudioStreamData(g_desktopSfxStream, dataPtr, byteLen);
-    }
-#else
-    if (g_desktopSfxDev != 0) {
-        if (SDL_GetQueuedAudioSize(g_desktopSfxDev) > 4800) {
-            SDL_ClearQueuedAudio(g_desktopSfxDev);
-        }
-        SDL_QueueAudio(g_desktopSfxDev, dataPtr, static_cast<Uint32>(byteLen));
-    }
-#endif
+    audio::DesktopAudioMixer::instance().queueSfx(
+        reinterpret_cast<const int16_t*>(dataPtr), sampleCount / 2);
 }
 #endif
 
@@ -800,7 +757,7 @@ void init() {
 #elif !defined(LEVELUP_HOST_TEST)
     initDesktopSfxAudio();
     g_initialized = true;
-    logInfo("[UiFeedback] desktop SDL UI SFX ready (12 synthesized tones)");
+    logInfo("[UiFeedback] desktop UI SFX ready (12 synthesized tones, shared SDL mixer)");
 #else
     g_initialized = true;
 #endif

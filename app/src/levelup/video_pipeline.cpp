@@ -8,10 +8,12 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 
 #if !defined(LEVELUP_HOST_TEST)
@@ -32,8 +34,9 @@ extern "C" {
 #include "AVFrameHolder.hpp"
 #if !defined(__SWITCH__)
 #include "FFmpegVideoDecoderPlatformHelpers.hpp"
-#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+#if !defined(LEVELUP_HOST_TEST) && defined(PLATFORM_DESKTOP) && defined(__linux__)
 #include <unistd.h>
+#include "gst_h264_decoder.hpp"
 #include "FFmpegVideoDecoderLinuxHelpers.hpp"
 #endif
 #endif
@@ -225,12 +228,47 @@ std::vector<LinuxDecoderCandidate> buildLinuxDecoderCandidates(const LinuxDecode
     auto pushHwDevice = [&](LinuxHwApi api, const std::string& label) {
         out.push_back(LinuxDecoderCandidate{LinuxDecoderKind::HwDevice, "", api, label});
     };
+    auto hasGst = [&]() {
+        for (const auto& existing : out) {
+            if (existing.kind == LinuxDecoderKind::GStreamerH264) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto pushGst = [&]() {
+        if (opt.isH265 || hasGst()) {
+            return;
+        }
+        // Input format is stateless H.264 slice data (S264), not a full
+        // byte-stream; only GStreamer's v4l2slh264dec handles it here.
+        out.push_back(LinuxDecoderCandidate{
+            LinuxDecoderKind::GStreamerH264, "v4l2slh264dec", LinuxHwApi::None, "V4L2SL"});
+    };
 
-    if (!opt.forcedDecoder.empty()) {
-        pushNamed(opt.forcedDecoder, opt.forcedDecoder);
+    std::string forcedLower;
+    for (char c : opt.forcedDecoder) {
+        forcedLower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (!forcedLower.empty()) {
+        if (forcedLower == "software" || forcedLower == "sw" || forcedLower == "ffmpeg") {
+            out.push_back(LinuxDecoderCandidate{LinuxDecoderKind::Software, "", LinuxHwApi::None, "SW"});
+            return out;
+        }
+        if (forcedLower == "v4l2sl" || forcedLower == "v4l2slh264dec" || forcedLower == "gstreamer" ||
+            forcedLower == "gst") {
+            pushGst();
+        } else if (forcedLower != "auto" && forcedLower != "hardware") {
+            pushNamed(opt.forcedDecoder, opt.forcedDecoder);
+        }
     }
 
     if (opt.hwDecodeEnabled) {
+        if (opt.isArm && !opt.isH265 && opt.hasV4l2StatelessH264) {
+            // Prefer the stateless GStreamer path on devices like the R36S
+            // before trying FFmpeg wrappers that cannot open this node.
+            pushGst();
+        }
         if (opt.isArm) {
             if (opt.isH265) {
                 pushNamed("hevc_nvv4l2dec", "NVV4L2");
@@ -805,6 +843,7 @@ void VideoPipeline::decodeLoop() {
     LinuxDecoderCandidate activeLinuxCand{};
     bool linuxRuntimeFallbackNeeded = false;
     int linuxHwRebuilds = 0;
+    std::unique_ptr<GstH264Decoder> gstDecoder;
 #elif defined(PLATFORM_ANDROID)
     bool androidMediaCodecFailed = false;
     bool androidMediaCodecNoLowDelay = false;
@@ -819,6 +858,12 @@ void VideoPipeline::decodeLoop() {
 #endif
 
     auto closeCodec = [&]() {
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if (gstDecoder) {
+            gstDecoder->close();
+            gstDecoder.reset();
+        }
+#endif
         if (codecCtx) {
             if (m_running.load()) {
                 BeforeCodecCloseCallback cb;
@@ -881,6 +926,8 @@ void VideoPipeline::decodeLoop() {
 #endif
         probe.hwDecodeEnabled = envHwDecodeEnabled() && Settings::instance().use_hw_decoding();
         probe.hasTegraNvdecNode = (::access("/dev/nvhost-nvdec", F_OK) == 0);
+        probe.hasV4l2StatelessH264 =
+            (::access("/dev/video1", F_OK) == 0) || (::access("/dev/video0", F_OK) == 0);
         probe.forcedDecoder = linuxForcedDecoderEnv(wantHevc);
         probe.v4l2Override = linuxV4l2OverrideEnv();
         linuxCandidates = buildLinuxDecoderCandidates(probe);
@@ -898,6 +945,28 @@ void VideoPipeline::decodeLoop() {
         ensureLinuxCandidates(isH265);
         auto tryOpenLinuxCandidate = [&](const LinuxDecoderCandidate& cand) -> bool {
             closeCodec();
+#if !defined(LEVELUP_HOST_TEST)
+            if (cand.kind == LinuxDecoderKind::GStreamerH264) {
+                if (isH265) {
+                    return false;
+                }
+                auto decoder = std::make_unique<GstH264Decoder>();
+                std::string gstErr;
+                if (!decoder->open(w, h, &gstErr)) {
+                    logWarn("[Video] GStreamer v4l2slh264dec unavailable: " + gstErr);
+                    return false;
+                }
+                gstDecoder = std::move(decoder);
+                activeLinuxCand = cand;
+                m_width.store(w);
+                m_height.store(h);
+                setActiveDecoderInfo(true, "V4L2SL(Gst)");
+                logInfo("[Video] Linux hardware decoder active: V4L2SL "
+                        "(GStreamer v4l2slh264dec, stateless H.264 /dev/video, NV12)");
+                logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
+                return true;
+            }
+#endif
             const AVCodec* candidateCodec = nullptr;
             if (cand.kind == LinuxDecoderKind::NamedWrapper) {
                 candidateCodec = avcodec_find_decoder_by_name(cand.codecName.c_str());
@@ -1256,7 +1325,7 @@ void VideoPipeline::decodeLoop() {
             closeCodec();
         }
 
-        if (!codecCtx) {
+        if (!codecCtx && !gstDecoder) {
 #if defined(PLATFORM_ANDROID)
             if (!androidMediaCodecFailed && shouldUseAndroidMediaCodec() && envHwDecodeEnabled() &&
                 curExtradata.empty() && androidWaitParamFrames < 60) {
@@ -1290,6 +1359,133 @@ void VideoPipeline::decodeLoop() {
             // natively according to spec without destroying active frame buffers or racing with deko3d.
             m_decoderResets.fetch_add(1);
         }
+
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if (gstDecoder) {
+            m_fedFrames.fetch_add(1);
+            const auto decodeStart = std::chrono::steady_clock::now();
+            bool decodeErr = false;
+            std::string gstErr;
+            if (!gstDecoder->pushAccessUnit(item.annexb.data(), item.annexb.size(), &gstErr)) {
+                decodeErr = true;
+                logWarn("[Video] GStreamer v4l2slh264dec push failed: " + gstErr);
+            }
+            int totalOut = 0;
+            if (!decodeErr) {
+                for (;;) {
+                    int fw = 0;
+                    int fh = 0;
+                    std::vector<uint8_t> nv12;
+                    const uint64_t waitMs =
+                        (m_decodedFrames.load(std::memory_order_relaxed) == 0) ? 120 : 0;
+                    const auto pull = gstDecoder->pullFrame(fw, fh, nv12, waitMs, &gstErr);
+                    if (pull == GstH264Decoder::PullResult::Empty) {
+                        break;
+                    }
+                    if (pull == GstH264Decoder::PullResult::Error) {
+                        decodeErr = true;
+                        logWarn("[Video] GStreamer v4l2slh264dec output error: " + gstErr);
+                        break;
+                    }
+                    AVFrame* frame = AVFrameHolder::instance().acquireWriteFrame();
+                    if (!frame) {
+                        break; // display queue full: let appsink drop instead of blocking
+                    }
+                    frame->format = AV_PIX_FMT_NV12;
+                    frame->width = fw;
+                    frame->height = fh;
+                    if (av_frame_get_buffer(frame, 32) < 0) {
+                        AVFrameHolder::instance().recycleWriteFrame(frame);
+                        decodeErr = true;
+                        break;
+                    }
+                    const uint8_t* ySrc = nv12.data();
+                    const uint8_t* uvSrc = nv12.data() + static_cast<size_t>(fw) * static_cast<size_t>(fh);
+                    for (int row = 0; row < fh; ++row) {
+                        std::memcpy(frame->data[0] + static_cast<size_t>(row) * frame->linesize[0],
+                                    ySrc + static_cast<size_t>(row) * fw,
+                                    static_cast<size_t>(fw));
+                    }
+                    for (int row = 0; row < fh / 2; ++row) {
+                        std::memcpy(frame->data[1] + static_cast<size_t>(row) * frame->linesize[1],
+                                    uvSrc + static_cast<size_t>(row) * fw,
+                                    static_cast<size_t>(fw));
+                    }
+                    frame->pts = ++ptsCounter;
+                    AVFrameHolder::instance().pushTransferred(frame);
+                    if (fw > 0 && fh > 0) {
+                        m_width.store(fw);
+                        m_height.store(fh);
+                    }
+                    ++totalOut;
+                }
+            }
+
+            if (decodeErr) {
+                m_decodeErrors.fetch_add(1);
+            } else if (totalOut == 0) {
+                m_noOutputFrames.fetch_add(1);
+            } else {
+                const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - decodeStart).count();
+                const uint64_t sampleUs = static_cast<uint64_t>(
+                    std::clamp<int64_t>(elapsedUs / std::max(1, totalOut), 0, 999999));
+                decodeEmaUs = (decodeEmaUs == 0) ? sampleUs : ((decodeEmaUs * 7ULL + sampleUs) / 8ULL);
+                m_decodeTimeUs.store(static_cast<uint32_t>(decodeEmaUs), std::memory_order_relaxed);
+                m_decodedFrames.fetch_add(static_cast<uint64_t>(totalOut));
+                if (!m_firstFrameFired.exchange(true)) {
+                    logInfo("[Video] GStreamer v4l2slh264dec first decoded frame delivered!");
+                    FirstFrameCallback cb;
+                    {
+                        std::lock_guard lock(m_cbMu);
+                        cb = m_firstFrameCb;
+                    }
+                    if (cb) cb();
+                }
+            }
+
+            SelfHealPolicy::WatchdogAction act = SelfHealPolicy::WatchdogAction::None;
+            {
+                std::lock_guard lock(m_healMu);
+                act = m_heal.onDecodeResult(totalOut > 0, decodeErr, unixMillisNow());
+            }
+            if (act == SelfHealPolicy::WatchdogAction::FlushAndRequestKey) {
+                logWarn("[Video] GStreamer v4l2slh264dec no-output/error; rebuilding decoder and requesting IDR");
+                m_decoderResets.fetch_add(1);
+                closeHw();
+                {
+                    std::lock_guard rtpLock(m_rtpMu);
+                    m_depack.markLoss();
+                    m_depack265.markLoss();
+                }
+                triggerKeyFrameRequest();
+            } else if (act == SelfHealPolicy::WatchdogAction::RebuildAndRequestKey) {
+                if (linuxCandidateIdx + 1 < linuxCandidates.size() && !m_firstFrameFired.load()) {
+                    logWarn("[Video] GStreamer v4l2slh264dec failed before first frame; advancing to next candidate");
+                    linuxCandidateIdx++;
+                    linuxHwRebuilds = 0;
+                    closeHw();
+                } else if (linuxCandidateIdx + 1 < linuxCandidates.size()) {
+                    linuxHwRebuilds++;
+                    if (linuxHwRebuilds >= 2) {
+                        logWarn("[Video] GStreamer v4l2slh264dec failed repeatedly; advancing to next candidate");
+                        linuxCandidateIdx++;
+                        linuxHwRebuilds = 0;
+                    }
+                    closeHw();
+                } else {
+                    closeHw();
+                }
+                {
+                    std::lock_guard rtpLock(m_rtpMu);
+                    m_depack.markLoss();
+                    m_depack265.markLoss();
+                }
+                triggerKeyFrameRequest();
+            }
+            continue;
+        }
+#endif
 
         const size_t dataLen = item.annexb.size();
         paddedBuf.resize(dataLen + AV_INPUT_BUFFER_PADDING_SIZE);

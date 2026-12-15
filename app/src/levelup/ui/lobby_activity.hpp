@@ -85,6 +85,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     void openControlsGuideModal();
     void checkForUpdatesAsync(bool userInitiated);
     void openUpdateModal(const updater::UpdateManifest& manifest);
+    void openGizletUpdateModal(const updater::UpdateManifest& manifest);
     void refreshOnlineDataAsync(bool notifyResult);
     void refreshUserInfoAsync();
     void syncFavoriteRemoteAsync(const std::string& gameId, bool collect);
@@ -187,6 +188,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     std::atomic<bool> m_updateDownloadBusy{false};
     std::atomic<bool> m_updateCancel{false};
     std::optional<updater::UpdateManifest> m_availableUpdate;
+    std::optional<updater::UpdateManifest> m_gizletAvailableUpdate;
     bool m_updatePromptShown = false;
 
     // 大厅预热测速：无实例、无 flow，纯探测，不消耗云游戏时长。

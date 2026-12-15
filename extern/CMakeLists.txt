@@ -57,6 +57,29 @@ elseif (PLATFORM_DESKTOP OR PLATFORM_ANDROID)
     endif ()
 endif ()
 
+if (PLATFORM_DESKTOP)
+    set(_levelup_resource_borealis "${CMAKE_CURRENT_SOURCE_DIR}/borealis")
+    if (EXISTS "${_levelup_resource_borealis}/library/lib/core/application.cpp")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        set(_levelup_py_exe "${Python3_EXECUTABLE}")
+        if (NOT _levelup_py_exe)
+            set(_levelup_py_exe "python3")
+        endif ()
+        execute_process(
+            COMMAND "${_levelup_py_exe}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/patch_borealis_resource_path.py"
+                    "${_levelup_resource_borealis}"
+            RESULT_VARIABLE _levelup_resource_path_rc
+            OUTPUT_VARIABLE _levelup_resource_path_out
+            ERROR_VARIABLE _levelup_resource_path_err)
+        string(STRIP "${_levelup_resource_path_out}" _levelup_resource_path_out)
+        if (NOT _levelup_resource_path_rc EQUAL 0)
+            message(WARNING "borealis resource path patch failed (rc=${_levelup_resource_path_rc}): ${_levelup_resource_path_err}")
+        else ()
+            message(STATUS "borealis resource path patch: ${_levelup_resource_path_out}")
+        endif ()
+    endif ()
+endif ()
+
 if (PLATFORM_DESKTOP OR PLATFORM_ANDROID)
     set(_levelup_borealis_lib_dir "${CMAKE_CURRENT_SOURCE_DIR}/borealis/library")
     if (EXISTS "${_levelup_borealis_lib_dir}/lib/core/application.cpp")

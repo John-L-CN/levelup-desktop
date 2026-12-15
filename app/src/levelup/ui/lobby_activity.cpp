@@ -717,7 +717,9 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_updateBadgeBox->setFocusable(true);
     m_updateBadgeBox->setVisibility(brls::Visibility::GONE);
     m_updateBadgeBox->registerClickAction([this](brls::View*) {
-        if (m_availableUpdate.has_value()) {
+        if (m_gizletAvailableUpdate.has_value()) {
+            openGizletUpdateModal(*m_gizletAvailableUpdate);
+        } else if (m_availableUpdate.has_value()) {
             openUpdateModal(*m_availableUpdate);
         } else {
             checkForUpdatesAsync(true);
@@ -1684,9 +1686,13 @@ void LevelUpLobbyActivity::updateHeaderUi() {
     }
 
     if (m_updateBadgeBox) {
-        if (m_availableUpdate.has_value()) {
+        const updater::UpdateManifest* pending =
+            m_gizletAvailableUpdate.has_value()
+                ? &*m_gizletAvailableUpdate
+                : (m_availableUpdate.has_value() ? &*m_availableUpdate : nullptr);
+        if (pending != nullptr) {
             if (m_updateBadgeLabel) {
-                m_updateBadgeLabel->setText("更新 v" + m_availableUpdate->version);
+                m_updateBadgeLabel->setText("更新 v" + pending->version);
                 m_updateBadgeLabel->setTextColor(pal.accentText);
             }
             if (m_updateBadgeIcon) {
@@ -3494,20 +3500,26 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         });
     });
 
-#ifdef __SWITCH__
-    const std::string updateHint = m_availableUpdate.has_value()
-                                       ? ("新版本 v" + m_availableUpdate->version)
+#if defined(__SWITCH__) || defined(__linux__)
+    const updater::UpdateManifest* quickPending =
+        m_gizletAvailableUpdate.has_value()
+            ? &*m_gizletAvailableUpdate
+            : (m_availableUpdate.has_value() ? &*m_availableUpdate : nullptr);
+    const std::string updateHint = quickPending != nullptr
+                                       ? ("新版本 v" + quickPending->version)
                                        : (std::string("v") + APP_VERSION);
     addItem(VectorIconKind::Download,
-            m_availableUpdate.has_value() ? pal.accent : pal.inkSecondary,
-            m_availableUpdate.has_value() ? "更新到最新版" : "检查程序更新",
+            quickPending != nullptr ? pal.accent : pal.inkSecondary,
+            quickPending != nullptr ? "更新到最新版" : "检查程序更新",
             updateHint,
             [this, alive, closeMenu]() {
                 closeMenu([this, alive]() {
                     if (!alive->load()) {
                         return;
                     }
-                    if (m_availableUpdate.has_value()) {
+                    if (m_gizletAvailableUpdate.has_value()) {
+                        openGizletUpdateModal(*m_gizletAvailableUpdate);
+                    } else if (m_availableUpdate.has_value()) {
                         openUpdateModal(*m_availableUpdate);
                     } else {
                         checkForUpdatesAsync(true);
@@ -4888,9 +4900,67 @@ void LevelUpLobbyActivity::refreshOnlineDataAsync(bool notifyResult) {
 
 void LevelUpLobbyActivity::checkForUpdatesAsync(bool userInitiated) {
 #ifndef __SWITCH__
-    if (userInitiated) {
-        brls::Application::notify("桌面端暂不支持在线自更新，请前往 GitHub Release 下载新版");
+    if (!updater::isGizletRuntime()) {
+        if (userInitiated) {
+            brls::Application::notify("当前平台请通过 GitHub Release 更新；R36S / Gizlet 版本支持应用内在线更新");
+        }
+        return;
     }
+    if (m_updateCheckBusy.exchange(true)) {
+        if (userInitiated) {
+            brls::Application::notify("正在检查更新，请稍候...");
+        }
+        return;
+    }
+    if (m_updateCheckThread.joinable()) {
+        m_updateCheckThread.join();
+    }
+    if (userInitiated) {
+        brls::Application::notify("正在通过 GitHub 国内镜像检查 R36S 更新...");
+    }
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    const std::string dataDir = m_store.rootDir();
+    m_updateCheckThread = std::thread([this, alive, dataDir, userInitiated]() {
+        updater::UpdateManifest manifest;
+        bool hasUpdate = false;
+        std::string err;
+        const bool ok =
+            updater::checkGizletUpdate(APP_VERSION, manifest, hasUpdate, &err, dataDir, &m_updateCancel);
+        brls::sync([this, alive, ok, hasUpdate, manifest = std::move(manifest), err, userInitiated]() {
+            m_updateCheckBusy.store(false);
+            if (!alive->load()) {
+                return;
+            }
+            if (!ok) {
+                if (userInitiated) {
+                    brls::Application::notify("检查 R36S 更新失败：" + err);
+                }
+                return;
+            }
+            if (!hasUpdate) {
+                m_gizletAvailableUpdate.reset();
+                updateHeaderUi();
+                if (userInitiated) {
+                    brls::Application::notify(std::string("当前已是最新版本 (v") + APP_VERSION + ")");
+                }
+                return;
+            }
+            m_gizletAvailableUpdate = manifest;
+            updateHeaderUi();
+            if (userInitiated) {
+                openGizletUpdateModal(*m_gizletAvailableUpdate);
+                return;
+            }
+            if (manifest.version != m_cfg.ignoredUpdateVersion && !m_updatePromptShown) {
+                m_updatePromptShown = true;
+                if (isForegroundActivity()) {
+                    openGizletUpdateModal(*m_gizletAvailableUpdate);
+                } else {
+                    brls::Application::notify("发现新版本 v" + manifest.version + "，可点击顶栏角标更新");
+                }
+            }
+        });
+    });
     return;
 #endif
     if (m_updateCheckBusy.exchange(true)) {
@@ -5410,6 +5480,341 @@ void LevelUpLobbyActivity::openUpdateModal(const updater::UpdateManifest& manife
     });
     primaryBtn->registerClickAction([startDownload](brls::View*) {
         startDownload();
+        return true;
+    });
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [closeModal](brls::View*) {
+            closeModal();
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(new TranslucentModalActivity(backdrop),
+                                    brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(primaryBtn);
+}
+
+void LevelUpLobbyActivity::openGizletUpdateModal(const updater::UpdateManifest& manifest) {
+    const bool isDarkSnapshot = m_isDarkTheme;
+    const LobbyPalette& pal = currentLobbyPalette(isDarkSnapshot);
+
+    auto formatMiB = [](uint64_t bytes) -> std::string {
+        char buf[32];
+        const double mib = static_cast<double>(bytes) / (1024.0 * 1024.0);
+        std::snprintf(buf, sizeof(buf), "%.1f MB", mib);
+        return std::string(buf);
+    };
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    const float cw =
+        brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(std::min(600.0f, cw * 0.94f));
+    panel->setHeight(std::min(560.0f, ch * 0.92f));
+    panel->setPadding(24.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* titleLbl = new brls::Label();
+    titleLbl->setText("发现 R36S 新版本 v" + manifest.version);
+    titleLbl->setFontSize(22.0f);
+    titleLbl->setTextColor(pal.inkPrimary);
+    titleLbl->setMarginBottom(8.0f);
+    panel->addView(titleLbl);
+
+    auto* metaLbl = new brls::Label();
+    metaLbl->setText("v" + std::string(APP_VERSION) + " -> v" + manifest.version +
+                     " · 更新包 " + formatMiB(manifest.size) + " · GitHub 镜像 " +
+                     std::to_string(manifest.mirrors.size()) + " 个");
+    metaLbl->setFontSize(13.5f);
+    metaLbl->setTextColor(pal.accentText);
+    metaLbl->setSingleLine(false);
+    metaLbl->setMarginBottom(10.0f);
+    panel->addView(metaLbl);
+
+    auto* infoCard = new StyledSurfaceBox(brls::Axis::COLUMN);
+    infoCard->setGrow(1.0f);
+    infoCard->setPadding(14.0f, 16.0f, 14.0f, 16.0f);
+    infoCard->setMarginBottom(12.0f);
+    infoCard->setSurfaceRadius(14.0f);
+    infoCard->setSurfaceColors(pal.modalSurface, pal.hairline);
+    infoCard->setSurfaceBorderWidth(1.0f);
+
+    auto* notesScroll = new AppleScrollingFrame(isDarkSnapshot);
+    notesScroll->setGrow(1.0f);
+    notesScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    notesScroll->setEdgeFade(true, pal.modalSurface);
+    auto* notesLbl = new brls::Label();
+    notesLbl->setText(manifest.changelog.empty() ? std::string("稳定性改进与 R36S 专项优化。")
+                                                 : manifest.changelog);
+    notesLbl->setFontSize(14.5f);
+    notesLbl->setSingleLine(false);
+    notesLbl->setTextColor(pal.inkPrimary);
+    notesScroll->setContentView(notesLbl);
+    infoCard->addView(notesScroll);
+
+    auto* noteLbl = new brls::Label();
+    noteLbl->setText("下载走 GitHub 国内代理镜像并校验 SHA-256；校验通过后交给 Gizlet 商店更新（屏幕会要求确认）。");
+    noteLbl->setFontSize(12.0f);
+    noteLbl->setSingleLine(false);
+    noteLbl->setTextColor(pal.inkTertiary);
+    noteLbl->setMarginTop(8.0f);
+    infoCard->addView(noteLbl);
+    panel->addView(infoCard);
+
+    auto* progressBox = new StyledSurfaceBox(brls::Axis::COLUMN);
+    progressBox->setPadding(12.0f, 16.0f, 12.0f, 16.0f);
+    progressBox->setMarginBottom(12.0f);
+    progressBox->setSurfaceRadius(12.0f);
+    progressBox->setSurfaceColors(pal.modalSurface, pal.hairline);
+    progressBox->setSurfaceBorderWidth(1.0f);
+    progressBox->setVisibility(brls::Visibility::GONE);
+
+    auto* stageLbl = new brls::Label();
+    stageLbl->setText("准备下载更新包...");
+    stageLbl->setFontSize(13.5f);
+    stageLbl->setSingleLine(true);
+    stageLbl->setTextColor(pal.inkPrimary);
+    stageLbl->setMarginBottom(8.0f);
+    progressBox->addView(stageLbl);
+
+    auto* progressBar = new UpdateProgressBar();
+    progressBar->setColors(pal.hairline, pal.accent);
+    progressBar->setMarginBottom(8.0f);
+    progressBox->addView(progressBar);
+
+    auto* statsLbl = new brls::Label();
+    statsLbl->setText("0.0 MB / 0.0 MB");
+    statsLbl->setFontSize(12.5f);
+    statsLbl->setSingleLine(true);
+    statsLbl->setTextColor(pal.inkSecondary);
+    progressBox->addView(statsLbl);
+    panel->addView(progressBox);
+
+    auto* statusLbl = new brls::Label();
+    statusLbl->setFontSize(13.5f);
+    statusLbl->setSingleLine(false);
+    statusLbl->setMarginBottom(10.0f);
+    statusLbl->setVisibility(brls::Visibility::GONE);
+    panel->addView(statusLbl);
+
+    auto* btnRow = new brls::Box(brls::Axis::ROW);
+    btnRow->setJustifyContent(brls::JustifyContent::FLEX_END);
+    auto* laterBtn = new ApplePillButton("暂不更新", AppleButtonTone::Secondary, pal, 44.0f, 12.0f);
+    laterBtn->setMinWidth(124.0f);
+    laterBtn->setMarginRight(10.0f);
+    auto* primaryBtn = new ApplePillButton("立即更新", AppleButtonTone::Primary, pal, 44.0f, 12.0f);
+    primaryBtn->setMinWidth(170.0f);
+    btnRow->addView(laterBtn);
+    btnRow->addView(primaryBtn);
+    panel->addView(btnRow);
+
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    auto modalOpen = std::make_shared<std::atomic<bool>>(true);
+
+    auto closeModal = [this, modalOpen]() {
+        m_updateCancel.store(true);
+        if (modalOpen->exchange(false)) {
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+
+    auto startUpdate = [this,
+                        alive,
+                        modalOpen,
+                        manifest,
+                        isDarkSnapshot,
+                        formatMiB,
+                        progressBox,
+                        stageLbl,
+                        progressBar,
+                        statsLbl,
+                        statusLbl,
+                        laterBtn,
+                        primaryBtn]() {
+        if (m_updateDownloadBusy.load()) {
+            return;
+        }
+        m_updateCancel.store(true);
+        if (m_updateDownloadThread.joinable()) {
+            m_updateDownloadThread.join();
+        }
+        m_updateCancel.store(false);
+        m_updateDownloadBusy.store(true);
+
+        progressBox->setVisibility(brls::Visibility::VISIBLE);
+        progressBar->setProgress(0.0f);
+        statusLbl->setVisibility(brls::Visibility::GONE);
+        stageLbl->setText("正在连接 GitHub 国内镜像...");
+        stageLbl->setTextColor(pal.inkPrimary);
+        statsLbl->setText("准备下载 " + manifest.filename);
+        primaryBtn->setVisibility(brls::Visibility::GONE);
+        laterBtn->setText("取消下载");
+        laterBtn->setEnabled(true);
+        brls::Application::giveFocus(laterBtn);
+
+        const std::string dataDir = m_store.rootDir();
+        m_updateDownloadThread = std::thread([this,
+                                              alive,
+                                              modalOpen,
+                                              manifest,
+                                              dataDir,
+                                              isDarkSnapshot,
+                                              formatMiB,
+                                              stageLbl,
+                                              progressBar,
+                                              statsLbl,
+                                              statusLbl,
+                                              laterBtn,
+                                              primaryBtn]() {
+            auto onProgress = [alive,
+                               modalOpen,
+                               formatMiB,
+                               stageLbl,
+                               progressBar,
+                               statsLbl](const updater::DownloadProgress& prog) {
+                brls::sync([alive, modalOpen, prog, formatMiB, stageLbl, progressBar, statsLbl]() {
+                    if (!alive->load() || !modalOpen->load()) {
+                        return;
+                    }
+                    const std::string prefix = "节点 " + std::to_string(prog.mirrorIndex + 1) + "/" +
+                                               std::to_string(std::max<size_t>(1, prog.mirrorCount)) +
+                                               "：" + prog.mirrorName;
+                    if (prog.stage == "connecting") {
+                        stageLbl->setText(prefix + "（连接中）");
+                        progressBar->setProgress(0.0f);
+                        statsLbl->setText("正在请求更新包...");
+                    } else if (prog.stage == "failover") {
+                        stageLbl->setText("当前节点不可用，切换至 " + prefix);
+                        progressBar->setProgress(0.0f);
+                        statsLbl->setText("等待备用节点响应...");
+                    } else if (prog.stage == "verifying") {
+                        stageLbl->setText("下载完成，正在校验 SHA-256 与 .gzl 结构...");
+                        progressBar->setProgress(1.0f);
+                        statsLbl->setText("请勿退出程序");
+                    } else {
+                        stageLbl->setText(prefix);
+                        if (prog.totalBytes > 0) {
+                            const float ratio = static_cast<float>(prog.downloadedBytes) /
+                                                static_cast<float>(prog.totalBytes);
+                            progressBar->setProgress(ratio);
+                            const int pct = static_cast<int>(std::lround(std::clamp(ratio, 0.0f, 1.0f) * 100.0f));
+                            statsLbl->setText(formatMiB(prog.downloadedBytes) + " / " +
+                                              formatMiB(prog.totalBytes) + " (" + std::to_string(pct) + "%)");
+                        } else {
+                            statsLbl->setText(formatMiB(prog.downloadedBytes));
+                        }
+                    }
+                });
+            };
+
+            std::string packagePath;
+            std::string err;
+            const bool ok = updater::downloadGizletUpdate(
+                manifest, onProgress, &m_updateCancel, packagePath, &err, dataDir);
+            if (!ok) {
+                brls::sync([this, alive, modalOpen, isDarkSnapshot, err, stageLbl, statsLbl, statusLbl, laterBtn, primaryBtn]() {
+                    m_updateDownloadBusy.store(false);
+                    if (!alive->load() || !modalOpen->load()) {
+                        return;
+                    }
+                    const LobbyPalette& p = currentLobbyPalette(isDarkSnapshot);
+                    stageLbl->setText("下载或校验失败");
+                    stageLbl->setTextColor(p.dangerText);
+                    statsLbl->setText("原有版本不受影响");
+                    statusLbl->setText("错误：" + err);
+                    statusLbl->setTextColor(p.dangerText);
+                    statusLbl->setVisibility(brls::Visibility::VISIBLE);
+                    primaryBtn->setText("重试");
+                    primaryBtn->setVisibility(brls::Visibility::VISIBLE);
+                    laterBtn->setText("关闭");
+                    brls::Application::giveFocus(primaryBtn);
+                });
+                return;
+            }
+
+            brls::sync([alive, modalOpen, stageLbl, statsLbl]() {
+                if (!alive->load() || !modalOpen->load()) {
+                    return;
+                }
+                stageLbl->setText("校验通过，等待 Gizlet 商店确认安装...");
+                statsLbl->setText("请在屏幕提示中按方向键与 A 确认；B 可取消");
+            });
+
+            std::string cliOut;
+            const int rc = updater::requestGizletStoreUpgrade(&cliOut);
+
+            brls::sync([this,
+                        alive,
+                        modalOpen,
+                        packagePath,
+                        cliOut,
+                        rc,
+                        isDarkSnapshot,
+                        stageLbl,
+                        progressBar,
+                        statsLbl,
+                        statusLbl,
+                        laterBtn,
+                        primaryBtn]() {
+                m_updateDownloadBusy.store(false);
+                if (!alive->load() || !modalOpen->load()) {
+                    return;
+                }
+                const LobbyPalette& p = currentLobbyPalette(isDarkSnapshot);
+                progressBar->setProgress(1.0f);
+                stageLbl->setText("更新包已下载并通过 SHA-256 校验");
+                stageLbl->setTextColor(p.successText);
+                statsLbl->setText("已保存至：" + packagePath);
+                if (rc == 0) {
+                    statusLbl->setText("已提交到 Gizlet 商店更新队列，请按屏幕提示确认安装；"
+                                       "安装完成后请从启动器重新打开 LevelUP。");
+                    statusLbl->setTextColor(p.successText);
+                } else if (rc == 75) {
+                    statusLbl->setText("更新请求已提交。返回启动器后会弹出确认框，确认后完成安装；"
+                                       "已校验的更新包也保留在上述路径。");
+                    statusLbl->setTextColor(p.successText);
+                } else {
+                    std::string hint = "当前未能自动交给 Gizlet 商店安装（" +
+                                       (cliOut.empty() ? std::string("gizlet 不可用") : cliOut) + "）。";
+                    hint += "请通过 Gizlet 远程连接（Settings → Remote Connection）上传更新包，"
+                            "或在 SSH 中执行：gizlet install " + packagePath;
+                    statusLbl->setText(hint);
+                    statusLbl->setTextColor(p.accentText);
+                }
+                statusLbl->setVisibility(brls::Visibility::VISIBLE);
+                primaryBtn->setVisibility(brls::Visibility::GONE);
+                laterBtn->setText("关闭");
+                laterBtn->setEnabled(true);
+                brls::Application::giveFocus(laterBtn);
+            });
+        });
+    };
+
+    laterBtn->registerClickAction([closeModal, startUpdate](brls::View*) {
+        closeModal();
+        return true;
+    });
+    primaryBtn->registerClickAction([startUpdate](brls::View*) {
+        startUpdate();
         return true;
     });
 

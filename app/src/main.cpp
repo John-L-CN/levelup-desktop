@@ -30,6 +30,9 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #include <exception>
 
 #include <borealis.hpp>
+#ifndef __SWITCH__
+#include <borealis/core/assets.hpp>
+#endif
 #include <string>
 
 #include "add_host_tab.hpp"
@@ -269,6 +272,9 @@ int main(int argc, char* argv[]) {
     brls::Application::createWindow("LevelUp-NX");
 #else
     brls::Application::createWindow("LevelUp");
+#endif
+#ifndef __SWITCH__
+    brls::Logger::info("[BOOT] resources={}", brls::getResourcesPath());
 #endif
     levelup::ui::syncSystemDarkTheme();
     brls::Logger::info("[BOOT] 5. createWindow ok");

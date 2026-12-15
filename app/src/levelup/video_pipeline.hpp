@@ -25,6 +25,8 @@ enum class VideoCodec {
 enum class LinuxDecoderKind {
     NamedWrapper,
     HwDevice,
+    /// GStreamer `v4l2slh264dec` stateless V4L2 decoder (R36S / Hantro).
+    GStreamerH264,
     Software,
 };
 
@@ -47,6 +49,9 @@ struct LinuxDecoderProbeOptions {
     bool isArm = false;
     bool hwDecodeEnabled = true;
     bool hasTegraNvdecNode = false;
+    /// True when a V4L2 video node exists on a non-Tegra ARM device (e.g. R36S
+    /// Hantro /dev/video1); enables the GStreamer stateless H.264 candidate.
+    bool hasV4l2StatelessH264 = false;
     std::string forcedDecoder;
     int v4l2Override = -1; // -1=auto, 0=off, 1=on
 };
