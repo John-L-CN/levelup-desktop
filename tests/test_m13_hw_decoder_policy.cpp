@@ -247,24 +247,20 @@ int main() {
 #if defined(__linux__) && defined(LEVELUP_TEST_DYNAMIC_GSTREAMER)
     // 13. Dynamic GStreamer symbol resolution must succeed against real shared
     // libraries on Linux without failing on nonexistent symbols such as
-    // gst_app_src_set_do_timestamp.
+    // gst_app_src_set_do_timestamp, and missing host libraries must fail safely
+    // without crashing on dlerror().
     {
-        void* hCore = dlopen("libgstreamer-1.0.so.0", RTLD_LAZY);
-        void* hApp = dlopen("libgstapp-1.0.so.0", RTLD_LAZY);
-        void* hGlib = dlopen("libglib-2.0.so.0", RTLD_LAZY);
-        const bool hasHostGst = (hCore != nullptr && hApp != nullptr && hGlib != nullptr);
-        if (hCore) dlclose(hCore);
-        if (hApp) dlclose(hApp);
-        if (hGlib) dlclose(hGlib);
-
         std::string gstErr;
         const bool ok = GstH264Decoder::probeAvailability(&gstErr);
+        assert(gstErr.find("missing GStreamer symbol") == std::string::npos);
         if (!ok) {
             std::cerr << "GstH264Decoder::probeAvailability failed: " << gstErr << "\n";
-        }
-        assert(gstErr.find("missing GStreamer symbol") == std::string::npos);
-        if (hasHostGst) {
-            assert(ok);
+            assert(!gstErr.empty());
+            void* hCore = dlopen("libgstreamer-1.0.so.0", RTLD_LAZY);
+            void* hApp = dlopen("libgstapp-1.0.so.0", RTLD_LAZY);
+            void* hGlib = dlopen("libglib-2.0.so.0", RTLD_LAZY);
+            const bool hasAllHostGst = (hCore != nullptr && hApp != nullptr && hGlib != nullptr);
+            assert(!hasAllHostGst);
         }
     }
 #endif
