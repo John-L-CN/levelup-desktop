@@ -248,19 +248,26 @@ bool GstApi::ensureLoaded() {
     loaded = true;
     ensureGizletGstEnvironment();
 
-    core = dlopen("libgstreamer-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    auto dlopenChecked = [&](const char* soname) -> void* {
+        (void)dlerror();
+        void* handle = dlopen(soname, RTLD_NOW | RTLD_GLOBAL);
+        if (handle == nullptr) {
+            const char* err = dlerror();
+            loadError = std::string(soname) + ": " + (err ? err : "not found");
+        }
+        return handle;
+    };
+
+    core = dlopenChecked("libgstreamer-1.0.so.0");
     if (core == nullptr) {
-        loadError = std::string("libgstreamer-1.0.so.0: ") + (dlerror() ? dlerror() : "not found");
         return false;
     }
-    app = dlopen("libgstapp-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    app = dlopenChecked("libgstapp-1.0.so.0");
     if (app == nullptr) {
-        loadError = std::string("libgstapp-1.0.so.0: ") + (dlerror() ? dlerror() : "not found");
         return false;
     }
-    glib = dlopen("libglib-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    glib = dlopenChecked("libglib-2.0.so.0");
     if (glib == nullptr) {
-        loadError = std::string("libglib-2.0.so.0: ") + (dlerror() ? dlerror() : "not found");
         return false;
     }
 

@@ -140,7 +140,7 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
 #### v0.5.3（2026-12-15，**R36S / Gizlet 硬解符号修复版**）
 
 - **修复 R36S 硬解初始化误判跳过问题**：删除 `GstH264Decoder` 动态加载检查里并不存在的 `gst_app_src_set_do_timestamp` 符号查找（此前该 `dlsym` 报错 `missing GStreamer symbol: gst_app_src_set_do_timestamp`，导致 `v4l2slh264dec` 尚未打开即回退 `软解 4T`；而 `appsrc` 的 `do-timestamp=true` 属性本就已在 `gst_parse_launch` 管线描述中启用）。同时清理另外两个未使用的强依赖符号（`gst_structure_get_name`、`gst_deinit`），并在找不到 `gst_buffer_unref` / `gst_sample_unref` 符号时回退到 `gst_mini_object_unref`。
-- **补全管线异步错误与主机动态加载回归测试**：`GstH264Decoder::pullFrame()` 拉不到样本时会立即排空 `GstBus` 错误并输出具体报错及触发回退，不再静默超时；`test_m13_hw_decoder_policy`（`./scripts/dev.sh test`）现会在宿主机上实测 `GstH264Decoder::probeAvailability()` 校验全部 `dlsym` 符号真实存在。
+- **补全管线异步错误与主机动态加载回归测试**：`GstH264Decoder::pullFrame()` 拉不到样本时会立即排空 `GstBus` 错误并输出具体报错及触发回退，不再静默超时；修复缺失 GStreamer 共享库时双重调用 `dlerror()` 传入空指针导致崩溃的问题；`test_m13_hw_decoder_policy`（`./scripts/dev.sh test`）现会在宿主机上实测 `GstH264Decoder::probeAvailability()` 校验全部 `dlsym` 符号真实存在。
 
 #### v0.5.2（2026-12-15，**R36S / Gizlet 修复版**）
 
