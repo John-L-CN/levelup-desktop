@@ -32,7 +32,7 @@ def extract_changelog(tag: str) -> str:
     if not readme.is_file():
         return f"LevelUP {tag}"
     text = readme.read_text(encoding="utf-8")
-    pattern = re.compile(rf"^####\s+{re.escape(tag)}\b[^\n]*\n(.*?)(?=^####\s+v|\Z)", re.M | re.S)
+    pattern = re.compile(rf"^####\s+{re.escape(tag)}\b[^\n]*\n(.*?)(?=^####\s|\Z)", re.M | re.S)
     match = pattern.search(text)
     if not match:
         return f"LevelUP {tag}"

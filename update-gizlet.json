@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.3",
-  "tag": "v0.5.3",
-  "filename": "io.github.levelup.levelup-0.5.3-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72874731,
-  "sha256": "1c610bd02dc2c12ce31fc317af129eb7b4a9d35f4b0d5ecc835bf9ea2c709165",
-  "published_at": "2026-12-15T14:07:33Z",
-  "changelog": "- 修复 R36S 硬解初始化误判跳过问题：删除 GstH264Decoder 动态加载检查里并不存在的 gst_app_src_set_do_timestamp 符号查找（此前该 dlsym 报错 missing GStreamer symbol: gst_app_src_set_do_timestamp，导致 v4l2slh264dec 尚未打开即回退 软解 4T；而 appsrc 的 do-timestamp=true 属性本就已在 gst_parse_launch 管线描述中启用）。同时清理另外两个未使用的强依赖符号（gst_structure_get_name、gst_deinit），并在找不到 gst_buffer_unref / gst_sample_unref 符号时回退到 gst_mini_object_unref。\n- 补全管线异步错误与主机动态加载回归测试：GstH264Decoder::pullFrame() 拉不到样本时会立即排空 GstBus 错误并输出具体报错及触发回退，不再静默超时；修复缺失 GStreamer 共享库时双重调用 dlerror() 传入空指针导致崩溃的问题；test_m13_hw_decoder_policy（./scripts/dev.sh test）现会在宿主机上实测 GstH264Decoder::probeAvailability() 校验全部 dlsym 符号真实存在。",
+  "version": "0.5.4",
+  "tag": "v0.5.4",
+  "filename": "io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72874723,
+  "sha256": "68731dbfa5d5be886505afbbb875e4610547b39f1c87292330208dba55a9a3bc",
+  "published_at": "2026-12-15T16:16:32Z",
+  "changelog": "- 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 | 文本。\n- 重写 PrivacyPolicy.md 为中英双语 LevelUP 专用隐私政策，说明扫码登录凭据、随机设备标识、串流输入、更新镜像请求、本地缓存与诊断日志的处理及删除方式。\n- 新增 AGENTS.md 并移出 .gitignore，补充本地开发、R36S / Runtime 1 打包、Store 页面 Markdown 规范和隐私维护说明。\n- 商店介绍页与 README 增加隐私政策入口。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.3/io.github.levelup.levelup-0.5.3-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874731
+      "download_size": 72874723
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.3/io.github.levelup.levelup-0.5.3-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874731
+      "download_size": 72874723
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.3/io.github.levelup.levelup-0.5.3-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874731
+      "download_size": 72874723
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.3/io.github.levelup.levelup-0.5.3-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874731
+      "download_size": 72874723
     }
   ]
 }

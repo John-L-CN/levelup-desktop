@@ -55,11 +55,14 @@ class PublishUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             readme = Path(tmp) / "README.md"
             readme.write_text(
-                "#### v0.3.4（2026-11-28）\n\n- **UI 重构**：更快\n- 省电优化\n\n#### v0.3.3\n- old\n",
+                "#### v0.3.4（2026-11-28）\n\n- **UI 重构**：更快\n- 省电优化\n\n"
+                "#### 待发布（unreleased）\n\n- 未发布内容\n\n"
+                "#### v0.3.3\n- old\n",
                 encoding="utf-8",
             )
             notes = extract_readme_changelog(readme, "v0.3.4")
             self.assertIn("UI 重构：更快", notes)
+            self.assertNotIn("未发布内容", notes)
             self.assertNotIn("old", notes)
 
 
