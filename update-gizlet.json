@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.1",
-  "tag": "v0.5.1",
-  "filename": "io.github.levelup.levelup-0.5.1-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72866657,
-  "sha256": "e08cf67b741e8f0fba55aa9ab6b86721c21e74583122fa4b94cc2c5416260281",
-  "published_at": "2026-12-15T12:13:17Z",
-  "changelog": "- 启动器补齐 Gizlet Runtime 环境：静态 bin/launcher 现在与 gizlet-run 一致地导出\nGIZLET_FONT_DIR、EGL/GLES/GBM/Vulkan 驱动目录、ALSA 配置、GStreamer 插件与注册表、GIO 模块目录，\n并为应用 UID 准备可用的 XDG_RUNTIME_DIR；修复本地安装后 SDL 创建窗口报\nEGL not initialized 闪退的问题，GStreamer 也能找到 Runtime 1 的插件。\n- 大厅拼音搜索支持别名：人中之龙 与 如龙（以及最终幻想/太空战士、生化危机/恶灵古堡等常见叫法）\n互相建立搜索别名，输入 rulong、rl 或 如龙 都能命中 人中之龙 6。\n- 搜索键盘不再逐字母刷新大厅：只在确认输入后应用搜索并重建网格，去掉每个字母都触发的通知，\n修复 R36S 上每敲一个字母全屏蓝底闪烁的问题。\n- HUD 恢复解码方式显示：解码 字段改为 硬解 V4L2SL / 软解 4T + 耗时，按 640px 宽度自动缩小字号，\n不再溢出；暂停菜单和日志仍保留后端信息。\n- 硬解与性能：v4l2slh264dec 优先使用直接 NV12 输出，videoconvert 仅作回退，减少一次 CPU 转换；\nGStreamer 启动失败时记录具体原因并回退软解。打包不再重复携带 Runtime 1 的 GLib/GIO/PCRE2/FFI 等基础库，\n避免旧版 Ubuntu libpcre2-8 覆盖 Runtime 的 GStreamer 依赖。音频增加 30ms 抖动缓冲释放延迟、\n积压时裁剪而不是整段清空、SDL 缓冲提高到 2048 帧，降低声音卡顿和爆音。\n- Gizlet 手柄映射：同时匹配 Gizlet OS 的设备名 r36s_Gamepad，按真实 GUID 注册 a:b1,b:b0\n的标签映射，修复系统内 ABXY 正常、串流游戏里只有 A/B 互换而 X/Y 正常的问题。",
+  "version": "0.5.2",
+  "tag": "v0.5.2",
+  "filename": "io.github.levelup.levelup-0.5.2-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72874416,
+  "sha256": "75b7a541967e3be4c8757eb2e023e171a74cf36b3af36ad854cb3566b1755f88",
+  "published_at": "2026-12-15T13:19:02Z",
+  "changelog": "- Gizlet 手柄按键错乱修复：scripts/patch_borealis_r36s_gamepad.py（V2）把 dArkOS 的\nGO-Super Gamepad（back:b12,start:b13,dpup:b8..dpright:b11）与 Gizlet OS 的\nr36s_Gamepad 区分开：r36s_Gamepad 优先读取 SDL_GameControllerMappingForDeviceIndex\n并只交换 a:b0 与 b:b1，找不到系统映射时再回退到 Gizlet 标准 evdev 键位\n（back:b8,start:b9,dpup:b13..dpright:b16），彻底解决左十字键变成 +、Select/Start 变成上下键的问题。\n- GStreamer V4L2SL 硬解真正启用：修复 gst_element_set_state(..., PLAYING) 返回值判断反转\n（0 = GST_STATE_CHANGE_FAILURE，1/2/3 均表示成功而非失败）导致每次都直接退回 软解 4T 的问题；\n补齐 GstBus 错误解析、基于 GstVideoMeta 的跨距对齐解包，并在首帧前对直出 NV12 失败自动切换至\nvideoconvert 回退管线。\n- 音频防卡顿与低 CPU 占用：修复 AudioPlayer 喂料线程在等待乱序/释放窗口时 jitter.size() > 0\n导致条件变量 0µs 忙等占满一核 CPU 的问题（新增 JitterBuffer::nextWaitMs() 精确睡眠）；去掉对已到达包\n叠加 30ms 释放延迟的 RTT 放大效应，将积压裁剪改为幂等的 requestTrimTo() 防止连续扣多帧清空缓冲；\nSDL 音频块回调调回 1024 帧（21.3ms）并在 DesktopAudioMixer 增加 60ms 预缓冲（欠载后平滑淡出/淡入重蓄水），\n显著抑制高 RTT 抖动与软解 CPU 波动下的卡顿和爆音。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.1/io.github.levelup.levelup-0.5.1-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.2/io.github.levelup.levelup-0.5.2-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72866657
+      "download_size": 72874416
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.1/io.github.levelup.levelup-0.5.1-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.2/io.github.levelup.levelup-0.5.2-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72866657
+      "download_size": 72874416
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.1/io.github.levelup.levelup-0.5.1-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.2/io.github.levelup.levelup-0.5.2-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72866657
+      "download_size": 72874416
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.1/io.github.levelup.levelup-0.5.1-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.2/io.github.levelup.levelup-0.5.2-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72866657
+      "download_size": 72874416
     }
   ]
 }
