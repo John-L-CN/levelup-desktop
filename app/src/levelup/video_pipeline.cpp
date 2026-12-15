@@ -843,7 +843,9 @@ void VideoPipeline::decodeLoop() {
     LinuxDecoderCandidate activeLinuxCand{};
     bool linuxRuntimeFallbackNeeded = false;
     int linuxHwRebuilds = 0;
+    bool gstDirectNv12Failed = false;
     std::unique_ptr<GstH264Decoder> gstDecoder;
+    std::vector<uint8_t> gstNv12Scratch;
 #elif defined(PLATFORM_ANDROID)
     bool androidMediaCodecFailed = false;
     bool androidMediaCodecNoLowDelay = false;
@@ -936,6 +938,7 @@ void VideoPipeline::decodeLoop() {
         linuxCandidateIdx = 0;
         linuxRuntimeFallbackNeeded = false;
         linuxHwRebuilds = 0;
+        gstDirectNv12Failed = false;
     };
 #endif
 
@@ -952,17 +955,19 @@ void VideoPipeline::decodeLoop() {
                 }
                 auto decoder = std::make_unique<GstH264Decoder>();
                 std::string gstErr;
-                if (!decoder->open(w, h, &gstErr)) {
+                if (!decoder->open(w, h, &gstErr, !gstDirectNv12Failed)) {
                     logWarn("[Video] GStreamer v4l2slh264dec unavailable: " + gstErr);
                     return false;
                 }
+                const bool direct = decoder->usingDirectNv12();
                 gstDecoder = std::move(decoder);
                 activeLinuxCand = cand;
                 m_width.store(w);
                 m_height.store(h);
                 setActiveDecoderInfo(true, "V4L2SL(Gst)");
-                logInfo("[Video] Linux hardware decoder active: V4L2SL "
-                        "(GStreamer v4l2slh264dec, stateless H.264 /dev/video, NV12)");
+                logInfo(std::string("[Video] Linux hardware decoder active: V4L2SL ") +
+                        (direct ? "(GStreamer v4l2slh264dec, direct NV12 /dev/video)"
+                                : "(GStreamer v4l2slh264dec, videoconvert NV12 fallback)"));
                 logInfo("[Video] H.264 decoder opened " + std::to_string(w) + "x" + std::to_string(h));
                 return true;
             }
@@ -1319,11 +1324,19 @@ void VideoPipeline::decodeLoop() {
             }
         }
 #endif
+#if defined(__linux__) && defined(PLATFORM_DESKTOP)
+        if ((codecCtx || gstDecoder) && hasSps && !curSps.empty() && sps != curSps) {
+            logInfo("[NVDEC] SPS changed; reopening decoder");
+            curSps = sps;
+            closeCodec();
+        }
+#else
         if (codecCtx && hasSps && !curSps.empty() && sps != curSps) {
             logInfo("[NVDEC] SPS changed; reopening decoder");
             curSps = sps;
             closeCodec();
         }
+#endif
 
 #if defined(__linux__) && defined(PLATFORM_DESKTOP)
         if (!codecCtx && !gstDecoder) {
@@ -1379,10 +1392,16 @@ void VideoPipeline::decodeLoop() {
                 for (;;) {
                     int fw = 0;
                     int fh = 0;
-                    std::vector<uint8_t> nv12;
-                    const uint64_t waitMs =
-                        (m_decodedFrames.load(std::memory_order_relaxed) == 0) ? 120 : 0;
-                    const auto pull = gstDecoder->pullFrame(fw, fh, nv12, waitMs, &gstErr);
+                    uint64_t waitMs = 0;
+                    if (totalOut == 0) {
+                        if (m_decodedFrames.load(std::memory_order_relaxed) == 0) {
+                            waitMs = 120;
+                        } else {
+                            std::lock_guard qLock(m_queueMu);
+                            waitMs = m_frameQueue.empty() ? 12 : 0;
+                        }
+                    }
+                    const auto pull = gstDecoder->pullFrame(fw, fh, gstNv12Scratch, waitMs, &gstErr);
                     if (pull == GstH264Decoder::PullResult::Empty) {
                         break;
                     }
@@ -1403,8 +1422,9 @@ void VideoPipeline::decodeLoop() {
                         decodeErr = true;
                         break;
                     }
-                    const uint8_t* ySrc = nv12.data();
-                    const uint8_t* uvSrc = nv12.data() + static_cast<size_t>(fw) * static_cast<size_t>(fh);
+                    const uint8_t* ySrc = gstNv12Scratch.data();
+                    const uint8_t* uvSrc =
+                        gstNv12Scratch.data() + static_cast<size_t>(fw) * static_cast<size_t>(fh);
                     for (int row = 0; row < fh; ++row) {
                         std::memcpy(frame->data[0] + static_cast<size_t>(row) * frame->linesize[0],
                                     ySrc + static_cast<size_t>(row) * fw,
@@ -1427,6 +1447,23 @@ void VideoPipeline::decodeLoop() {
 
             if (decodeErr) {
                 m_decodeErrors.fetch_add(1);
+                if (!m_firstFrameFired.load() && gstDecoder->usingDirectNv12() && !gstDirectNv12Failed) {
+                    logWarn("[Video] GStreamer direct NV12 failed before first frame; "
+                            "retrying with videoconvert fallback");
+                    gstDirectNv12Failed = true;
+                    {
+                        std::lock_guard lock(m_healMu);
+                        m_heal.enterNeedKey(unixMillisNow());
+                    }
+                    closeHw();
+                    {
+                        std::lock_guard rtpLock(m_rtpMu);
+                        m_depack.markLoss();
+                        m_depack265.markLoss();
+                    }
+                    triggerKeyFrameRequest();
+                    continue;
+                }
             } else if (totalOut == 0) {
                 m_noOutputFrames.fetch_add(1);
             } else {
@@ -1464,7 +1501,12 @@ void VideoPipeline::decodeLoop() {
                 }
                 triggerKeyFrameRequest();
             } else if (act == SelfHealPolicy::WatchdogAction::RebuildAndRequestKey) {
-                if (linuxCandidateIdx + 1 < linuxCandidates.size() && !m_firstFrameFired.load()) {
+                if (!m_firstFrameFired.load() && gstDecoder->usingDirectNv12() && !gstDirectNv12Failed) {
+                    logWarn("[Video] GStreamer direct NV12 yielded no frames before first frame; "
+                            "retrying with videoconvert fallback");
+                    gstDirectNv12Failed = true;
+                    closeHw();
+                } else if (linuxCandidateIdx + 1 < linuxCandidates.size() && !m_firstFrameFired.load()) {
                     logWarn("[Video] GStreamer v4l2slh264dec failed before first frame; advancing to next candidate");
                     linuxCandidateIdx++;
                     linuxHwRebuilds = 0;

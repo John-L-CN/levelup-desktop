@@ -4,11 +4,13 @@
 //   g++ -std=c++20 -DLEVELUP_HOST_TEST -Iapp/src -pthread \
 //       tests/test_m13_hw_decoder_policy.cpp \
 //       app/src/levelup/video_pipeline.cpp \
+//       app/src/levelup/gst_h264_decoder.cpp \
 //       app/src/levelup/crypto_util.cpp \
 //       app/src/levelup/h264_depacketizer.cpp \
 //       app/src/levelup/h265_depacketizer.cpp \
 //       -o t_m13 && ./t_m13
 
+#include "levelup/gst_h264_decoder.hpp"
 #include "levelup/video_pipeline.hpp"
 
 #include <cassert>
@@ -228,6 +230,14 @@ int main() {
         assert(!st1.hardwareDecode);
         assert(st1.decoderLabel.empty());
         pipe.stop();
+    }
+
+    // 12. GStreamer GstStateChangeReturn: 0 is FAILURE; 1/2/3 (SUCCESS/ASYNC/NO_PREROLL) succeed.
+    {
+        assert(!gstStateChangeSucceeded(0));
+        assert(gstStateChangeSucceeded(1));
+        assert(gstStateChangeSucceeded(2));
+        assert(gstStateChangeSucceeded(3));
     }
 
     std::cout << "test_m13_hw_decoder_policy: ALL PASSED\n";

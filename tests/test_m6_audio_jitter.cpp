@@ -143,6 +143,26 @@ int main() {
         assert(jb.dropped() == 0 && jb.concealed() == 0);
     }
 
+    // 10. nextWaitMs reports exact wait budget so feeder never busy-spins
+    {
+        JitterBuffer jb;
+        jb.setGapWaitMs(28);
+        assert(jb.nextWaitMs(100) == -1); // empty
+
+        pushTag(jb, 800, 1, 100);
+        assert(jb.nextWaitMs(100, 0) == 0);   // in-order ready immediately
+        assert(jb.nextWaitMs(110, 30) == 20); // releaseDelayMs still has 20ms left
+        std::vector<uint8_t> out;
+        assert(jb.take(100, out) == JitterBuffer::Take::Packet);
+
+        // Missing 801, received 802 at t=200 -> wait remainder of gapWaitMs=28
+        pushTag(jb, 802, 3, 200);
+        assert(jb.take(205, out) == JitterBuffer::Take::None);
+        assert(jb.nextWaitMs(205) == 23);
+        assert(jb.nextWaitMs(228) == 0);
+        assert(jb.take(228, out) == JitterBuffer::Take::Conceal);
+    }
+
     std::cout << "test_m6_audio_jitter: ALL PASSED\n";
     return 0;
 }
