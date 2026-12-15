@@ -153,6 +153,8 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
   GStreamer 启动失败时记录具体原因并回退软解。打包不再重复携带 Runtime 1 的 GLib/GIO/PCRE2/FFI 等基础库，
   避免旧版 Ubuntu `libpcre2-8` 覆盖 Runtime 的 GStreamer 依赖。音频增加 30ms 抖动缓冲释放延迟、
   积压时裁剪而不是整段清空、SDL 缓冲提高到 2048 帧，降低声音卡顿和爆音。
+- **Gizlet 手柄映射**：同时匹配 Gizlet OS 的设备名 `r36s_Gamepad`，按真实 GUID 注册 `a:b1,b:b0`
+  的标签映射，修复系统内 ABXY 正常、串流游戏里只有 A/B 互换而 X/Y 正常的问题。
 
 #### v0.5.0（2026-12-15，**R36S / Gizlet 专项版**）
 
