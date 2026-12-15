@@ -9,17 +9,24 @@
 | 启动缺 `libjansson.so.4` / 自带库不被搜索 | `gizlet-run` 用 `--library-path "$runtime/lib"` 覆盖了应用设置的 `LD_LIBRARY_PATH` | 新增静态 ELF 入口 `tools/gizlet-launcher/launcher.c`，它直接调用 runtime loader：`ld-linux-aarch64.so.1 --library-path "<app>/lib:<app>/lib/ffmpeg-fallback:<runtime>/lib" bin/levelup`。`scripts/package_gizlet.py` 递归打包全部非 runtime 依赖（含排查里缺的 13 个库） |
 | 白屏 / 无字体 / 资源找不到 | 二进制内写死 `/usr/local/share/moonlight-switch/resources` | `scripts/patch_borealis_resource_path.py`（CMake 配置期自动应用）把 `BRLS_RESOURCES` / `BRLS_ASSET` 改为运行时 `brls::getResourcesPath()`：先看 `LEVELUP_RESOURCE_DIR`，再看工作目录、可执行文件相邻的 `resources/`、`../share/LevelUP/resources` 等；启动日志打印实际资源目录 |
 | 只有按键音、串流无声 | UI 音效和串流音频各开一个 SDL 设备，占满 rk817 唯一 PCM（无 PulseAudio/PipeWire） | 新增 `levelup::audio::DesktopAudioMixer`：进程内只开一个 48 kHz 立体声 S16 SDL 播放设备，游戏 PCM 与 UI 音效在软件环形缓冲中混音；`audio_player.cpp` / `ui_feedback.cpp` 都改走同一个设备 |
-| H.264 只能软解 | R36S 的 Hantro `/dev/video1` 只提供 V4L2 无状态 `S264` 输入；FFmpeg `h264_v4l2m2m` 是有状态接口，且包里没有 `h264_rkmpp` / MPP | 新增 `GstH264Decoder`，动态 `dlopen` Gizlet Runtime 1 的 GStreamer：`appsrc ! h264parse ! v4l2slh264dec ! videoconvert ! video/x-raw,format=NV12 ! appsink`，把 NV12 帧拷入现有 `AVFrameHolder`；缺失插件/打开失败/非 H.264 时自动回退 FFmpeg 软解。`LEVELUP_H264_DECODER=auto|v4l2sl|v4l2m2m|rkmpp|software` |
+| H.264 只能软解 | R36S 的 Hantro `/dev/video1` 只提供 V4L2 无状态 `S264` 输入；FFmpeg `h264_v4l2m2m` 是有状态接口，且包里没有 `h264_rkmpp` / MPP | 新增 `GstH264Decoder`，动态 `dlopen` Gizlet Runtime 1 的 GStreamer：`appsrc ! h264parse ! v4l2slh264dec ! video/x-raw,format=NV12 ! appsink`（直接 NV12 输出；旧版 `videoconvert` 保留为回退），把 NV12 帧拷入现有 `AVFrameHolder`；缺失插件/打开失败/非 H.264 时自动回退 FFmpeg 软解。启动器补齐 EGL/ALSA/GStreamer 的 Runtime 环境变量。`LEVELUP_H264_DECODER=auto|v4l2sl|v4l2m2m|rkmpp|software` |
 | 在线更新只支持 Switch NRO | 原 updater 只认 `.nro` | 新增 `.gzl` 清单解析/下载/校验：`update-gizlet.json`，默认按 gh-proxy → ghproxy.net → ghfast.top → GitHub 直连尝试；校验 SHA-256、大小和 ZIP 头后保存到 `GIZLET_SHARED_DIR/updates`（或保存目录），再调用 `gizlet store upgrade io.github.levelup.levelup` 走商店屏幕确认安装 |
-| DarkOS：Select/Start 无效、A/B 反 | GO-Super Gamepad 在 ArkOS 下是 BTN_TRIGGER_HAPPY 12/13，SDL 2.30 内置映射没有 back/start 且 A/B 按 Xbox 顺序 | `scripts/patch_borealis_r36s_gamepad.py` 在打开手柄前按真实 GUID 注册 `a:b1,b:b0,back:b12,start:b13,...`；启动时忽略 `SDL_JOYSTICK_DEVICE=/dev/input/js0` 避免重复枚举 |
-| 大厅 HUD / 快捷菜单 / 虚拟键盘溢出 | 640×480 下 HUD 追加“软解/硬解”徽标、菜单 8 行固定高度、键盘最小宽度 720 | 去掉 HUD 解码徽标；快捷菜单在短屏用 34px 紧凑行；虚拟键盘面板宽度 `min(1080, max(320, viewW-32))`、高度随屏高收缩，标签/图例动态缩放 |
-| 大厅搜索没有输入法、框溢出 | 依赖 `brls::ImeManager`（系统输入法） | 复用 `VirtualKeyboardOverlay` 的本地文本模式（`openForText`），`LobbyKeyboardView` 负责搜索框与绘制；搜索支持中文、全拼和首字母，拼音表 `resources/levelup/pinyin_map.txt` 由 `scripts/gen_pinyin_map.py` 生成 |
-| 32 位/缺依赖的“旧包” | 排查里临时从 Debian 13 补库、改二进制路径 | 当前由 Ubuntu 24.04 ARM64 sysroot 交叉构建并递归打包传递依赖；启动器使用 Gizlet Runtime 1 的 loader（自带 Debian forky glibc）。后续若要彻底消除系统库混用，建议在 Gizlet Runtime 1 的工具链环境重建 |
+| DarkOS：Select/Start 无效、A/B 反 | GO-Super Gamepad 在 ArkOS 下是 BTN_TRIGGER_HAPPY 12/13，SDL 2.30 内置映射没有 back/start 且 A/B 按 Xbox 顺序 | `scripts/patch_borealis_r36s_gamepad.py` 在打开手柄前按真实 GUID 注册 `a:b1,b:b0,back:b12,start:b13,...`；同时匹配 Gizlet OS 的设备名 `r36s_Gamepad`，避免只交换 A/B 而 X/Y 正常；启动时忽略 `SDL_JOYSTICK_DEVICE=/dev/input/js0` 避免重复枚举 |
+| 启动缺 EGL/GLES 环境（本地安装闪退） | 自定义静态 `bin/launcher` 绕过了 `gizlet-run`，只设置了库路径，没有导出 Runtime 1 的 EGL/GBM/Vulkan/ALSA/GStreamer 环境 | 启动器按 `gizlet-run` 的做法导出 `GIZLET_FONT_DIR`、`__EGL_VENDOR_LIBRARY_DIRS`、`LIBGL_DRIVERS_PATH`、`GBM_BACKENDS_PATH`、`VK_DRIVER_FILES`、`OPENSSL_MODULES`、`ALSA_CONFIG_DIR/PATH`、`GST_PLUGIN_SYSTEM_PATH_1_0`、`GIO_MODULE_DIR` 等；为应用 UID 创建 `XDG_RUNTIME_DIR`；不改 HOME、不强制 `AUDIODEV=dmix` |
+| 大厅 HUD / 快捷菜单 / 虚拟键盘溢出 | 640×480 下 HUD 追加“软解/硬解”徽标、菜单 8 行固定高度、键盘最小宽度 720 | HUD 保留 `硬解 V4L2SL / 软解 4T` 并自动缩小字号；快捷菜单在短屏用 34px 紧凑行；虚拟键盘面板宽度 `min(1080, max(320, viewW-32))`、高度随屏高收缩，标签/图例动态缩放 |
+| 大厅搜索没有输入法、框溢出 | 依赖 `brls::ImeManager`（系统输入法） | 复用 `VirtualKeyboardOverlay` 的本地文本模式（`openForText`），`LobbyKeyboardView` 负责搜索框与绘制；搜索支持中文、全拼和首字母，并对常见别名（`人中之龙`↔`如龙` 等）双向建索引；只在确认输入后重建网格，不再每个字母弹通知造成全屏闪烁。拼音表 `resources/levelup/pinyin_map.txt` 由 `scripts/gen_pinyin_map.py` 生成 |
+| 32 位/缺依赖的“旧包” | 排查里临时从 Debian 13 补库、改二进制路径 | 当前由 Ubuntu 24.04 ARM64 sysroot 交叉构建并递归打包传递依赖；启动器使用 Gizlet Runtime 1 的 loader（自带 Debian forky glibc）。GLib/GIO/PCRE2/FFI 等 Runtime 自带基础库不再打包，避免与 Runtime 的 GStreamer 混用旧版本；后续若要彻底消除系统库混用，建议在 Gizlet Runtime 1 的工具链环境重建 |
 
 ## 构建与打包
 
+x86_64 宿主机使用原生 `aarch64-linux-gnu-*` 交叉工具链，编译阶段不经过 QEMU：
+
 ```bash
-# Ubuntu x86_64 交叉构建（工具链/ sysroot 默认在 /home/niu）
+# Ubuntu x86_64：指向 Ubuntu 24.04 ARM64 sysroot 与依赖前缀
+export GIZLET_ARM64_SYSROOT="$HOME/levelup-r36s-sysroot"
+export GIZLET_ARM64_DEPS_PREFIX="$HOME/levelup-r36s-deps"
+# 先按固定提交 2afeedc70878043bcd59d2d726e1476824f687c3 用同一 toolchain
+# 交叉编译并安装 libdatachannel 到 GIZLET_ARM64_DEPS_PREFIX，然后：
 ./scripts/dev.sh package
 
 # 原生 aarch64 构建时使用系统包，并生成同一 .gzl
@@ -31,6 +38,10 @@
 # 本地启动
 ./scripts/dev.sh run
 ```
+
+CMake 通过 `scripts/gizlet_arm64_toolchain.cmake` 指定交叉编译器、sysroot、库搜索根与 pkg-config 目录；
+`scripts/dev.sh` 同时导出 `CC` / `CXX` / `AR` / `LD` / `STRIP`。GitHub CI 在 x86_64 runner 上使用同一
+toolchain 交叉编译依赖和客户端，不再运行 qemu-user 或 ARM64 容器来编译。
 
 产物：`dist/io.github.levelup.levelup-<version>-aarch64-unknown-linux-gnu-lite.gzl`。
 

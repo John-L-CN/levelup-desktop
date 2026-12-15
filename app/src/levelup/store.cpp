@@ -10,6 +10,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <unordered_set>
+#include <utility>
 #if defined(USE_LIBROMFS) && !defined(__SWITCH__)
 #include <romfs/romfs.hpp>
 #endif
@@ -280,6 +281,80 @@ void buildPinyinForms(std::string_view text, std::string& fullOut, std::string& 
     }
 }
 
+// Common Chinese title aliases (official name <-> the name players actually
+// type). The bundled/online library uses "人中之龙", while many players search
+// "如龙" (or its pinyin "rulong" / initials "rl").
+constexpr std::pair<std::string_view, std::string_view> kTitleAliases[] = {
+    {"人中之龙", "如龙"},
+    {"人中之龍", "如龍"},
+    {"如龙", "人中之龙"},
+    {"如龍", "人中之龍"},
+    {"太空战士", "最终幻想"},
+    {"太空戰士", "最終幻想"},
+    {"最终幻想", "太空战士"},
+    {"最終幻想", "太空戰士"},
+    {"恶灵古堡", "生化危机"},
+    {"惡靈古堡", "生化危機"},
+    {"生化危机", "恶灵古堡"},
+    {"生化危機", "惡靈古堡"},
+    {"潜龙谍影", "合金装备"},
+    {"潛龍諜影", "合金裝備"},
+    {"合金装备", "潜龙谍影"},
+    {"合金裝備", "潛龍諜影"},
+    {"决胜时刻", "使命召唤"},
+    {"決勝時刻", "使命召喚"},
+    {"使命召唤", "决胜时刻"},
+    {"使命召喚", "決勝時刻"},
+    {"恶魔猎人", "鬼泣"},
+    {"惡魔獵人", "鬼泣"},
+    {"鬼泣", "恶魔猎人"},
+};
+
+std::vector<std::string> expandTitleAliases(std::string_view text) {
+    std::vector<std::string> out;
+    for (const auto& [from, to] : kTitleAliases) {
+        std::string s(text);
+        bool changed = false;
+        size_t pos = 0;
+        while ((pos = s.find(from.data(), pos, from.size())) != std::string::npos) {
+            s.replace(pos, from.size(), to.data(), to.size());
+            pos += to.size();
+            changed = true;
+        }
+        if (changed) {
+            out.push_back(std::move(s));
+        }
+    }
+    return out;
+}
+
+struct SearchAliasForm {
+    std::string lower;
+    std::string compact;
+    std::string pinyin;
+    std::string initials;
+};
+
+std::vector<SearchAliasForm> buildAliasForms(const GameEntry& g, bool pinyinQuery) {
+    std::vector<SearchAliasForm> out;
+    auto add = [&](std::string_view source) {
+        for (const std::string& alias : expandTitleAliases(source)) {
+            SearchAliasForm form;
+            form.lower = normalizeSearchStr(alias);
+            form.compact = compactSearchStr(alias);
+            if (pinyinQuery) {
+                buildPinyinForms(alias, form.pinyin, form.initials);
+            }
+            out.push_back(std::move(form));
+        }
+    };
+    add(g.name);
+    if (!g.fullName.empty() && g.fullName != g.name) {
+        add(g.fullName);
+    }
+    return out;
+}
+
 } // namespace
 
 std::string normalizeSearchStr(std::string_view s) {
@@ -375,20 +450,41 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
             joinedPinyin = namePy + " " + nameInitials + " " + fullPy + " " + fullInitials;
         }
 
+        const auto aliasForms = buildAliasForms(g, pinyinQuery);
+        std::string aliasesLower;
+        std::string aliasesComp;
+        bool aliasPrefixMatch = false;
+        for (const auto& form : aliasForms) {
+            aliasesLower += " " + form.lower;
+            aliasesComp += " " + form.compact;
+            if (pinyinQuery) {
+                joinedPinyin += " " + form.pinyin + " " + form.initials;
+            }
+            if (!qCompact.empty() &&
+                (form.compact.rfind(qCompact, 0) == 0 ||
+                 (pinyinQuery && (form.pinyin.rfind(qCompact, 0) == 0 ||
+                                  form.initials.rfind(qCompact, 0) == 0)))) {
+                aliasPrefixMatch = true;
+            }
+        }
+
         int rank = -1;
         if (equalsIgnoreCaseAscii(g.gameId, q) ||
             (!qCompact.empty() &&
              (nameComp.rfind(qCompact, 0) == 0 || fullComp.rfind(qCompact, 0) == 0)) ||
             (pinyinQuery && !qCompact.empty() &&
              (namePy.rfind(qCompact, 0) == 0 || nameInitials.rfind(qCompact, 0) == 0 ||
-              fullPy.rfind(qCompact, 0) == 0 || fullInitials.rfind(qCompact, 0) == 0))) {
+              fullPy.rfind(qCompact, 0) == 0 || fullInitials.rfind(qCompact, 0) == 0)) ||
+            aliasPrefixMatch) {
             rank = 0;
         } else {
             bool allMatch = true;
             for (size_t i = 0; i < tokens.size(); ++i) {
-                const bool rawOk = joinedLower.find(tokens[i]) != std::string::npos;
+                const bool rawOk = joinedLower.find(tokens[i]) != std::string::npos ||
+                                   aliasesLower.find(tokens[i]) != std::string::npos;
                 const bool compOk = !compactTokens[i].empty() &&
-                                    joinedComp.find(compactTokens[i]) != std::string::npos;
+                                    (joinedComp.find(compactTokens[i]) != std::string::npos ||
+                                     aliasesComp.find(compactTokens[i]) != std::string::npos);
                 const bool pinyinOk = pinyinQuery && !compactTokens[i].empty() &&
                                       joinedPinyin.find(compactTokens[i]) != std::string::npos;
                 if (!rawOk && !compOk && !pinyinOk) {

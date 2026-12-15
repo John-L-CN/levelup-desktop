@@ -137,6 +137,25 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
   - Borealis 的 `NotificationManager` 用硬编码 `ORIGINAL_WINDOW_WIDTH(1280)` 算通知的 X 偏移，只有逻辑宽正好 1280（Switch 掌机 / 底座）时才贴右上角；PC 放大窗口、4K、高 DPI 平板上通知会浮到屏幕中间偏右（点击底栏「作者信息」弹出的提示最明显）。
   - 新增 `scripts/patch_borealis_notification_anchor.py`（幂等补丁，带 `--selftest` 校验 `contentWidth → translationX` 映射：1280→1000、1371→1091、1670→1390、1969→1689），改为按真实 `contentWidth` 在每次 `notify()` 前重新贴边；`CMakeLists.txt` 在配置阶段自动应用（找不到 python3 则跳过，不影响构建）。
 
+#### v0.5.1（2026-12-15，**R36S / Gizlet 修复版**）
+
+- **启动器补齐 Gizlet Runtime 环境**：静态 `bin/launcher` 现在与 `gizlet-run` 一致地导出
+  `GIZLET_FONT_DIR`、EGL/GLES/GBM/Vulkan 驱动目录、ALSA 配置、GStreamer 插件与注册表、GIO 模块目录，
+  并为应用 UID 准备可用的 `XDG_RUNTIME_DIR`；修复本地安装后 SDL 创建窗口报
+  `EGL not initialized` 闪退的问题，GStreamer 也能找到 Runtime 1 的插件。
+- **大厅拼音搜索支持别名**：`人中之龙` 与 `如龙`（以及最终幻想/太空战士、生化危机/恶灵古堡等常见叫法）
+  互相建立搜索别名，输入 `rulong`、`rl` 或 `如龙` 都能命中 `人中之龙 6`。
+- **搜索键盘不再逐字母刷新大厅**：只在确认输入后应用搜索并重建网格，去掉每个字母都触发的通知，
+  修复 R36S 上每敲一个字母全屏蓝底闪烁的问题。
+- **HUD 恢复解码方式显示**：`解码` 字段改为 `硬解 V4L2SL / 软解 4T` + 耗时，按 640px 宽度自动缩小字号，
+  不再溢出；暂停菜单和日志仍保留后端信息。
+- **硬解与性能**：`v4l2slh264dec` 优先使用直接 NV12 输出，`videoconvert` 仅作回退，减少一次 CPU 转换；
+  GStreamer 启动失败时记录具体原因并回退软解。打包不再重复携带 Runtime 1 的 GLib/GIO/PCRE2/FFI 等基础库，
+  避免旧版 Ubuntu `libpcre2-8` 覆盖 Runtime 的 GStreamer 依赖。音频增加 30ms 抖动缓冲释放延迟、
+  积压时裁剪而不是整段清空、SDL 缓冲提高到 2048 帧，降低声音卡顿和爆音。
+- **Gizlet 手柄映射**：同时匹配 Gizlet OS 的设备名 `r36s_Gamepad`，按真实 GUID 注册 `a:b1,b:b0`
+  的标签映射，修复系统内 ABXY 正常、串流游戏里只有 A/B 互换而 X/Y 正常的问题。
+
 #### v0.5.0（2026-12-15，**R36S / Gizlet 专项版**）
 
 - **全新 Gizlet OS `.gzl` 安装包**：入口改为静态 ELF 启动器，直接调用 Gizlet Runtime 1 的

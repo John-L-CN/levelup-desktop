@@ -2559,6 +2559,9 @@ void LevelUpLobbyActivity::openSearchIme() {
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
     auto modalOpen = std::make_shared<std::atomic<bool>>(true);
 
+    // Apply the search only when the keyboard is confirmed. Rebuilding the
+    // lobby grid and pushing a notification on every typed letter caused a
+    // full-screen blue flash on the R36S and stole frames from the UI.
     keyboard->setTextCallbacks(
         nullptr,
         [this, alive](const std::string& text) {
@@ -2570,9 +2573,6 @@ void LevelUpLobbyActivity::openSearchIme() {
             updateHeaderUi();
             rebuildCategoryStrip();
             rebuildGameGrid();
-            if (!text.empty()) {
-                brls::Application::notify("搜索: " + text);
-            }
         },
         [modalOpen]() {
             if (modalOpen->exchange(false)) {
@@ -2582,6 +2582,7 @@ void LevelUpLobbyActivity::openSearchIme() {
             }
         });
 
+    view->setHideHighlight(true);
     view->setFocusable(true);
     view->registerAction(
         "取消",

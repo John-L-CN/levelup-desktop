@@ -55,10 +55,31 @@ size_t StereoRingBuffer::push(const int16_t* interleaved, size_t frames) {
     return count;
 }
 
+void StereoRingBuffer::applyPendingDiscard() {
+    const size_t requested = m_discardRequest.exchange(0, std::memory_order_acq_rel);
+    if (requested == 0) {
+        return;
+    }
+    const size_t read = m_read.load(std::memory_order_relaxed);
+    const size_t write = m_write.load(std::memory_order_acquire);
+    const size_t available = write - read;
+    const size_t drop = std::min(requested, available);
+    if (drop > 0) {
+        m_read.store(read + drop, std::memory_order_release);
+    }
+}
+
+void StereoRingBuffer::requestDiscard(size_t frames) {
+    if (frames > 0) {
+        m_discardRequest.fetch_add(frames, std::memory_order_relaxed);
+    }
+}
+
 size_t StereoRingBuffer::popWrite(int16_t* dst, size_t frames) {
     if (dst == nullptr || frames == 0) {
         return 0;
     }
+    applyPendingDiscard();
     const size_t read = m_read.load(std::memory_order_relaxed);
     const size_t write = m_write.load(std::memory_order_acquire);
     const size_t available = write - read;
@@ -81,6 +102,7 @@ size_t StereoRingBuffer::popAdd(int16_t* dst, size_t frames) {
     if (dst == nullptr || frames == 0) {
         return 0;
     }
+    applyPendingDiscard();
     const size_t read = m_read.load(std::memory_order_relaxed);
     const size_t write = m_write.load(std::memory_order_acquire);
     const size_t available = write - read;
@@ -146,6 +168,13 @@ void DesktopAudioMixer::clearGame() {
     m_game.clear();
 }
 
+void DesktopAudioMixer::trimGameTo(size_t keepFrames) {
+    const size_t used = m_game.size();
+    if (used > keepFrames) {
+        m_game.requestDiscard(used - keepFrames);
+    }
+}
+
 void DesktopAudioMixer::clearSfx() {
     m_sfx.clear();
 }
@@ -191,7 +220,7 @@ bool DesktopAudioMixer::ensureStarted() {
     const char* driver = SDL_GetCurrentAudioDriver();
 #else
     want.format = AUDIO_S16SYS;
-    want.samples = 1024;
+    want.samples = 2048;
     want.callback = &DesktopAudioMixer::audioCallback;
     want.userdata = this;
     SDL_AudioSpec have{};

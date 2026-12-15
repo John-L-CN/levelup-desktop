@@ -77,11 +77,29 @@ std::string formatCompactHud(const SessionStatsSnapshot& snap,
         std::snprintf(netBuf, sizeof(netBuf), "RTT --");
     }
 
-    char decBuf[32];
+    char decBuf[64];
     if (snap.video.decodedFrames > 0) {
+        std::string backend;
+        if (snap.video.hardwareDecode) {
+            backend = "硬解";
+            std::string label = snap.video.decoderLabel;
+            if (label == "V4L2SL(Gst)") {
+                label = "V4L2SL";
+            }
+            if (!label.empty()) {
+                backend += " " + label;
+            }
+        } else {
+            backend = "软解";
+            const std::string& label = snap.video.decoderLabel;
+            if (label.rfind("SW(", 0) == 0 && label.back() == ')' && label.size() > 4) {
+                backend += " " + label.substr(3, label.size() - 4);
+            }
+        }
         std::snprintf(decBuf,
                       sizeof(decBuf),
-                      "解码 %.1fms",
+                      "%s %.1fms",
+                      backend.c_str(),
                       static_cast<double>(snap.video.decodeTimeUs) / 1000.0);
     } else {
         std::snprintf(decBuf, sizeof(decBuf), "解码 --");
@@ -978,12 +996,19 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         updateHudCache(snap);
         if (m_cfg.showStatsHud && font != brls::FONT_INVALID && !m_hudLine.empty()) {
             nvgFontFaceId(vg, font);
-            nvgFontSize(vg, 15.5f);
+            float hudFontSize = 15.5f;
+            nvgFontSize(vg, hudFontSize);
             nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
             float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             nvgTextBounds(vg, 0.0f, 0.0f, m_hudLine.c_str(), nullptr, bounds);
-            const float textW = std::max(0.0f, bounds[2] - bounds[0]);
+            float textW = std::max(0.0f, bounds[2] - bounds[0]);
             const float maxBoxW = std::max(180.0f, width - 196.0f);
+            if (textW + 24.0f > maxBoxW && textW > 0.0f) {
+                hudFontSize = std::max(10.5f, hudFontSize * ((maxBoxW - 24.0f) / textW));
+                nvgFontSize(vg, hudFontSize);
+                nvgTextBounds(vg, 0.0f, 0.0f, m_hudLine.c_str(), nullptr, bounds);
+                textW = std::max(0.0f, bounds[2] - bounds[0]);
+            }
             const float boxX = x + 16.0f;
             const float boxY = y + 14.0f;
             const float boxW = std::clamp(textW + 24.0f, 180.0f, maxBoxW);

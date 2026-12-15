@@ -90,7 +90,27 @@ int main() {
         assert(ring.popWrite(out, 1) == 0);
     }
 
-    // 5. Host-test mixer entry points exist and the singleton starts without SDL.
+    // 5. A producer trim request drops the oldest frames on the next pop, so a
+    // backlogged ring can be trimmed without clearing every buffered sample.
+    {
+        StereoRingBuffer ring(64);
+        std::vector<int16_t> src;
+        for (int i = 0; i < 5; ++i) {
+            src.push_back(static_cast<int16_t>(i * 10));
+            src.push_back(static_cast<int16_t>(-i * 10));
+        }
+        assert(ring.push(src.data(), 5) == 5);
+        ring.requestDiscard(2);
+        assert(ring.size() == 5); // applied by the consumer on the next pop
+        int16_t out[12] = {};
+        assert(ring.popWrite(out, 6) == 3);
+        assert(out[0] == 20 && out[1] == -20);
+        assert(out[4] == 40 && out[5] == -40);
+        assert(out[6] == 0 && out[7] == 0);
+        assert(ring.size() == 0);
+    }
+
+    // 6. Host-test mixer entry points exist and the singleton starts without SDL.
     {
         auto& mixer = DesktopAudioMixer::instance();
         assert(mixer.ensureStarted());

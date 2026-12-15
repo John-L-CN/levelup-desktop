@@ -85,8 +85,9 @@ class JitterBuffer {
         return true;
     }
 
-    /// 取下一帧。
-    Take take(int64_t nowMs, std::vector<uint8_t>& payloadOut) {
+    /// 取下一帧。`releaseDelayMs` 让包在到达后再等一会儿才解码，给网络抖动
+    /// 留出重新排序的余量（0 = 收到即可播，保持旧行为）。
+    Take take(int64_t nowMs, std::vector<uint8_t>& payloadOut, int64_t releaseDelayMs = 0) {
         payloadOut.clear();
         if (!m_seqInit || m_queue.empty()) {
             return Take::None;
@@ -98,6 +99,10 @@ class JitterBuffer {
             m_dropped++;
         }
         if (m_queue.empty()) {
+            return Take::None;
+        }
+        if (releaseDelayMs > 0 &&
+            (nowMs - m_queue.front().arrivalMs) < releaseDelayMs) {
             return Take::None;
         }
 
