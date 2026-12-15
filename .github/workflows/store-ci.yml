@@ -58,7 +58,8 @@ jobs:
               libgl-dev libegl-dev libgles-dev libx11-dev libxrandr-dev \
               libxi-dev libxcursor-dev libxinerama-dev libwayland-dev libxkbcommon-dev \
               libssl-dev libsrtp2-dev libva-dev libdrm-dev nlohmann-json3-dev
-            git clone --depth 1 --branch v0.24.9 https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+            git clone https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+            git -C /tmp/libdatachannel checkout 2afeedc70878043bcd59d2d726e1476824f687c3
             git -C /tmp/libdatachannel submodule update --init --recursive
             cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
