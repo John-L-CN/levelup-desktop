@@ -111,12 +111,20 @@ R36S 特化版以 `io.github.levelup.levelup` 上架 Gizlet Store，产物为
 - 本地运行：`./scripts/dev.sh run`。
 - 在线更新清单：`python3 scripts/ci/publish_gizlet_update.py --tag v0.5.0 --gzl <包> --out update-gizlet.json`，
   下载节点优先使用 gh-proxy.com / ghproxy.net / ghfast.top 等 GitHub 国内加速镜像。
+- 隐私说明见 [PrivacyPolicy.md](PrivacyPolicy.md)；Store 介绍页的按键表使用 Markdown 列表，Gizlet 的页面渲染器会把管道表格显示成普通文本。
 
 **不提供 wasm32 网页包**：LevelUP 是原生 ARM64 云游戏串流客户端，依赖 Gizlet Runtime 的
 SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏览器内无法提供同等的延迟、
 手柄和硬件解码体验；商店页与 R36S 安装包已覆盖完整的掌机体验。
 
 ### 变更记录
+
+#### v0.5.4（2026-12-15，Gizlet 商店页与隐私说明修复）
+
+- 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 `|` 文本。
+- 重写 `PrivacyPolicy.md` 为中英双语 LevelUP 专用隐私政策，说明扫码登录凭据、随机设备标识、串流输入、更新镜像请求、本地缓存与诊断日志的处理及删除方式。
+- 新增 `AGENTS.md` 并移出 `.gitignore`，补充本地开发、R36S / Runtime 1 打包、Store 页面 Markdown 规范和隐私维护说明。
+- 商店介绍页与 README 增加隐私政策入口。
 
 #### 待发布（unreleased）
 

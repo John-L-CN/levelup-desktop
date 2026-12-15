@@ -27,7 +27,6 @@ __pycache__/
 .log/
 
 # 内部开发资料与本地工具：只在本地留存，不随仓库分发
-AGENTS.md
 .devdocs/
 .devtools/
 config.json
