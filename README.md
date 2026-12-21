@@ -119,6 +119,12 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
 
 ### 变更记录
 
+#### 待发布（Linux 桌面端：修复蓝牙手柄连接时大厅卡死 / 无法操作、无法关闭）
+
+- **修复 Linux 桌面端在蓝牙手柄连接时界面卡死、鼠标键盘失灵、只能强杀的问题**：SDL2 2.30.0（Ubuntu 24.04 的 `2.30.0+dfsg-1build3`，v0.4.17 AppImage 内嵌的就是这个版本）在 `SDL_UDEV_GetProductInfo()` 里调用 `udev_enumerate_scan_devices()` 全量遍历设备，读取 `/sys/class/power_supply/hid-*-battery/uevent` 时在本机内核阻塞在 `hidp_raw_request`，主线程永远卡在 `read()`，界面在首帧前就冻结。
+- 新增 `app/src/utils/LinuxPowerSupplyGuard.cpp`：在 `main()` 最前面安装进程内 udev 守卫，拦截 `open/open64/openat/openat64/fopen/fopen64` 对 `/sys/**/power_supply/*/uevent` 的读取并立即返回 `ENOENT`（libudev 视作属性不存在），不再触碰会阻塞的内核路径；输入子系统、手柄枚举和 `capacity`/`type` 等其他属性读取不受影响。Linux 桌面目标在 `CMakeLists.txt` 中自动加 `-Wl,--export-dynamic` 与 `dl` 链接；Android/Switch 目标不编译该实现。
+- 新增主机单测 `tests/test_m15_linux_power_supply_guard.cpp`（路径判定 + 拦截前后文件可读性对照）并接入 `./scripts/dev.sh test`。
+
 #### v0.5.4（2026-12-15，Gizlet 商店页与隐私说明修复）
 
 - 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 `|` 文本。

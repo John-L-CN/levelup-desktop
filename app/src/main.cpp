@@ -76,6 +76,9 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #include <SDL_main.h>
 #endif
 #include <main_args.hpp>
+#if defined(__linux__) && !defined(__SWITCH__) && !defined(PLATFORM_ANDROID)
+#include "utils/LinuxPowerSupplyGuard.hpp"
+#endif
 
 using namespace brls::literals; // for _i18n
 
@@ -162,6 +165,14 @@ void closeLevelupLogFile() {
 #endif
 
 int main(int argc, char* argv[]) {
+#if defined(__linux__) && !defined(__SWITCH__) && !defined(PLATFORM_ANDROID)
+    // Must be installed before SDL/Borealis initializes the joystick subsystem.
+    // SDL2 2.30.0 scans every udev device via SDL_UDEV_GetProductInfo(), and the
+    // read of a Bluetooth gamepad's power_supply uevent can block forever in
+    // the kernel (hidp_raw_request), freezing the UI before the first frame.
+    // See app/src/utils/LinuxPowerSupplyGuard.cpp for the full rationale.
+    levelup::platform::installLinuxPowerSupplyUdevGuard();
+#endif
 #ifdef __SWITCH2__
     // Keep diagnostics available after a failed launch or streaming session.
     mkdir("sdmc:/switch/Moonlight-Switch", 0777);

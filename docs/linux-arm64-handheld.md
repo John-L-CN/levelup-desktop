@@ -62,3 +62,8 @@ readelf -d build-linux-arm64/LevelUP | grep NEEDED   # libdatachannel.so.0.24 / 
 - **没有触摸屏的掌机**：用 SDL2 手柄映射，UI 焦点导航可用；触摸相关的「触屏鼠标模式」
   仍会出现在设置里，后续按设备类型隐藏。
 - **2GB 内存机型**建议把 `frames_queue_size` 调小（`config.json`），并在 720p 下运行。
+- **蓝牙手柄连接时大厅卡死**（SDL2 2.30.0，`power_supply` udev 阻塞）：Linux 构建从
+  `LinuxPowerSupplyGuard.cpp` 安装了进程内 udev 守卫，读取
+  `/sys/class/power_supply/*/uevent` 会立即返回 `ENOENT`，无需再换 SDL2 或加
+  `bwrap` 屏蔽 sysfs。若自建运行时把 SDL2 升级到 2.30.5+（上游 `f05490d0`），守卫
+  仍保持启用且无副作用（这些路径本就不会再被扫描）。

@@ -348,6 +348,14 @@ endif ()
 if (USE_SDL3)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SDL_ENABLE_OLD_NAMES)
 endif ()
+if (PLATFORM_DESKTOP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Linux: guard against blocking power_supply uevent reads during SDL2's
+    # udev enumeration (see app/src/utils/LinuxPowerSupplyGuard.cpp). The
+    # guard is linked into the executable, so it must export its interposed
+    # libc symbols to the process-wide symbol table.
+    target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--export-dynamic")
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
+endif ()
 if (MOONLIGHT_APPLE_MOBILE_USE_MULTI_SDK)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=${MOONLIGHT_APPLE_MOBILE_XCODE_DEVICE_SDK}*] "$(inherited) ${MOONLIGHT_APPLE_MOBILE_VCPKG_STAGING_ROOT}/${MOONLIGHT_APPLE_MOBILE_XCODE_DEVICE_SDK}/$(CONFIGURATION)"
