@@ -267,6 +267,27 @@ static void setup_runtime_environment(const char *runtime)
     if (is_file(path)) {
         setenv("GST_PLUGIN_SCANNER", path, 1);
     }
+
+    /* Runtime 1 can ship a newer PipeWire than the base system. The client
+     * library loads its context modules, SPA plugins and configuration from
+     * compiled-in system paths, so without these the app mixes the runtime's
+     * libpipewire with the base's modules and its SDL/ALSA audio path dies
+     * with SIGBUS (Gizlet OS 0.29.1, Runtime 1.6.12 vs base 1.4.2). */
+    snprintf(path, sizeof(path), "%s/lib/pipewire-0.3", runtime);
+    if (is_dir(path)) {
+        setenv("PIPEWIRE_MODULE_DIR", path, 1);
+    }
+    snprintf(path, sizeof(path), "%s/lib/spa-0.2", runtime);
+    if (is_dir(path)) {
+        setenv("SPA_PLUGIN_DIR", path, 1);
+    }
+    snprintf(path, sizeof(path), "%s/share/pipewire", runtime);
+    if (is_dir(path)) {
+        setenv("PIPEWIRE_CONFIG_DIR", path, 1);
+    }
+    if (is_file("/run/pipewire/pipewire-0")) {
+        setenv("PIPEWIRE_RUNTIME_DIR", "/run/pipewire", 1);
+    }
 }
 
 int main(int argc, char **argv)

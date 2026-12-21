@@ -119,6 +119,12 @@ SDL2/OpenGL ES、FFmpeg 解码、WebRTC 数据通道与设备登录会话，浏�
 
 ### 变更记录
 
+#### v0.5.5（2026-12-21，Gizlet OS 0.29.1 闪退修复）
+
+- 修复升级 Gizlet OS 0.29.1（Runtime 1.6.12）后启动即 SIGBUS 闪退：Runtime 自带的 `libpipewire` 客户端仍按默认路径加载了 base 系统的 1.4.2 modules / SPA / 配置，SDL 的 ALSA→PipeWire 音频初始化在 `libpipewire` 内崩掉。
+- 静态入口 `tools/gizlet-launcher/launcher.c` 把 `PIPEWIRE_MODULE_DIR`、`SPA_PLUGIN_DIR`、`PIPEWIRE_CONFIG_DIR` 指向当前 Runtime 1（目录存在时），并在 `/run/pipewire/pipewire-0` 存在时设置 `PIPEWIRE_RUNTIME_DIR=/run/pipewire`；音频恢复 `driver=alsa` 并正常进入大厅。
+- 同时包含 dev 渠道的大厅网格自适应、Android 串流画质/码率修复与通知胶囊贴边修复。
+
 #### v0.5.4（2026-12-15，Gizlet 商店页与隐私说明修复）
 
 - 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 `|` 文本。
