@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.4",
-  "tag": "v0.5.4",
-  "filename": "io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72874723,
-  "sha256": "68731dbfa5d5be886505afbbb875e4610547b39f1c87292330208dba55a9a3bc",
-  "published_at": "2026-12-15T16:16:32Z",
-  "changelog": "- 修正 Gizlet Store 介绍页的按键模块：Gizlet 页面渲染器不支持 Markdown 管道表格，中英文介绍页的按键表改为列表，避免显示成一整段 | 文本。\n- 重写 PrivacyPolicy.md 为中英双语 LevelUP 专用隐私政策，说明扫码登录凭据、随机设备标识、串流输入、更新镜像请求、本地缓存与诊断日志的处理及删除方式。\n- 新增 AGENTS.md 并移出 .gitignore，补充本地开发、R36S / Runtime 1 打包、Store 页面 Markdown 规范和隐私维护说明。\n- 商店介绍页与 README 增加隐私政策入口。",
+  "version": "0.5.5",
+  "tag": "v0.5.5",
+  "filename": "io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72874556,
+  "sha256": "f9e45a81b00d85d443e2e70d4297052b2c32f4f46c35da7201c08d5f45707bcb",
+  "published_at": "2026-12-21T10:55:18Z",
+  "changelog": "- 修复升级 Gizlet OS 0.29.1（Runtime 1.6.12）后启动即 SIGBUS 闪退：Runtime 自带的 libpipewire 客户端仍按默认路径加载了 base 系统的 1.4.2 modules / SPA / 配置，SDL 的 ALSA→PipeWire 音频初始化在 libpipewire 内崩掉。\n- 静态入口 tools/gizlet-launcher/launcher.c 把 PIPEWIRE_MODULE_DIR、SPA_PLUGIN_DIR、PIPEWIRE_CONFIG_DIR 指向当前 Runtime 1（目录存在时），并在 /run/pipewire/pipewire-0 存在时设置 PIPEWIRE_RUNTIME_DIR=/run/pipewire；音频恢复 driver=alsa 并正常进入大厅。\n- 同时包含 dev 渠道的大厅网格自适应、Android 串流画质/码率修复与通知胶囊贴边修复。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874723
+      "download_size": 72874556
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874723
+      "download_size": 72874556
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874723
+      "download_size": 72874556
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.4/io.github.levelup.levelup-0.5.4-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874723
+      "download_size": 72874556
     }
   ]
 }
