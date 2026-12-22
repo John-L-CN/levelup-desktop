@@ -62,6 +62,7 @@ class LevelUpStreamView : public brls::Box {
     void releaseAllDesktopInputs();
     void toggleDesktopPointerLock(bool showToast = true);
     void pollDesktopMouseButtons();
+    void adjustDesktopAudioVolume(int delta);
 
     GameEntry m_game;
     AppConfig m_cfg;

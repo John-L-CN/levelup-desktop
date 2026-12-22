@@ -416,6 +416,22 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
             const bool hasShift = (state.mods & brls::BRLS_KBD_MODIFIER_SHIFT) != 0;
             const bool combo = hasCtrl && hasAlt && hasShift;
 
+            // 游戏中键盘 + / -（主键盘 =/+ 与 -，以及小键盘 + / -）改为本地调节云游戏音量：
+            // 不把这些按键转发给云端游戏，并在画面底部显示当前音量。菜单/虚拟键盘打开时
+            // 不拦截，避免影响菜单操作与文字输入。
+            const bool volumeUpKey =
+                state.key == brls::BRLS_KBD_KEY_EQUAL || state.key == brls::BRLS_KBD_KEY_KP_ADD;
+            const bool volumeDownKey =
+                state.key == brls::BRLS_KBD_KEY_MINUS || state.key == brls::BRLS_KBD_KEY_KP_SUBTRACT;
+            if ((volumeUpKey || volumeDownKey) && !m_overlayOpen && !m_errorDialogOpen &&
+                !m_virtualKeyboard.isOpen() && m_windowFocused &&
+                m_uiPhase == SessionPhase::Streaming) {
+                if (state.pressed) {
+                    adjustDesktopAudioVolume(volumeUpKey ? 5 : -5);
+                }
+                return;
+            }
+
             if (state.pressed) {
                 if (state.key == brls::BRLS_KBD_KEY_F8 || (combo && state.key == brls::BRLS_KBD_KEY_M)) {
                     releaseAllDesktopInputs();
@@ -703,6 +719,30 @@ void LevelUpStreamView::toggleDesktopPointerLock(bool showToast) {
 #endif
 }
 
+void LevelUpStreamView::adjustDesktopAudioVolume(int delta) {
+    if (delta == 0) {
+        return;
+    }
+    const int previous = std::clamp(m_cfg.audioVolume, 0, 100);
+    const int next = std::clamp(previous + delta, 0, 100);
+    if (next == previous) {
+        // 已在边界也刷新提示，让用户知道已经是 0% / 100%。
+        m_modeToastText = "音量 " + std::to_string(next) + "%" +
+                          (next == 0 ? " (已静音)" : (next >= 100 ? " (最大)" : ""));
+        m_modeToastTime = std::chrono::steady_clock::now();
+        return;
+    }
+    m_cfg.audioVolume = next;
+    m_orchestrator.setAudioVolumePercent(next);
+    m_store.saveConfig(m_cfg);
+    if (m_onConfigChanged) {
+        m_onConfigChanged(m_cfg);
+    }
+    m_modeToastText = "音量 " + std::to_string(next) + "%";
+    m_modeToastTime = std::chrono::steady_clock::now();
+    logInfo("[StreamView] audio volume -> " + std::to_string(next) + "%");
+}
+
 void LevelUpStreamView::pollDesktopMouseButtons() {
 #ifndef __SWITCH__
     if (m_exiting || m_overlayOpen || m_errorDialogOpen || !m_windowFocused ||
@@ -988,7 +1028,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
 #ifdef __SWITCH__
                     "提示：游戏中长按 - + + (或同时按 L+R+-++) 可呼出串流菜单",
 #else
-                    "提示：游戏中按 F9 或长按 Select + Start 呼出串流菜单",
+                    "提示：游戏中 + / - 调节音量 · F9 或长按 Select + Start 呼出串流菜单",
 #endif
                     nullptr);
         }

@@ -1017,11 +1017,11 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     addFooterHint("+", "设置");
     addFooterHint("-", "刷新");
 #else
-    addFooterHint("A", "详情");
-    addFooterHint("Y", "搜索");
-    addFooterHint("X", "登录", true);
-    addFooterHint("LT/RT", "翻页");
-    addFooterHint("Start", "设置");
+    addFooterHint("A / Enter", "详情");
+    addFooterHint("Y / 点搜索", "搜索");
+    addFooterHint("X / 点账号", "登录", true);
+    addFooterHint("LT / RT", "翻页");
+    addFooterHint("Start / 菜单", "快捷菜单");
     addFooterHint("Select", "刷新");
 #endif
     m_footer->addView(m_hintRow);
@@ -1824,12 +1824,12 @@ void LevelUpLobbyActivity::updateHeaderUi() {
         } else {
 #ifdef __SWITCH__
             m_searchChip->setText(
-                "搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
+                "搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select 清除)");
 #else
             if (compactHdr) {
                 m_searchChip->setText("搜: " + truncateUtf8(m_searchQuery, ultraCompactHdr ? 3 : 6));
             } else {
-                m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select清除)");
+                m_searchChip->setText("搜索: " + truncateUtf8(m_searchQuery, 14) + " (Select 清除)");
             }
 #endif
             m_searchChip->setTextColor(pal.accentText);
@@ -2260,7 +2260,7 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
 #ifdef __SWITCH__
             emptyLabel->setText("未找到与 \"" + m_searchQuery + "\" 匹配的游戏（按 - 键清除搜索）");
 #else
-            emptyLabel->setText("未找到与 \"" + m_searchQuery + "\" 匹配的游戏（按 Select 清除搜索）");
+            emptyLabel->setText("未找到与 \"" + m_searchQuery + "\" 匹配的游戏（按 Select 或点「清除搜索」）");
 #endif
         } else if (m_selectedCategory == "__RECENT__") {
             emptyLabel->setText("暂无最近游玩记录，请先启动一款游戏！");
@@ -2270,7 +2270,7 @@ void LevelUpLobbyActivity::rebuildGameGrid() {
 #ifdef __SWITCH__
             emptyLabel->setText("当前分类暂无游戏，可按 - 键刷新在线目录");
 #else
-            emptyLabel->setText("当前分类暂无游戏，可按 Select 刷新在线目录");
+            emptyLabel->setText("当前分类暂无游戏，可按 Select 或点「刷新在线游戏库」");
 #endif
         }
         emptyLabel->setFontSize(lm.compactHeader ? 16.0f : 19.0f);
@@ -3025,11 +3025,15 @@ void LevelUpLobbyActivity::launchGame(const GameEntry& game) {
         m_prewarmCancel->store(true);
     }
     m_recent = m_store.recordRecent(m_cfg.cred.userId, game.gameId);
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
     auto* streamView = new LevelUpStreamView(
         game,
         m_cfg,
         m_store,
-        [this](const AppConfig& updated) {
+        [this, alive](const AppConfig& updated) {
+            if (!alive->load()) {
+                return;
+            }
             m_cfg = updated;
             levelup::feedback::applyConfig(
                 m_cfg.uiSoundEnabled, m_cfg.uiHapticEnabled, m_cfg.rumbleEnabled, m_cfg.rumbleStrength);
@@ -3810,7 +3814,11 @@ void LevelUpLobbyActivity::openPlayHistoryModal() {
     escPill->setSurfaceColors(pal.modalSurface, pal.hairline);
     escPill->setSurfaceBorderWidth(1.0f);
     auto* escLbl = new brls::Label();
+#ifdef __SWITCH__
     escLbl->setText("按 B 返回");
+#else
+    escLbl->setText("Esc / B 返回");
+#endif
     escLbl->setFontSize(12.5f);
     escLbl->setTextColor(pal.inkSecondary);
     escPill->addView(escLbl);
@@ -4111,7 +4119,11 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
     escPill->setSurfaceColors(pal.modalSurface, pal.hairline);
     escPill->setSurfaceBorderWidth(1.0f);
     auto* escLbl = new brls::Label();
+#ifdef __SWITCH__
     escLbl->setText("按 B 返回");
+#else
+    escLbl->setText("Esc / B 返回");
+#endif
     escLbl->setFontSize(12.5f);
     escLbl->setTextColor(pal.inkSecondary);
     escPill->addView(escLbl);
@@ -4122,7 +4134,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
 #ifdef __SWITCH__
     subtitle->setText("大厅导航、云游戏手柄按键组合、虚拟键盘与触屏鼠标模式的完整操作指引");
 #else
-    subtitle->setText("大厅导航、云游戏手柄/键鼠操作与触屏输入指引");
+    subtitle->setText("大厅导航、游戏内键盘快捷键与云游戏手柄/键鼠操作指引");
 #endif
     subtitle->setFontSize(13.5f);
     subtitle->setSingleLine(false);
@@ -4256,25 +4268,44 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
                    {"鼠标锁定", "屏蔽触屏向游戏发送鼠标输入，仅保留悬浮按钮响应，防止掌机游玩时误触屏幕"},
                });
 #else
-    addSection("一 · 大厅操作",
+    addSection("一 · 大厅操作（键盘 / 鼠标 / 手柄）",
                {
-                   {"方向键 / 鼠标", "移动焦点或点击选择游戏卡片、搜索框、账号与菜单"},
-                   {"A / Enter", "打开所选游戏详情页并启动云游戏"},
-                   {"B / Esc", "关闭当前弹窗或返回上一级界面"},
-                   {"Y / 搜索框", "输入关键字搜索游戏（支持中文名 / 英文名 / 拼音首字母）"},
-                   {"X / 账号", "未登录时打开扫码登录；已登录时查看账号信息、时长与登出"},
-                   {"LB / RB", "切换上一分类 / 下一分类，分类栏支持横向滑动浏览，也可直接点分类标签"},
-                   {"LT / RT", "切换到上一页 / 下一页游戏列表，也可点翻页按钮"},
-                   {"Start / 菜单", "打开设置中心或快捷菜单（可调整界面缩放与分辨率）"},
-                   {"Select", "有搜索关键字时清空搜索；无搜索时刷新在线游戏库"},
+                   {"方向键 / 鼠标", "移动焦点或点击选择游戏卡片、搜索框、账号胶囊、分类标签与菜单按钮"},
+                   {"Enter / A / 左键", "打开所选游戏详情页；详情页内再按一次启动云游戏"},
+                   {"Esc / B / 右键", "关闭当前弹窗或返回上一级界面"},
+                   {"搜索框 / Y", "打开内置虚拟键盘搜索游戏（支持中文名 / 英文名 / 拼音首字母）"},
+                   {"账号胶囊 / X", "未登录时打开扫码登录；已登录时查看账号信息、时长与登出"},
+                   {"LB / RB 或点标签", "切换上一分类 / 下一分类（分类栏可横向滚动）"},
+                   {"LT / RT 或点翻页", "切换到上一页 / 下一页游戏列表"},
+                   {"菜单 / Start", "打开快捷菜单（设置中心、游玩历史、操作说明、刷新游戏库、检查更新、退出程序）"},
+                   {"Select", "有搜索关键字时清空搜索；无搜索时刷新在线游戏库与账号状态"},
+                   {"设置 · 界面缩放", "自动（推荐）或 75%～200% 手动调整界面大小；串流分辨率可选自动 / 720p / 1080p"},
                });
 
-    addSection("二 · 游戏中操作与串流菜单",
+    addSection("二 · 游戏中键盘快捷键（桌面端）",
                {
-                   {"F9 / 长按 Select+Start", "呼出游戏内「串流菜单」（性能 HUD、刷新关键帧、震动与音频、退出云游戏）；同时按 LB+RB+Select+Start 可立即呼出"},
-                   {"B / Esc（连接中）", "在画面尚未进入游戏前，随时取消当前连接并返回大厅"},
-                   {"手柄透传", "完整透传 1P / 2P 手柄按键、双摇杆与线性扳机，支持手柄震动开关与强度调节"},
-                   {"键鼠 / 触控", "桌面端透传键鼠操作；触屏设备支持点击/滑动，屏幕上方轻触可呼出悬浮按钮"},
+                   {"+ / -", "调节云游戏音量：每次 +5% / -5%（主键盘 =/+、- 与小键盘 +/- 均可），画面底部提示当前音量，按键不再转发给云端游戏"},
+                   {"F9", "呼出游戏内「串流菜单」（继续游戏、性能 HUD、刷新关键帧、虚拟键盘、手柄震动、触屏鼠标、退出云游戏）"},
+                   {"Ctrl+Alt+Shift+P", "同 F9，呼出游戏内「串流菜单」"},
+                   {"F10", "开关左上角性能 HUD（分辨率 / 帧率 / 码率 / RTT / 解码耗时 / 丢包）"},
+                   {"F11", "切换全屏 / 窗口显示"},
+                   {"Alt+Enter", "同 F11，切换全屏 / 窗口显示"},
+                   {"F8", "锁定 / 释放鼠标（锁定时鼠标移动与点击转发给云游戏，释放后回到本机窗口）"},
+                   {"Ctrl+Alt+Shift+Q", "安全退出当前云游戏并释放云端实例，返回大厅"},
+                   {"B / Esc（连接中）", "画面尚未进入游戏前，随时取消当前连接并返回大厅"},
+                   {"键鼠透传", "进入游戏后鼠标与键盘按键直接透传给云端游戏（+ / - 已改为本地调节音量）"},
+               });
+
+    addSection("三 · 游戏中手柄与串流菜单",
+               {
+                   {"长按 Select+Start", "长按约 0.4 秒呼出游戏内「串流菜单」"},
+                   {"LB+RB+Select+Start", "同时按下立即呼出「串流菜单」，无需等待"},
+                   {"ABXY / 双摇杆", "完整透传 1P / 2P 手柄按键、双摇杆、线性扳机与十字键；设置中可开关震动、调节强度与反转摇杆 Y 轴"},
+                   {"左上角悬浮键", "点击屏幕后出现「虚拟键盘」悬浮按钮，呼出游戏内虚拟键盘"},
+                   {"右上角悬浮键", "点击屏幕后出现「鼠标模式」悬浮按钮，循环切换：点击模式 → 触控板模式 → 鼠标锁定"},
+                   {"点击模式", "触屏绝对坐标直点：触摸位置即移动指针并触发左键按住 / 拖拽，适合点选菜单"},
+                   {"触控板模式", "单指滑动相对移动指针；单指轻点左键；双指轻点右键；双指上下滑动触发鼠标滚轮"},
+                   {"鼠标锁定", "屏蔽触屏向游戏发送鼠标输入，仅保留悬浮按钮响应，防止误触屏幕"},
                });
 #endif
 
@@ -4301,7 +4332,11 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
     scrollHint->setTextColor(pal.inkTertiary);
     bottomRow->addView(scrollHint);
 
+#ifdef __SWITCH__
     auto* closeBtn = new ApplePillButton("知道了 (B 返回)", AppleButtonTone::Primary, pal, 42.0f, 12.0f);
+#else
+    auto* closeBtn = new ApplePillButton("知道了 (B / Esc)", AppleButtonTone::Primary, pal, 42.0f, 12.0f);
+#endif
     closeBtn->setMinWidth(168.0f);
     closeBtn->registerClickAction([closeModal](brls::View*) {
         closeModal();
