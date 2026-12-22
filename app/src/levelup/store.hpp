@@ -144,12 +144,12 @@ std::pair<int, int> resolveTargetResolution(bool docked,
 /// 档位对应的码率档（2=超清, 3=准原生）。
 int videoProfileVideoLevel(int videoProfile);
 
-/// 显示分辨率是否低于 720p：先按自动档同一套规则归一成编码分辨率，
-/// 未达到 1280×720（宽或高任一项不足）即视为低于 720p。宽高未知 / 过小时按「不低于」处理。
-bool displayBelow720p(int displayW, int displayH);
+/// 「自动」档是否应使用准原生码率档（videoLevel=3）：低于 720p 或恰好 1280×720 都算；
+/// 先按自动档同一套规则归一成编码分辨率。宽高未知 / 过小时按「否」处理（回落 2 档）。
+bool displayNeedsNativeLevel(int displayW, int displayH);
 
 /// 本次串流实际使用的码率档：显式档位沿用 videoProfileVideoLevel；
-/// 「自动」档按设备显示分辨率选择：低于 720p → 3（准原生），否则 → 2（超清）。
+/// 「自动」档按设备显示分辨率选择：≤ 720p（含 1280×720）→ 3（准原生），否则 → 2（超清）。
 int videoLevelForProfile(int videoProfile, int displayW, int displayH);
 
 /// 1x 费率档（billingTier=0）的下行媒体带宽上限：12 Mbps。

@@ -713,7 +713,7 @@ void LevelUpStreamView::startSession() {
     lcfg.displayWidth = brls::Application::windowWidth;
     lcfg.displayHeight = brls::Application::windowHeight;
     lcfg.maxFps = 60;
-    // 自动档：低于 720p 的设备默认用码率档 3（准原生），否则用 2（超清）。
+    // 自动档：≤ 720p（含 1280×720）的设备默认用码率档 3（准原生），否则用 2（超清）。
     lcfg.videoLevel = videoLevelForProfile(m_cfg.videoProfile,
                                            brls::Application::windowWidth,
                                            brls::Application::windowHeight);

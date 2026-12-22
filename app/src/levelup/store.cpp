@@ -617,20 +617,20 @@ int videoProfileVideoLevel(int videoProfile) {
     return 2;
 }
 
-bool displayBelow720p(int displayW, int displayH) {
+bool displayNeedsNativeLevel(int displayW, int displayH) {
     if (displayW < 320 || displayH < 240) {
         return false;
     }
     // 与自动档实际申请的编码尺寸保持一致：竖屏/近方形按 16:9 折算、超 1080p 收拢。
     const auto [w, h] = fitDeviceResolution(displayW, displayH);
-    // 「低于 720p」= 未达到 1280×720：宽或高任一项不足都算（如 1024×768、1280×600）。
-    return w < 1280 || h < 720;
+    // 低于 720p（宽或高任一项不足，如 1024×768、1280×600）或恰好 720p（1280×720）→ 3 档。
+    return w < 1280 || h < 720 || (w == 1280 && h == 720);
 }
 
 int videoLevelForProfile(int videoProfile, int displayW, int displayH) {
     const int profile = normalizeVideoProfile(videoProfile);
     if (profile == AppConfig::kQualityAuto) {
-        return displayBelow720p(displayW, displayH) ? 3 : 2;
+        return displayNeedsNativeLevel(displayW, displayH) ? 3 : 2;
     }
     return videoProfileVideoLevel(profile);
 }

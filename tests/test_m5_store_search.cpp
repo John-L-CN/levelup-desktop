@@ -113,21 +113,21 @@ int main() {
         assert(videoProfileBillingTier(AppConfig::kQuality1080High) == 0);
         assert(videoProfileBillingTier(AppConfig::kQuality1080Native) == 1);
 
-        // 自动档码率档按设备分辨率选择：低于 720p → 3（准原生），否则 → 2（超清）；
+        // 自动档码率档按设备分辨率选择：≤ 720p（含 1280×720）→ 3（准原生），否则 → 2（超清）；
         // 显式档位只按档位映射，不随设备分辨率变化。
-        assert(displayBelow720p(640, 480));
-        assert(displayBelow720p(800, 600));
-        assert(displayBelow720p(1024, 600));
-        assert(displayBelow720p(1024, 768));
-        assert(!displayBelow720p(1280, 720));
-        assert(!displayBelow720p(1280, 800));
-        assert(!displayBelow720p(1366, 768));
-        assert(!displayBelow720p(1920, 1080));
-        assert(!displayBelow720p(0, 0));
-        assert(!displayBelow720p(200, 150));
+        assert(displayNeedsNativeLevel(640, 480));
+        assert(displayNeedsNativeLevel(800, 600));
+        assert(displayNeedsNativeLevel(1024, 600));
+        assert(displayNeedsNativeLevel(1024, 768));
+        assert(displayNeedsNativeLevel(1280, 720));
+        assert(!displayNeedsNativeLevel(1280, 800));
+        assert(!displayNeedsNativeLevel(1366, 768));
+        assert(!displayNeedsNativeLevel(1920, 1080));
+        assert(!displayNeedsNativeLevel(0, 0));
+        assert(!displayNeedsNativeLevel(200, 150));
         assert(videoLevelForProfile(AppConfig::kQualityAuto, 640, 480) == 3);
         assert(videoLevelForProfile(AppConfig::kQualityAuto, 800, 600) == 3);
-        assert(videoLevelForProfile(AppConfig::kQualityAuto, 1280, 720) == 2);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 1280, 720) == 3);
         assert(videoLevelForProfile(AppConfig::kQualityAuto, 1366, 768) == 2);
         assert(videoLevelForProfile(AppConfig::kQualityAuto, 1920, 1080) == 2);
         assert(videoLevelForProfile(AppConfig::kQualityAuto, 0, 0) == 2);
