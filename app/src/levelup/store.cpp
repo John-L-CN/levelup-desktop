@@ -623,8 +623,8 @@ bool displayBelow720p(int displayW, int displayH) {
     }
     // 与自动档实际申请的编码尺寸保持一致：竖屏/近方形按 16:9 折算、超 1080p 收拢。
     const auto [w, h] = fitDeviceResolution(displayW, displayH);
-    (void)w;
-    return h < 720;
+    // 「低于 720p」= 未达到 1280×720：宽或高任一项不足都算（如 1024×768、1280×600）。
+    return w < 1280 || h < 720;
 }
 
 int videoLevelForProfile(int videoProfile, int displayW, int displayH) {

@@ -118,7 +118,9 @@ int main() {
         assert(displayBelow720p(640, 480));
         assert(displayBelow720p(800, 600));
         assert(displayBelow720p(1024, 600));
+        assert(displayBelow720p(1024, 768));
         assert(!displayBelow720p(1280, 720));
+        assert(!displayBelow720p(1280, 800));
         assert(!displayBelow720p(1366, 768));
         assert(!displayBelow720p(1920, 1080));
         assert(!displayBelow720p(0, 0));
