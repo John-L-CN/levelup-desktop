@@ -84,7 +84,10 @@ set(VERSION_MAJOR "1")
 set(VERSION_MINOR "6")
 set(VERSION_ALTER "0")
 set(VERSION_BUILD "1")
-set(LEVELUP_VERSION "0.5.6") # 必须与对外发布的 git tag（vX.Y.Z）一致
+# 版本默认值；各平台壳仓在 configure 时用 -DLEVELUP_VERSION=<壳仓版本> 覆盖。
+if (NOT DEFINED LEVELUP_VERSION)
+    set(LEVELUP_VERSION "0.5.6")
+endif ()
 if (LEVELUP_ENABLE_WEBRTC)
     set(MOONLIGHT_APP_VERSION "${LEVELUP_VERSION}")
 else ()

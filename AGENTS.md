@@ -1,26 +1,37 @@
-# LevelUP
+# LevelUP Core — 开发约定
 
-LevelUP is a native cloud-gaming client for handheld and desktop platforms. The Gizlet OS target is the R36S (RK3326, 640×480) running Gizlet Runtime 1. Build, packaging, controls and the platform-specific notes are in [README.md](README.md) and [docs/r36s-gizlet.md](docs/r36s-gizlet.md).
+本仓库是 LevelUP 的共享核心，上游是 `John-L-CN/levelup-switch`（`upstream` remote）。
+三个平台壳仓（`levelup-pc`、`levelup-linux-handheld`、`levelup-android-tv`）以 fork + overlay 的方式消费本仓库。
 
-## Commands
+## 边界
 
-Run these from the repository root. `./scripts/dev.sh test` must pass before each commit. Run `./scripts/dev.sh package` after changing the build, packaging, Store assets or `gizlet.toml`.
+- 这里只放**所有平台共享**的代码、资源和构建逻辑：`app/` 共享源、`resources/`、`extern/` 子模块、`tests/`、公共 `CMakeLists.txt` 与共享脚本。
+- 平台壳专属内容放各自壳仓：Android Gradle 工程与构建脚本、Windows/Linux 打包脚本、Gizlet 商店配置与产物、Ports 打包、各平台 CI/发布工作流与平台 README。
+- 平台差异继续留在共享源码的 `#ifdef` 条件编译里；不要把某个平台的整段代码复制成独立分叉。
+- 两个已移除的入口（`scripts/dev.sh`、`.github/workflows/*` 的平台工作流）由壳仓各自维护；不要在 core 里恢复 Gizlet/PC 打包脚本。
 
-| Command | Does |
-| --- | --- |
-| `./scripts/dev.sh test` | Runs the host-side protocol, audio, decoder-policy, updater, search and resource/gamepad patch tests. |
-| `./scripts/dev.sh package` | Builds the R36S/Gizlet `.gzl` into `dist/`. On x86_64 it needs `GIZLET_ARM64_SYSROOT` and `GIZLET_ARM64_DEPS_PREFIX`; on a native aarch64 host it uses system packages. |
-| `./scripts/dev.sh run` | Starts an existing `build-gizlet`, `build-linux-arm64` or Windows build for local UI work. |
-| `cmake --build build-gizlet` | Rebuilds an already configured R36S/Gizlet build tree. Configure it through the packaging flow first. |
+## 上游同步
 
-## Gizlet rules
+- `git fetch upstream && git merge upstream/main`：把 Switch 上游的共享更新合进 core。
+- 同步后必须跑 `bash scripts/host-tests.sh`，并至少在一个壳仓验证构建。
+- 下游壳仓同步 core 时，冲突应只出现在壳仓自己改过的文件；**不要**修改 core 已占用的文件路径。
 
-- `gizlet.toml` describes the app for the Store and devices, as the [format specification](https://github.com/gizlet/gizlet/blob/main/docs/gizlet-toml.md) defines. Keep `io.github.levelup.levelup`, the package target `aarch64-unknown-linux-gnu`, the `lite` tier and the save layout compatible with released versions.
-- Every push to `main` publishes a development release `<version>-dev.<run number>` through CI to the Store's dev channel. The tag `v<version>` on a commit in `main` publishes the stable release, with `gizlet.toml`'s `version` matching the tag without the `v`. After a stable release, raise `version` in a pull request. Keep `gizlet.toml`'s version plain, without `-` or `+`.
-- Design for the R36S's 640×480 screen and gamepad-first navigation. Every screen must be usable with the D-pad, A and B; do not depend on a mouse, touch or a physical keyboard. Confirm and back follow the Launcher's A/B setting where the platform provides it.
-- Gizlet OS launches apps as an unprivileged user and its package directory is read-only. The entry point is the static ELF launcher in `tools/gizlet-launcher/launcher.c`. It invokes Runtime 1's loader with the app's bundled libraries, so keep the runtime environment exports and the recursive library bundling in `scripts/package_gizlet.py` intact. Persist personal state under the directory the platform provides; do not write into the installed package.
-- The R36S package is a native ARM64 app. It does not ship a `wasm32-unknown-emscripten` package, as [README.md](README.md) explains; do not add placeholder web scripts or claim a browser build.
-- Store about pages are rendered by Gizlet's simple Markdown renderer. It does not support pipe tables: a Markdown table is rendered as one paragraph of raw `|` text. Use headings, bullet lists and short paragraphs for Store pages instead of tables.
-- Store art lives under `store/`. Keep `icon.png` square (at least 256×256; currently 512×512), `cover.jpg` 16:9 (at least 1280×720), screenshots 4:3 captures of at least 1024×768, and the Chinese and English `about` pages in sync. Update the `[controls]` entries in `gizlet.toml` when the lobby controls change.
-- Update [PrivacyPolicy.md](PrivacyPolicy.md) and both Store about pages when network endpoints, local data or data sharing change. Do not add analytics, advertising SDKs or credential uploads without updating the policy.
-- Ship only code and assets the project may redistribute. Keep upstream Borealis/Moonlight-Switch notices and the GPL-3.0-or-later licence; game names, cover art and screenshots remain the property of their respective owners.
+## 版本
+
+- `LEVELUP_VERSION` 是默认回退值，壳仓 configure 时用 `-DLEVELUP_VERSION=<版本>` 覆盖。
+- 应用内「关于」/更新用的版本号跟壳仓的发布 tag 走，不要把壳仓版本写回 core。
+
+## 更新源
+
+- Gizlet 客户端更新清单默认源指向 `John-L-CN/levelup-linux-handheld`（`app/src/levelup/updater.cpp` 的 `defaultGizletManifestUrls()`，单测 `tests/test_m9_updater.cpp` 有断言）。
+- Switch 更新源仍指向 `John-L-CN/levelup-switch`。
+
+## 测试
+
+- `bash scripts/host-tests.sh` 必须通过（协议/音频/解码策略/更新/搜索 + borealis 补丁自测）。
+- 共享行为改动要补/改 `tests/` 用例。
+
+## 许可
+
+- 所有新增文件保持 GPL-3.0 兼容；保留上游 Borealis / Moonlight-Switch 版权与 `LICENSE`。
+- 不分发第三方游戏封面/商标素材，除非项目已有授权。
