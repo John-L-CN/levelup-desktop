@@ -112,10 +112,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gizlet-packages
+          # Keep only files under dist/ here: store-channels.yml downloads this
+          # artifact and expects the .gzl at its root (the common parent is dist).
           path: |
             dist/*.gzl
             dist/update-gizlet.json
-            dist-ports/LevelUP-Ports-R36S-v*.zip
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handheld-ports
+          path: dist-ports/LevelUP-Ports-R36S-v*.zip
           if-no-files-found: error
           overwrite: true
 
@@ -142,6 +149,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: gizlet-packages
+          path: gizlet-release-packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: handheld-ports
           path: gizlet-release-packages
       - name: Upload update-gizlet.json and Ports zip to the release
         env:
