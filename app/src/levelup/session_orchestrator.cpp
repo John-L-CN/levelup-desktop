@@ -970,6 +970,9 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     rcfg.noTlsVerify = true;
     rcfg.vqFirst = cfg.vqFirst;
     rcfg.videoLevel = m_desiredVideoLevel.load();
+    // 1x 费率档（billingTier=0）把 REMB 上报上限压到 12 Mbps，避免 level 3 在 1x 费率下
+    // 吃掉超过 12 Mbps 的带宽而亏损；1.5x 档保持原有 20 Mbps 上限。
+    rcfg.rembBitrateBps = rembBitrateBpsForBillingTier(cfg.billingTier);
     // 官方按 access_info 下发的区域专用 STUN 打洞；拿不到就用内置公共 STUN
     rcfg.areaStunHost = applyRes.areaStunAddress;
     rcfg.areaStunPort = applyRes.areaStunPort;

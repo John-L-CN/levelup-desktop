@@ -25,6 +25,8 @@ struct RtcConfig {
     bool noTlsVerify = true;
     bool vqFirst = true;
     int videoLevel = 3;
+    /// 客户端每秒向云端上报的 REMB 下行带宽上限（bps）。1x 费率档由编排层设为 12 Mbps。
+    uint32_t rembBitrateBps = 20000000U;
     // union apply 回显的「该区域专用 STUN」（access_info.area_stun_address/port）。
     // 非空时作为首个 ICE 服务器，打洞命中率与区域一致性都比公共 STUN 好。
     std::string areaStunHost;

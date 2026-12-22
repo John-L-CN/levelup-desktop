@@ -1764,7 +1764,7 @@ bool RtcSession::start(int timeoutMs, std::string* errOut, const std::atomic<boo
         logInfo("[RTC] Track mid=" + track->mid() + " kind=" + kind);
 
         if (kind == "video") {
-            auto rh = std::make_shared<LevelUpRtcpHandler>(true, 20000000U);
+            auto rh = std::make_shared<LevelUpRtcpHandler>(true, impl->cfg.rembBitrateBps);
             {
                 std::lock_guard lock(impl->trackMu);
                 impl->videoTrack = track;

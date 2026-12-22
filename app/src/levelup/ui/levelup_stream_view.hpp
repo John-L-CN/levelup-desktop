@@ -134,6 +134,11 @@ class LevelUpStreamView : public brls::Box {
     uint64_t m_prevRtpBytesRecv = 0;
     double m_fpsEstimate = 0.0;
     double m_bitrateKbps = 0.0;
+    // 本次串流实际使用的码率档与费率档；1x 费率下下行媒体带宽超过 12 Mbps 时由
+    // m_bitrateGuard 逐级降档兜底（见 StandardTierBitrateGuard）。
+    int m_effectiveVideoLevel = 2;
+    int m_effectiveBillingTier = 0;
+    StandardTierBitrateGuard m_bitrateGuard;
     std::array<LossBucket, kLossWindowBuckets> m_lossWindow{};
     size_t m_lossWindowIdx = 0;
     uint64_t m_prevRtpPacketsLost = 0;
