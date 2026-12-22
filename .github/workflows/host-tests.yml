@@ -21,6 +21,6 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ python3 zlib1g-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends g++ python3 zlib1g-dev libzstd-dev nlohmann-json3-dev
       - name: Run shared host tests
         run: bash scripts/host-tests.sh
