@@ -37,7 +37,17 @@ struct GamesLibrary {
 };
 
 struct AppConfig {
-    static constexpr int kHandheldResAuto = 0; // 自动：按设备实际分辨率申请实例
+    static constexpr int kQuality720High = 0;
+    static constexpr int kQuality720Native = 1;
+    static constexpr int kQuality1080High = 2;
+    static constexpr int kQuality1080Native = 3;
+    static constexpr int kQualityAuto = 4; // 自动：按设备实际分辨率申请实例
+#ifdef __SWITCH__
+    static constexpr int kQualityDefault = kQuality1080High;
+#else
+    static constexpr int kQualityDefault = kQualityAuto;
+#endif
+    static constexpr int kHandheldResAuto = 0; // 兼容旧配置字段值
     static constexpr int kHandheldRes720 = 720;
     static constexpr int kHandheldRes1080 = 1080;
     /// 串流触屏鼠标模式：0=点击模式（绝对坐标直点），1=触控板模式（相对移动+轻触点击），2=鼠标锁定（触屏不传递到游戏，仅响应悬浮按钮）。
@@ -62,13 +72,9 @@ struct AppConfig {
     // 两者都是大厅预热测速（/v1/speed/dialpoints）的必要参数，学到后持久化。
     std::string lpUuid;
     int64_t lastPkgName = 0;
-    int videoLevelOverride = 0;
-#ifdef __SWITCH__
-    int handheldResolution = kHandheldRes1080; // 掌机默认 1080p（2 档 12M/s）超采样，底座固定 1080p
-#else
-    int handheldResolution = kHandheldResAuto; // 桌面 / Android 默认按设备实际分辨率申请实例
-#endif
+    int videoProfile = kQualityDefault;
     bool vqFirst = true;         // default true (VQ_FIRST)
+    bool lowLatencyMode = true;  // default true (低延迟渲染：Smart Latest-Frame-Wins)
     bool rumbleEnabled = true;   // default true
     int rumbleStrength = 100;    // 0..100
     bool uiSoundEnabled = true;  // default true (Switch 系统界面音效)
@@ -93,8 +99,8 @@ std::string normalizeSearchStr(std::string_view s);
 std::string compactSearchStr(std::string_view s);
 std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::string_view query);
 
-/// 归一化掌机分辨率高度（仅接受 720 / 1080，其余值回落为 1080）。
-int normalizeHandheldResolution(int res);
+/// 归一化画质档位（0=720p超清, 1=720p准原生, 2=1080p超清, 3=1080p准原生, 4=按设备分辨率）。
+int normalizeVideoProfile(int profile);
 
 /// 归一化触屏鼠标模式（仅接受 0=点击 / 1=触控板 / 2=鼠标锁定，其余值回落为 0）。
 int normalizeTouchMouseMode(int mode);
@@ -129,22 +135,20 @@ inline bool isUiXboxAbxy(int mode) {
 /// 超过 1920×1080 时等比缩到 1080p 以内（云端档位与解码预算上限）。
 std::pair<int, int> fitDeviceResolution(int deviceW, int deviceH);
 
-/// 根据是否底座模式、分辨率设置与设备实际分辨率，决定向云端申请的目标分辨率。
-///
-/// - `kHandheldRes720` / `kHandheldRes1080`：显式指定，忽略设备尺寸（超采样/省流量的手动选择）。
-/// - `kHandheldResAuto`：按设备分辨率（`deviceW/deviceH`，即 Borealis 的物理窗口像素）；
-///   Switch 端没有「自动」档，但传进来也按 底座 1080p / 掌机 720p 处理。
+/// 根据是否底座模式、画质档位与设备实际分辨率，决定向云端申请的目标分辨率。
 std::pair<int, int> resolveTargetResolution(bool docked,
-                                            int handheldResolution,
+                                            int videoProfile,
                                             int deviceW = 0,
                                             int deviceH = 0);
 
-inline int resolveEffectiveVideoLevel(int targetHeight, int videoLevelOverride) {
-    if (videoLevelOverride == 2 || videoLevelOverride == 3) {
-        return videoLevelOverride;
-    }
-    return targetHeight >= AppConfig::kHandheldRes1080 ? 2 : 3;
-}
+/// 档位对应的码率档（2=超清, 3=准原生）。
+int videoProfileVideoLevel(int videoProfile);
+
+/// 档位对应的账号计费档（仅 1080p 准原生为 1，其余为 0）。
+int videoProfileBillingTier(int videoProfile);
+
+/// 档位是否为准原生（2=超清, 3=准原生）。
+bool videoProfileIsNative(int videoProfile);
 
 class Store {
   public:

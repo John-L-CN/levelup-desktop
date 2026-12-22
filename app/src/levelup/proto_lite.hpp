@@ -16,6 +16,7 @@ constexpr uint32_t kCmdReqLaunchGame = 7;
 constexpr uint32_t kCmdRspLaunchGame = 8;
 constexpr uint32_t kCmdReqExitGame = 9;
 constexpr uint32_t kCmdNtfGameStatus = 17;
+constexpr uint32_t kCmdNtfGameCharge = 29; // CGNtfGameCharge: 余额/扣费状态推送
 constexpr uint32_t kCmdReqAllocVPad = 33;
 constexpr uint32_t kCmdRspAllocVPad = 34;
 constexpr uint32_t kCmdReqFreeVPad = 35;
@@ -73,6 +74,17 @@ struct HeartbeatRsp {
     int periodMs = 0;
 };
 
+/// CGNtfGameCharge (BE cmd=29) —— 字段号与官方 Cloudgame.CGNtfGameCharge 一致。
+struct GameChargeNotify {
+    int64_t uid = 0;
+    int64_t gid = 0;
+    int64_t leftDuration = 0;    // seconds
+    int64_t effectTimestamp = 0;
+    int chargeEvent = 0;         // 0/1/2
+    int64_t usedDuration = 0;    // seconds
+    int64_t oldLeftDuration = 0; // seconds
+};
+
 struct AllocVPadRsp {
     bool ok = false;
     int vpadId = 0;
@@ -112,6 +124,7 @@ bool parseGameResource(const uint8_t* data, size_t len, GameResource& out, std::
 
 std::vector<uint8_t> buildHeartbeatReq(int64_t seq, std::string_view token, int64_t timestampMs = 0);
 HeartbeatRsp parseHeartbeatRsp(const uint8_t* data, size_t len);
+bool parseGameChargeNotify(const uint8_t* data, size_t len, GameChargeNotify& out, std::string* err = nullptr);
 
 std::vector<uint8_t> buildStreamStatusNtf(bool playing, std::string_view token, int64_t timestampMs = 0);
 

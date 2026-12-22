@@ -513,12 +513,16 @@ std::vector<GameEntry> matchGames(const std::vector<GameEntry>& games, std::stri
     return out;
 }
 
-int normalizeHandheldResolution(int res) {
-    if (res == AppConfig::kHandheldResAuto) {
-        return AppConfig::kHandheldResAuto;
+int normalizeVideoProfile(int profile) {
+    if (profile >= AppConfig::kQuality720High && profile <= AppConfig::kQuality1080Native) {
+        return profile;
     }
-    return res == AppConfig::kHandheldRes720 ? AppConfig::kHandheldRes720
-                                             : AppConfig::kHandheldRes1080;
+#if !defined(__SWITCH__)
+    if (profile == AppConfig::kQualityAuto) {
+        return AppConfig::kQualityAuto;
+    }
+#endif
+    return AppConfig::kQualityDefault;
 }
 
 int normalizeTouchMouseMode(int mode) {
@@ -583,28 +587,43 @@ std::pair<int, int> fitDeviceResolution(int deviceW, int deviceH) {
 }
 
 std::pair<int, int> resolveTargetResolution(bool docked,
-                                            int handheldResolution,
+                                            int videoProfile,
                                             int deviceW,
                                             int deviceH) {
-    const int hh = normalizeHandheldResolution(handheldResolution);
+    const int profile = normalizeVideoProfile(videoProfile);
 #ifdef __SWITCH__
-    // Switch：底座恒 1080p，掌机按设置（720 / 1080，没有「自动」档）。
-    if (docked) {
+    if (docked || profile == AppConfig::kQuality1080High ||
+        profile == AppConfig::kQuality1080Native) {
         return {1920, 1080};
     }
-    return hh == AppConfig::kHandheldRes720 ? std::pair<int, int>{1280, 720}
-                                            : std::pair<int, int>{1920, 1080};
+    return {1280, 720};
 #else
     (void)docked;
-    if (hh == AppConfig::kHandheldRes720) {
+    if (profile == AppConfig::kQuality720High || profile == AppConfig::kQuality720Native) {
         return {1280, 720};
     }
-    if (hh == AppConfig::kHandheldRes1080) {
+    if (profile == AppConfig::kQuality1080High || profile == AppConfig::kQuality1080Native) {
         return {1920, 1080};
     }
-    // 自动档：按设备实际分辨率申请实例（小窗口 / 非标准分辨率照实报）。
     return fitDeviceResolution(deviceW, deviceH);
 #endif
+}
+
+int videoProfileVideoLevel(int videoProfile) {
+    const int profile = normalizeVideoProfile(videoProfile);
+    if (profile == AppConfig::kQuality720Native || profile == AppConfig::kQuality1080Native) {
+        return 3;
+    }
+    return 2;
+}
+
+int videoProfileBillingTier(int videoProfile) {
+    return normalizeVideoProfile(videoProfile) == AppConfig::kQuality1080Native ? 1 : 0;
+}
+
+bool videoProfileIsNative(int videoProfile) {
+    const int profile = normalizeVideoProfile(videoProfile);
+    return profile == AppConfig::kQuality720Native || profile == AppConfig::kQuality1080Native;
 }
 
 std::string Store::defaultDataDir() {
@@ -778,25 +797,30 @@ AppConfig Store::loadConfig() const {
                 cfg.cred.mobile = j.value("mobile", "");
                 cfg.lpUuid = j.value("lpUuid", "");
                 cfg.lastPkgName = j.value("lastPkgName", int64_t{0});
-                const int vlOv = j.value("vlOverride", 0);
-                cfg.videoLevelOverride = (vlOv == 2 || vlOv == 3) ? vlOv : 0;
-                int hhRes = AppConfig::kHandheldRes1080;
-                if (j.contains("handheldResolution") && j["handheldResolution"].is_number_integer()) {
-                    hhRes = j["handheldResolution"].get<int>();
-                }
-                // 配置版本 2 起的语义：桌面 / Android 的 handheldResolution 默认「自动」（按设备
-                // 实际分辨率申请实例）。版本 1 里这个字段的 1080 是默认值而不是用户的选择，
-                // 所以老配置迁移一次：非 720 的旧值一律落到自动档（想强制 1080 在设置里重选即可）。
+                cfg.videoProfile = AppConfig::kQualityDefault;
                 const int configVersion = j.value("configVersion", 1);
-                if (configVersion < 2) {
+                if (j.contains("videoProfile") && j["videoProfile"].is_number_integer()) {
+                    cfg.videoProfile = normalizeVideoProfile(j["videoProfile"].get<int>());
+                } else if (j.contains("handheldResolution") &&
+                           j["handheldResolution"].is_number_integer()) {
+                    const int hhRes = j["handheldResolution"].get<int>();
 #if !defined(__SWITCH__)
-                    if (hhRes != AppConfig::kHandheldRes720) {
-                        hhRes = AppConfig::kHandheldResAuto;
+                    if (hhRes == AppConfig::kHandheldResAuto ||
+                        (configVersion < 2 && hhRes != AppConfig::kHandheldRes720)) {
+                        cfg.videoProfile = AppConfig::kQualityAuto;
+                    } else if (hhRes == AppConfig::kHandheldRes720) {
+                        cfg.videoProfile = AppConfig::kQuality720High;
+                    } else {
+                        cfg.videoProfile = AppConfig::kQuality1080High;
                     }
+#else
+                    cfg.videoProfile = hhRes == AppConfig::kHandheldRes720
+                                           ? AppConfig::kQuality720High
+                                           : AppConfig::kQuality1080High;
 #endif
                 }
-                cfg.handheldResolution = normalizeHandheldResolution(hhRes);
                 cfg.vqFirst = j.value("vqFirst", true);
+                cfg.lowLatencyMode = j.value("lowLatencyMode", true);
                 cfg.rumbleEnabled = j.value("rumbleEnabled", true);
                 cfg.rumbleStrength = std::clamp(j.value("rumbleStrength", 100), 0, 100);
                 cfg.uiSoundEnabled = j.value("uiSoundEnabled", true);
@@ -855,9 +879,9 @@ bool Store::saveConfig(const AppConfig& cfg) const {
         {"mobile", cfg.cred.mobile},
         {"lpUuid", cfg.lpUuid},
         {"lastPkgName", cfg.lastPkgName},
-        {"vlOverride", (cfg.videoLevelOverride == 2 || cfg.videoLevelOverride == 3) ? cfg.videoLevelOverride : 0},
-        {"handheldResolution", normalizeHandheldResolution(cfg.handheldResolution)},
+        {"videoProfile", normalizeVideoProfile(cfg.videoProfile)},
         {"vqFirst", cfg.vqFirst},
+        {"lowLatencyMode", cfg.lowLatencyMode},
         {"rumbleEnabled", cfg.rumbleEnabled},
         {"rumbleStrength", std::clamp(cfg.rumbleStrength, 0, 100)},
         {"uiSoundEnabled", cfg.uiSoundEnabled},

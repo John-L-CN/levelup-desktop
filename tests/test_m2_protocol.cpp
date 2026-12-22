@@ -308,6 +308,58 @@ int main() {
         assert(remJson.at("dpadId") == 1);
     }
 
+    // 8. Quality tier config, balance time conversion, consumeData, rechargeQRCode & BE cmd29
+    {
+        int choose = -1;
+        const auto cfgJson = nlohmann::json::parse(R"({"configList":[{"configId":0,"choose":1}]})");
+        assert(parseUserConfigEnvelope(cfgJson, 0, choose) && choose == 1);
+
+        UserInfo ui;
+        ui.idleTime = true;
+        ui.hpPower = 600;
+        ui.hpPowerDuration = 3600;
+        ui.mpPower = 300;
+        ui.mpPowerDuration = 1800;
+        const auto idle1x = convertPowerToPeriodMinutes(ui, 0);
+        assert(idle1x.hp == 60 && idle1x.mp == 30);
+        const auto idle15x = convertPowerToPeriodMinutes(ui, 1);
+        assert(idle15x.hp == 40 && idle15x.mp == 20);
+        ui.idleTime = false;
+        const auto busy1x = convertPowerToPeriodMinutes(ui, 0);
+        assert(busy1x.hp == 30 && busy1x.mp == 15);
+        const auto busy15x = convertPowerToPeriodMinutes(ui, 1);
+        assert(busy15x.hp == 20 && busy15x.mp == 10);
+
+        GameStartInfo gsi;
+        const auto startJson = nlohmann::json::parse(
+            R"({"proData":"p","gameName":"g","resolution":1,"tid":"tid-42","gameDuration":{"remainDuration":300,"remainPower":50},"platformInfo":{"userId":"u1","pkgName":99}})");
+        assert(parseGameStartEnvelope(startJson, "", gsi));
+        assert(gsi.resolution == 1 && gsi.tid == "tid-42" && gsi.remainDuration == 300 && gsi.remainPower == 50);
+
+        ConsumeDataInfo cdi;
+        assert(parseConsumeDataEnvelope(
+            nlohmann::json::parse(R"({"duration":125,"power":30,"hpPower":20,"mpPower":10,"desc":"ok"})"), cdi));
+        assert(cdi.duration == 125 && cdi.hpPower == 20 && cdi.mpPower == 10);
+
+        RechargeQRCodeResult qr;
+        assert(parseRechargeQRCodeEnvelope(
+            nlohmann::json::parse(R"({"type":1,"codeId":"c1","buffer":"AAAA","msg":"ok"})"), qr));
+        assert(qr.codeId == "c1" && qr.buffer == "AAAA");
+
+        std::vector<uint8_t> chargePb;
+        appendVarintField(chargePb, 2, 1001);
+        appendVarintField(chargePb, 3, 2002);
+        appendVarintField(chargePb, 4, 180);
+        appendVarintField(chargePb, 5, 1700000000);
+        appendVarintField(chargePb, 6, 0);
+        appendVarintField(chargePb, 7, 600);
+        appendVarintField(chargePb, 8, 240);
+        GameChargeNotify ntf;
+        assert(parseGameChargeNotify(chargePb.data(), chargePb.size(), ntf));
+        assert(ntf.uid == 1001 && ntf.gid == 2002 && ntf.leftDuration == 180 &&
+               ntf.chargeEvent == 0 && ntf.usedDuration == 600 && ntf.oldLeftDuration == 240);
+    }
+
     std::cout << "test_m2_protocol: ALL PASSED\n";
     return 0;
 }

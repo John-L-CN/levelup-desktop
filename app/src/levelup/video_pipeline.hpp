@@ -122,8 +122,12 @@ class VideoPipeline {
     void setFirstFrameCallback(FirstFrameCallback cb);
     void setBeforeCodecCloseCallback(BeforeCodecCloseCallback cb);
 
-    void start(int initialWidth = 1280, int initialHeight = 720, int targetFps = 60);
+    void start(int initialWidth = 1280,
+               int initialHeight = 720,
+               int targetFps = 60,
+               bool lowLatencyMode = true);
     void stop();
+    void setLowLatencyMode(bool enabled);
 
     void pushRtp(uint16_t seq, uint8_t pt, const uint8_t* payload, size_t len, bool marker, uint32_t ts);
     void onTransportLoss(int64_t lossDelta);
@@ -151,6 +155,7 @@ class VideoPipeline {
   private:
     struct FrameItem {
         std::vector<uint8_t> annexb;
+        size_t dataLen = 0;
         bool isKey = false;
         uint32_t pts = 0;
         bool flushBeforeFeed = false;
@@ -165,6 +170,7 @@ class VideoPipeline {
     H264Depacketizer m_depack;
     H265Depacketizer m_depack265;
     RtpReorderBuffer m_reorder{RtpReorderBuffer::kDefaultLimit, RtpReorderBuffer::kDefaultWaitMs};
+    ReorderCallbacks m_reorderCb;
     mutable std::mutex m_rtpMu;
 
     SelfHealPolicy m_heal;

@@ -22,6 +22,7 @@ public:
     AVFrame* acquireWriteFrame();
     void recycleWriteFrame(AVFrame*& frame);
     void configure(size_t queueLimit, int streamFps, bool transferOwnershipEnabled, size_t capacityLimit = 0);
+    void setLowLatencyMode(bool enabled);
     static size_t capacityFor(size_t configuredQueueSize);
 
     [[nodiscard]] size_t size() const;
@@ -38,6 +39,7 @@ public:
     [[nodiscard]] size_t getLocalClockPacedFrameStat() const;
     [[nodiscard]] size_t getPlayoutResyncStat() const;
     [[nodiscard]] double getEstimatedSourceFps() const;
+    [[nodiscard]] uint64_t getRenderQueueWaitEmaUs() const;
 
     void cleanup();
 
@@ -50,10 +52,14 @@ private:
     void trimToPlayoutWindowLocked();
     size_t limit = 0;
     std::queue<AVFrame*> queue;
+    std::queue<std::chrono::steady_clock::time_point> enqueueTimes;
     std::queue<AVFrame*> freeQueue;
     AVFrame* bufferFrame = nullptr;
     bool transferOwnership = false;
+    bool lowLatencyLatestWins = false;
     size_t targetBufferedFrames = 0;
+    size_t consecutiveBacklogPops = 0;
+    uint64_t renderQueueWaitEmaUs = 0;
     int streamFps = 0;
     std::chrono::nanoseconds adaptiveFrameInterval{0};
     std::chrono::steady_clock::time_point lastDraw{};
@@ -108,9 +114,17 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
         m_frame_queue.recycleWriteFrame(frame);
     }
 
-    void prepare(int streamFps, bool transferOwnership = false, size_t capacityLimit = 0)
+    void prepare(int streamFps,
+                 bool transferOwnership = false,
+                 size_t capacityLimit = 0,
+                 bool lowLatencyLatestWins = false)
     {
         m_frame_queue.configure(Settings::instance().frames_queue_size(), streamFps, transferOwnership, capacityLimit);
+        m_frame_queue.setLowLatencyMode(lowLatencyLatestWins);
+    }
+
+    void setLowLatencyMode(bool enabled) {
+        m_frame_queue.setLowLatencyMode(enabled);
     }
 
     void cleanup() {
@@ -131,6 +145,7 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getFrameQueueLocalClockPacedFrameStat() const { return m_frame_queue.getLocalClockPacedFrameStat(); }
     [[nodiscard]] size_t getFrameQueuePlayoutResyncStat() const { return m_frame_queue.getPlayoutResyncStat(); }
     [[nodiscard]] double getFrameQueueEstimatedSourceFps() const { return m_frame_queue.getEstimatedSourceFps(); }
+    [[nodiscard]] uint64_t getRenderQueueWaitEmaUs() const { return m_frame_queue.getRenderQueueWaitEmaUs(); }
 
   private:
     AVFrameQueue m_frame_queue;

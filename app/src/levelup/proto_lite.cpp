@@ -335,6 +335,22 @@ HeartbeatRsp parseHeartbeatRsp(const uint8_t* data, size_t len) {
     return rsp;
 }
 
+bool parseGameChargeNotify(const uint8_t* data, size_t len, GameChargeNotify& out, std::string* err) {
+    out = GameChargeNotify{};
+    std::vector<ProtoField> fields;
+    if (!parseFields(data, len, fields, err)) {
+        return false;
+    }
+    out.uid = static_cast<int64_t>(getFieldU64(fields, 2, 0));
+    out.gid = static_cast<int64_t>(getFieldU64(fields, 3, 0));
+    out.leftDuration = static_cast<int64_t>(getFieldU64(fields, 4, 0));
+    out.effectTimestamp = static_cast<int64_t>(getFieldU64(fields, 5, 0));
+    out.chargeEvent = static_cast<int>(getFieldU64(fields, 6, 0));
+    out.usedDuration = static_cast<int64_t>(getFieldU64(fields, 7, 0));
+    out.oldLeftDuration = static_cast<int64_t>(getFieldU64(fields, 8, 0));
+    return true;
+}
+
 std::vector<uint8_t> buildStreamStatusNtf(bool playing, std::string_view token, int64_t timestampMs) {
     const int64_t nowMs = timestampMs > 0 ? timestampMs : unixMillisNow();
     const std::string reqId = "StreamStatus_" + std::to_string(nowMs);

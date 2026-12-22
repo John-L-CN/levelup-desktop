@@ -636,6 +636,15 @@ void RtpReorderBuffer::push(uint16_t seq,
         }
     }
 
+    // Zero-copy fast path for in-order packets when no reorder backlog exists.
+    if (diff == 0 && m_pending.empty()) {
+        m_expect = static_cast<uint16_t>(m_expect + 1U);
+        if (cb.deliver) {
+            cb.deliver(payload, len, marker, ts, seq, pt);
+        }
+        return;
+    }
+
     if (m_pending.find(seq) != m_pending.end()) {
         return;
     }
