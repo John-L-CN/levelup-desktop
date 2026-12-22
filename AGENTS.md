@@ -1,37 +1,37 @@
-# LevelUP Core — 开发约定
+# LevelUP Linux Handheld — 开发约定
 
-本仓库是 LevelUP 的共享核心，上游是 `John-L-CN/levelup-switch`（`upstream` remote）。
-三个平台壳仓（`levelup-pc`、`levelup-linux-handheld`、`levelup-android-tv`）以 fork + overlay 的方式消费本仓库。
+ARM Linux 掌机平台壳仓，上游是 `John-L-CN/levelup-core`（`upstream` remote）。本仓库公开开源。
 
 ## 边界
 
-- 这里只放**所有平台共享**的代码、资源和构建逻辑：`app/` 共享源、`resources/`、`extern/` 子模块、`tests/`、公共 `CMakeLists.txt` 与共享脚本。
-- 平台壳专属内容放各自壳仓：Android Gradle 工程与构建脚本、Windows/Linux 打包脚本、Gizlet 商店配置与产物、Ports 打包、各平台 CI/发布工作流与平台 README。
-- 平台差异继续留在共享源码的 `#ifdef` 条件编译里；不要把某个平台的整段代码复制成独立分叉。
-- 两个已移除的入口（`scripts/dev.sh`、`.github/workflows/*` 的平台工作流）由壳仓各自维护；不要在 core 里恢复 Gizlet/PC 打包脚本。
+- 只放 ARM Linux 掌机的平台代码、启动器、打包脚本、商店素材与 CI：`gizlet.toml`、`store/`、`tools/gizlet-launcher/`、`ports/`、`scripts/dev.sh`、`scripts/package_*.py`、`.github/workflows/store-ci.yml` 等。
+- 共享协议、会话、媒体管线、UI、资源、根 `CMakeLists.txt` 属于 core；需要改动先在 `levelup-core` 提交，再从 core 合入。
+- 不要恢复 PC / Android 的打包与工作流。
 
-## 上游同步
+## R36S 双产物（硬性要求）
 
-- `git fetch upstream && git merge upstream/main`：把 Switch 上游的共享更新合进 core。
-- 同步后必须跑 `bash scripts/host-tests.sh`，并至少在一个壳仓验证构建。
-- 下游壳仓同步 core 时，冲突应只出现在壳仓自己改过的文件；**不要**修改 core 已占用的文件路径。
+每次构建/发版必须同时产出：
 
-## 版本
+1. **Gizlet 版**：`./scripts/dev.sh package` → `dist/*.gzl`（`io.github.levelup.levelup`，Gizlet Store）
+2. **Ports 版**：`./scripts/dev.sh ports` → `dist-ports/LevelUP-Ports-R36S-v<版本>.zip`（dArkOS / ArkOS，`LevelUP.sh` 启动）
 
-- `LEVELUP_VERSION` 是默认回退值，壳仓 configure 时用 `-DLEVELUP_VERSION=<版本>` 覆盖。
-- 应用内「关于」/更新用的版本号跟壳仓的发布 tag 走，不要把壳仓版本写回 core。
+两者共用同一份 `build-gizlet/LevelUP`。`./scripts/dev.sh all` 一次构建、两个包都出；CI 也是 `package` + `ports` 都跑，Release 需同时附上 `.gzl`、`update-gizlet.json` 与 Ports zip。
 
-## 更新源
+## Gizlet 规则（保持与已发布版本兼容）
 
-- Gizlet 客户端更新清单默认源指向 `John-L-CN/levelup-linux-handheld`（`app/src/levelup/updater.cpp` 的 `defaultGizletManifestUrls()`，单测 `tests/test_m9_updater.cpp` 有断言）。
-- Switch 更新源仍指向 `John-L-CN/levelup-switch`。
+- `gizlet.toml` 的 `io.github.levelup.levelup`、`aarch64-unknown-linux-gnu`、`lite` tier 与存档布局保持不变；`version` 不带 `-`/`+`（dev 版本号由 gizlet action 写入）。
+- Gizlet OS 以非 root 运行、包目录只读；个人状态写到平台提供的目录，不写安装目录。
+- 入口是静态 ELF `tools/gizlet-launcher/launcher.c`，它用 Runtime 1 的 loader 启动 `bin/levelup`；`scripts/package_gizlet.py` 的运行时环境变量导出与递归库打包不可破坏。
+- 640×480 屏幕、手柄优先导航；A/B 确认/返回跟随平台设置。
+- Store 素材：`store/icon.png` 512×512、`cover.jpg` 16:9 ≥1280×720、4:3 截图 ≥1024×768；中英文 about 页同步，不用 Markdown 管道表格。
 
 ## 测试
 
-- `bash scripts/host-tests.sh` 必须通过（协议/音频/解码策略/更新/搜索 + borealis 补丁自测）。
-- 共享行为改动要补/改 `tests/` 用例。
+- `./scripts/dev.sh test`：先跑共享 `scripts/host-tests.sh`，再跑 `patch_borealis_r36s_gamepad.py --selftest`。
+- 改动打包脚本后，至少验证 `package`（`.gzl`）与 `ports`（`.zip`）两个产物都生成且结构正确。
 
-## 许可
+## 版本与发布
 
-- 所有新增文件保持 GPL-3.0 兼容；保留上游 Borealis / Moonlight-Switch 版权与 `LICENSE`。
-- 不分发第三方游戏封面/商标素材，除非项目已有授权。
+- 版本唯一来源 `gizlet.toml` 的 `version`；发布 tag `vX.Y.Z`。
+- 产物文件名必须带版本号；禁止裸名或 `latest`。
+- 更新说明同步写 README 变更记录与 `store/about.*.md`。

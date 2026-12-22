@@ -1,44 +1,59 @@
-# levelup-core
+# LevelUP Linux Handheld（ARM64 Linux 掌机）
 
-LevelUP 云游戏客户端的**共享核心**：协议栈（client-api / YTCX / BE）、会话编排、WebRTC 与媒体管线、Borealis 大厅 UI、资源、主机侧单测与公共构建脚本。
+LevelUP 云游戏客户端的 **ARM Linux 掌机壳仓**（本仓库公开开源）：面向 R36S（RK3326 / Gizlet OS 与 dArkOS / ArkOS）、其他 ARM64 Linux 掌机与 ARM64 小主机。
 
-## 仓库关系
+本仓库以 [levelup-core](https://github.com/John-L-CN/levelup-core) 为上游（fork + 平台 overlay），共享协议栈、会话、媒体管线、UI、资源与根 CMake 来自 core；这里只放 ARM Linux 掌机的打包、启动器、商店配置、CI 与文档。
 
-```
-John-L-CN/levelup-switch          上游：Switch 1 原生客户端（公开）
-        │  merge / 同步
-        ▼
-John-L-CN/levelup-core            本仓库：共享核心（私有）
-        │  fork + 平台 overlay
-        ├── levelup-pc                x86 PC：Windows x64 / Linux x64（私有）
-        ├── levelup-linux-handheld    ARM Linux 掌机：Ports 版 + Gizlet 版（公开）
-        └── levelup-android-tv        Android / Android TV（私有）
-```
+## 两种 R36S 产物
 
-- `upstream` 指向 `John-L-CN/levelup-switch`，本仓库跟它同步共享代码更新。
-- 三个平台壳仓是 core 的 fork，只追加平台打包、CI、发布与平台专属代码；同步方式是从本仓库 `merge`。
-- 本仓库**不放**各平台的打包脚本、应用商店配置、发布清单与平台 CI。
+同一份 ARM64 构建（`build-gizlet/LevelUP`）会打成两个包，**每次发版两个都要出**：
 
-## 目录
+| 产物 | 目录 | 适用 | 入口 / 安装方式 |
+| --- | --- | --- | --- |
+| **Gizlet 版** `.gzl` | `dist/io.github.levelup.levelup-<版本>-aarch64-unknown-linux-gnu-lite.gzl` | Gizlet OS / Gizlet Store（`io.github.levelup.levelup`） | 静态启动器 `bin/launcher` + `manifest.json`；商店安装/升级，包目录只读 |
+| **Ports 版** `.zip` | `dist-ports/LevelUP-Ports-R36S-v<版本>.zip` | dArkOS / ArkOS 的 Ports（PortMaster 目录） | 解压到 ports 目录，`LevelUP.sh` 启动（`levelup/bin/levelup` + `levelup/lib` + `levelup/resources`） |
 
-- `app/src/levelup/`：LevelUp 协议栈与 UI（共享核心主体）
-- `app/src/` 其余：上游 Moonlight-Switch / Borealis 界面与流式骨架
-- `resources/`：共享资源（字体、布局、游戏库、拼音表）
-- `extern/`：上游子模块（borealis / moonlight-common-c / CImg / mdns / vcpkg）
-- `tests/`：主机侧单测（协议/音频/解码策略/更新/搜索等）
-- `scripts/`：共享构建与 borealis 补丁脚本、Switch 构建入口
-- `CMakeLists.txt`：多平台根构建（平台选择由壳仓传入）
+另外可产出通用 ARM64 AppImage：`dist-linux-arm64/LevelUP-Handheld-ARM64-v<版本>.AppImage`（`bash scripts/build-arm64-appimage.sh`）。
 
-## 构建与测试
-
-根 CMake 仍支持多平台目标，构建入口与依赖准备由各壳仓负责。主机侧单测（无需 Borealis/FFmpeg）：
+## 构建
 
 ```bash
-bash scripts/host-tests.sh
+# 共享主机单测 + 本平台补丁自测
+./scripts/dev.sh test
+
+# 构建一次，分别打包
+./scripts/dev.sh package   # dist/*.gzl（Gizlet）
+./scripts/dev.sh ports     # dist-ports/*.zip（Ports）
+./scripts/dev.sh all       # 构建一次，两个包都出
+
+# 本地运行已有构建
+./scripts/dev.sh run
 ```
 
-`LEVELUP_VERSION` 在 configure 时可由壳仓用 `-DLEVELUP_VERSION=<版本>` 覆盖，默认值仅作回退。
+在 x86_64 上交叉编译需要：
+
+- `GIZLET_ARM64_SYSROOT`：Ubuntu 24.04 ARM64 sysroot
+- `GIZLET_ARM64_DEPS_PREFIX`：libdatachannel 等交叉依赖前缀（默认 `~/levelup-r36s-deps`）
+- 原生 aarch64 主机直接用系统包。
+
+CI：`.github/workflows/store-ci.yml`（push main / tag `v*`）——每次构建都会同时产出 `.gzl` 与 Ports `.zip`，tag `v*` 时发布到 Gizlet Store 并把 `update-gizlet.json` 与 Ports zip 附到 Release。
+
+## 版本与更新
+
+- 版本唯一来源：`gizlet.toml` 的 `version`（Gizlet 商店 action 会写入 dev 版本号）；构建时以 `-DLEVELUP_VERSION=<版本>` 传给 core。
+- `update-gizlet.json` 是 Gizlet 客户端内置更新清单（默认从本仓库读取）；Gizlet 版更新走 `.gzl`，Ports 版随 Release 重下即可。
+- 发布 tag：`vX.Y.Z`。
+- `store/` 是 Gizlet 商店素材（`icon.png`、`cover.jpg`、4:3 截图、中英文 about 页）；页面渲染器不支持 Markdown 管道表格，请用标题与列表。
+
+## 同步 core
+
+```bash
+git fetch upstream
+git merge upstream/main
+```
+
+上游为 `https://github.com/John-L-CN/levelup-core.git`。
 
 ## 许可
 
-GPL-3.0，派生自 [`XITRIX/Moonlight-Switch`](https://github.com/XITRIX/Moonlight-Switch)，保留上游与 Borealis 的版权声明。完整许可见 `LICENSE`，原上游说明见 `docs/UPSTREAM_MOONLIGHT_README.md`。
+GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，见 `LICENSE` 与 `docs/UPSTREAM_MOONLIGHT_README.md`。

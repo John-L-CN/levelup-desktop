@@ -1,0 +1,154 @@
+name: Gizlet CI and Store Release
+
+# Pull requests build and test. Every push to main publishes a development
+# release <version>-dev.<run number> to the Store's dev channel; pushing the tag
+# v<version> on main publishes the stable release. Do not add paths filters.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: store-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  package:
+    name: Test and package (Gizlet OS / R36S)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Checkout required submodules
+        run: |
+          git submodule update --init \
+            extern/borealis extern/moonlight-common-c extern/CImg extern/mdns
+          git -C extern/borealis submodule update --init --recursive
+          git -C extern/moonlight-common-c submodule update --init --recursive
+      # Writes this run's version, such as 0.5.0-dev.12, into the runner's gizlet.toml.
+      - uses: gizlet/.github/.github/actions/version@latest
+      - name: Install ARM64 cross toolchain and target libraries
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture arm64
+          sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<'EOF'
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates noble-backports
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: amd64
+
+          Types: deb
+          URIs: http://security.ubuntu.com/ubuntu/
+          Suites: noble-security
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: amd64
+
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: noble noble-updates noble-backports noble-security
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: arm64
+          EOF
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config file python3 git \
+            g++-aarch64-linux-gnu gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            zlib1g-dev libzstd-dev nlohmann-json3-dev \
+            libavcodec-dev:arm64 libavformat-dev:arm64 libavutil-dev:arm64 libswresample-dev:arm64 \
+            libcurl4-openssl-dev:arm64 libjansson-dev:arm64 libexpat1-dev:arm64 libpng-dev:arm64 \
+            libopus-dev:arm64 libzstd-dev:arm64 zlib1g-dev:arm64 libmbedtls-dev:arm64 \
+            libsdl2-dev:arm64 libgl-dev:arm64 libegl-dev:arm64 libgles-dev:arm64 \
+            libx11-dev:arm64 libxrandr-dev:arm64 libxi-dev:arm64 libxcursor-dev:arm64 \
+            libxinerama-dev:arm64 libwayland-dev:arm64 libxkbcommon-dev:arm64 \
+            libssl-dev:arm64 libsrtp2-dev:arm64 libva-dev:arm64 libdrm-dev:arm64
+      - name: Build fixed libdatachannel with cross compiler
+        run: |
+          set -euo pipefail
+          export GIZLET_ARM64_SYSROOT=/
+          export GIZLET_ARM64_DEPS_PREFIX="$HOME/levelup-r36s-deps"
+          export CC=aarch64-linux-gnu-gcc
+          export CXX=aarch64-linux-gnu-g++
+          export AR=aarch64-linux-gnu-ar
+          export LD=aarch64-linux-gnu-ld
+          git clone https://github.com/paullouisageneau/libdatachannel.git /tmp/libdatachannel
+          git -C /tmp/libdatachannel checkout 2afeedc70878043bcd59d2d726e1476824f687c3
+          git -C /tmp/libdatachannel submodule update --init --recursive
+          cmake -S /tmp/libdatachannel -B /tmp/libdatachannel/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/scripts/gizlet_arm64_toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DNO_EXAMPLES=ON -DNO_TESTS=ON -DUSE_MBEDTLS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$GIZLET_ARM64_DEPS_PREFIX"
+          cmake --build /tmp/libdatachannel/build -j"$(nproc)"
+          cmake --install /tmp/libdatachannel/build
+      - name: Cross-compile, test and package (Gizlet OS / R36S)
+        run: |
+          set -euo pipefail
+          export GIZLET_ARM64_SYSROOT=/
+          export GIZLET_ARM64_DEPS_PREFIX="$HOME/levelup-r36s-deps"
+          export CMAKE_PREFIX_PATH="$GIZLET_ARM64_DEPS_PREFIX"
+          ./scripts/dev.sh test
+          ./scripts/dev.sh package
+          ./scripts/dev.sh ports
+      - name: Generate update manifest
+        run: |
+          GZL="$(ls -1 dist/io.github.levelup.levelup-*-aarch64-unknown-linux-gnu-lite.gzl | head -1)"
+          VERSION="$(basename "$GZL" | sed -E 's/^io\.github\.levelup\.levelup-(.*)-aarch64-unknown-linux-gnu-lite\.gzl$/\1/')"
+          python3 scripts/ci/publish_gizlet_update.py --tag "v$VERSION" --gzl "$GZL" --out dist/update-gizlet.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages
+          path: |
+            dist/*.gzl
+            dist/update-gizlet.json
+            dist-ports/LevelUP-Ports-R36S-v*.zip
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Publish to Gizlet Store
+    needs: package
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))
+    permissions:
+      contents: write
+      id-token: write
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
+
+  update-manifest:
+    name: Attach in-app update manifest
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gizlet-packages
+          path: gizlet-release-packages
+      - name: Upload update-gizlet.json and Ports zip to the release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" gizlet-release-packages/update-gizlet.json --clobber
+          ports_zip=$(ls -1 gizlet-release-packages/LevelUP-Ports-R36S-v*.zip | head -1)
+          gh release upload "$RELEASE_TAG" "$ports_zip" --clobber
