@@ -2,6 +2,8 @@
 
 ARM Linux 掌机平台壳仓，上游是 `John-L-CN/levelup-core`（`upstream` remote）。本仓库公开开源。
 
+本仓库（`levelup-desktop`）是 Gizlet 商店 `io.github.levelup.levelup` 的**唯一发布仓**；原 `levelup-linux-handheld` 已归档，不要向其推送或发布。
+
 ## 边界
 
 - 只放 ARM Linux 掌机的平台代码、启动器、打包脚本、商店素材与 CI：`gizlet.toml`、`store/`、`tools/gizlet-launcher/`、`ports/`、`scripts/dev.sh`、`scripts/package_*.py`、`.github/workflows/store-ci.yml` 等。
