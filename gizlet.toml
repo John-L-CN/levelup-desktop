@@ -1,6 +1,6 @@
-id = "io.github.levelup.levelup"
+﻿id = "io.github.levelup.levelup"
 name = "LevelUP"
-version = "0.5.6"
+version = "0.5.7"
 kind = "app"
 category = "app"
 subcategories = ["media"]

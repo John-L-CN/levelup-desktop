@@ -57,3 +57,12 @@ git merge upstream/main
 ## 许可
 
 GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，见 `LICENSE` 与 `docs/UPSTREAM_MOONLIGHT_README.md`。
+
+## 变更记录
+
+#### v0.5.7（2026-12-22，Gizlet 渠道迁移与画质/带宽策略）
+
+- 发布渠道迁移：Gizlet 版改由 levelup-linux-handheld 仓库构建与发布，应用内更新清单、下载镜像与商店链接同步切换到新仓库。
+- 自动画质默认值：按设备显示分辨率选择码率档，≤720p（含 1280×720）默认使用准原生档（videoLevel 3），高于 720p 默认使用超清档（videoLevel 2）；手动选择的档位不变。
+- 一倍费率带宽上限：1x 费率下 REMB 上报上限 12 Mbps；实测下行码率持续约 3 秒超过 12 Mbps 时，自动把 3 档降回 2 档（12M/s 档），避免超出成本上限。
+- Ports 版（dArkOS / ArkOS）与 Gizlet 版继续同版本同时发布。
