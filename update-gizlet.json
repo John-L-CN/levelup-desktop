@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.7",
-  "tag": "v0.5.7",
-  "filename": "io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72906671,
-  "sha256": "2346d408a0e05e6037da91421fe03fb116363fd6495963591ed29e9833469fef",
-  "published_at": "2026-12-22T09:37:11Z",
-  "changelog": "- 发布渠道迁移：Gizlet 版改由 levelup-linux-handheld 仓库构建与发布，应用内更新清单、下载镜像与商店链接同步切换到新仓库。\n- 自动画质默认值：按设备显示分辨率选择码率档，≤720p（含 1280×720）默认使用准原生档（videoLevel 3），高于 720p 默认使用超清档（videoLevel 2）；手动选择的档位不变。\n- 一倍费率带宽上限：1x 费率下 REMB 上报上限 12 Mbps；实测下行码率持续约 3 秒超过 12 Mbps 时，自动把 3 档降回 2 档（12M/s 档），避免超出成本上限。\n- Ports 版（dArkOS / ArkOS）与 Gizlet 版继续同版本同时发布。",
+  "version": "0.5.8",
+  "tag": "v0.5.8",
+  "filename": "io.github.levelup.levelup-0.5.8-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72906276,
+  "sha256": "f3030d562a47f87b3555baee4aa4a175a95d9e632d9a47366eb5375f5b6b160b",
+  "published_at": "2026-12-22T10:39:09Z",
+  "changelog": "- Gizlet 商店发布仓库切回 levelup-desktop（商店条目按 GitHub 仓库 id 绑定；该仓库内容已替换为 Linux 掌机壳），应用内更新清单、下载镜像与商店链接同步指向 levelup-desktop。\n- 包含 v0.5.7 的全部改动：≤720p（含 1280×720）自动档默认 3 档（准原生）、高于 720p 默认 2 档（超清）；1x 费率下行带宽上限 12 Mbps（REMB 上限 + 超限自动降档）；Ports 版与 Gizlet 版同版本发布。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.8/io.github.levelup.levelup-0.5.8-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906671
+      "download_size": 72906276
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.8/io.github.levelup.levelup-0.5.8-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906671
+      "download_size": 72906276
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.8/io.github.levelup.levelup-0.5.8-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906671
+      "download_size": 72906276
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.8/io.github.levelup.levelup-0.5.8-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906671
+      "download_size": 72906276
     }
   ]
 }
