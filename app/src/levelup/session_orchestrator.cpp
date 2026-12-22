@@ -4,6 +4,7 @@
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
 #include "levelup/net_readiness.hpp"
+#include "levelup/store.hpp"
 
 #include "Settings.hpp"
 
@@ -27,11 +28,16 @@ namespace {
 // 云端残留实例的落地标记：进入游戏拿到 startGame 后立刻写盘，释放成功后清除。
 // 进程被强杀/崩溃后下一次启动仍能凭它把上一次的实例收掉（startGame 否则会报 1001
 // 「其他游戏运行中」）。
-constexpr const char* kPendingReleasePath = "sdmc:/switch/levelup-nx/pending-release.txt";
+std::string pendingReleasePath() {
+#if defined(__SWITCH__)
+    return "sdmc:/switch/levelup-nx/pending-release.txt";
+#else
+    return Store::defaultDataDir() + "/pending-release.txt";
+#endif
+}
 
 // 多区域测速缓存（官方 lp-sdk 的 rtt cache 同构：最多 10 条，key = ip-area_type-idc）。
 // 官方时序是「流起来之后后台测其它区域 → 落盘 → 下一次 apply 时作为 dialtest_history_data 上报」。
-constexpr const char* kDialCachePath = "sdmc:/switch/levelup-nx/dial_rtt.json";
 constexpr int kDialAttemptsPerPoint = ytcx::kDialAttemptsDefault;  // 3 次采样（p95≈最大值）
 constexpr int kDialStartDelayMs = 10000;   // 首帧之后再等 10s，避免和首帧抢 Wi-Fi 队列
 constexpr int kDialWarmupWaitFirstFrameMs = 60000;  // 最多等首帧 60s，超时也照测
@@ -44,7 +50,8 @@ struct PendingRelease {
 
 PendingRelease readPendingRelease() {
     PendingRelease out;
-    std::FILE* f = std::fopen(kPendingReleasePath, "rb");
+    const std::string path = pendingReleasePath();
+    std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         return out;
     }
@@ -73,7 +80,8 @@ void writePendingRelease(const std::string& gameId, int64_t pkgName) {
     if (gameId.empty()) {
         return;
     }
-    std::FILE* f = std::fopen(kPendingReleasePath, "wb");
+    const std::string path = pendingReleasePath();
+    std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) {
         return;
     }
@@ -83,7 +91,7 @@ void writePendingRelease(const std::string& gameId, int64_t pkgName) {
 }
 
 void clearPendingRelease() {
-    std::remove(kPendingReleasePath);
+    std::remove(pendingReleasePath().c_str());
 }
 
 } // namespace
@@ -649,7 +657,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     //    仅把清洗后的多区域测速历史（dialtest_history_data）上报给服务端调度器决定，
     //    try_area_type 仅回显本次服务端曾经返回过的非零 area_type。
     setPhase(SessionPhase::ApplyingUnion, "申请调度网关 (/v3/union/apply)...");
-    const auto rawDialCache = ytcx::loadDialCache(kDialCachePath);
+    const auto rawDialCache = ytcx::loadDialCache(ytcx::dialCachePath());
     const auto dialHistory = ytcx::prepareDialHistoryForApply(rawDialCache, unixMillisNow() / 1000);
     int reqAreaType = 0;
     int reqTryAreaType = 0;
@@ -1108,7 +1116,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                                             }),
                              points.end());
             }
-            auto existingCache = ytcx::loadDialCache(kDialCachePath);
+            auto existingCache = ytcx::loadDialCache(ytcx::dialCachePath());
             if (ytcx::shouldSkipDialProbe(existingCache, points, clientIp, unixMillisNow() / 1000)) {
                 logInfo("[Dial] probe skipped (cooldown active for " + clientIp +
                         ", all " + std::to_string(points.size()) + " points failed recently)");
@@ -1120,10 +1128,10 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                 return;
             }
             auto cache = ytcx::mergeDialCache(std::move(existingCache), probed);
-            if (ytcx::saveDialCache(kDialCachePath, cache)) {
+            if (ytcx::saveDialCache(ytcx::dialCachePath(), cache)) {
                 logInfo("[Dial] cache saved entries=" + std::to_string(cache.size()));
             } else {
-                logWarn(std::string("[Dial] cache save failed: ") + kDialCachePath);
+                logWarn(std::string("[Dial] cache save failed: ") + ytcx::dialCachePath());
             }
             int bestIdx = -1;
             for (size_t i = 0; i < probed.size(); ++i) {

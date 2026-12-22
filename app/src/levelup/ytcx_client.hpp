@@ -42,7 +42,9 @@ constexpr int kDialFailMs = 999;          // 官方失败哨兵值
 constexpr size_t kDialCacheEntries = 10;  // 本地缓存只留最近 10 条
 constexpr int kDialAttemptsDefault = 3;   // 每点采样次数（3 次时 p95≈最大值，足够排序）
 constexpr int kDialParallelDefault = 2;   // 并发探测路数（不冲击 Wi-Fi 队列）
-constexpr const char* kDialCachePath = "sdmc:/switch/levelup-nx/dial_rtt.json";
+// Platform-specific dial cache path: sdmc:/switch/levelup-nx/dial_rtt.json on
+// Switch, <app data dir>/dial_rtt.json on desktop and Android.
+std::string dialCachePath();
 constexpr int64_t kDialFailCooldownSec = 30LL * 60;         // 同公网 IP 全探测失败后退避 30 分钟
 constexpr int64_t kDialHistoryMaxAgeSec = 7LL * 24 * 60 * 60; // 上报历史只保留 7 天内样本
 

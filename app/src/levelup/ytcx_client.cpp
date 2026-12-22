@@ -1,8 +1,17 @@
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "levelup/ytcx_client.hpp"
 
 #include "levelup/crypto_util.hpp"
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
+#include "levelup/store.hpp"
 
 #include "Settings.hpp"
 
@@ -38,6 +47,14 @@
 #endif
 
 namespace levelup::ytcx {
+
+std::string dialCachePath() {
+#if defined(__SWITCH__)
+    return "sdmc:/switch/levelup-nx/dial_rtt.json";
+#else
+    return Store::defaultDataDir() + "/dial_rtt.json";
+#endif
+}
 namespace {
 
 std::string truncateMsg(std::string_view s, size_t n = 220) {
@@ -162,7 +179,172 @@ bool isValidIpv4Literal(std::string_view s) {
     return parts == 4;
 }
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+bool ensureWinsock() {
+    static const bool ready = []() {
+        WSADATA wsa{};
+        return ::WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    return ready;
+}
+
+bool resolveHostIpv4Win(std::string_view host, struct in_addr& outAddr, std::string* errOut) {
+    if (host.empty()) {
+        if (errOut) *errOut = "empty host";
+        return false;
+    }
+    if (!ensureWinsock()) {
+        if (errOut) *errOut = "WSAStartup failed";
+        return false;
+    }
+    const std::string hostStr(host);
+    if (::inet_pton(AF_INET, hostStr.c_str(), &outAddr) == 1) {
+        return true;
+    }
+    struct addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = nullptr;
+    const int rc = ::getaddrinfo(hostStr.c_str(), nullptr, &hints, &res);
+    if (rc != 0 || !res) {
+        if (errOut) {
+            *errOut = "resolve rc=" + std::to_string(rc);
+        }
+        if (res) ::freeaddrinfo(res);
+        return false;
+    }
+    bool found = false;
+    for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+        if (p->ai_family == AF_INET && p->ai_addr &&
+            p->ai_addrlen >= sizeof(struct sockaddr_in)) {
+            const auto* sin = reinterpret_cast<const struct sockaddr_in*>(p->ai_addr);
+            outAddr = sin->sin_addr;
+            found = true;
+            break;
+        }
+    }
+    ::freeaddrinfo(res);
+    if (!found && errOut) {
+        *errOut = "no IPv4 address";
+    }
+    return found;
+}
+
+int dialProbeIpv4OnceMsWin(const struct in_addr& addr,
+                           int port,
+                           int timeoutMs,
+                           const std::atomic<bool>* stopFlag,
+                           std::string* errOut) {
+    if (port <= 0 || port >= 65536) {
+        if (errOut) *errOut = "invalid port";
+        return -1;
+    }
+    if (timeoutMs <= 0) timeoutMs = kDialTimeoutMs;
+    if ((stopFlag && stopFlag->load()) || isExiting()) {
+        if (errOut) *errOut = "aborted";
+        return -1;
+    }
+    if (!ensureWinsock()) {
+        if (errOut) *errOut = "WSAStartup failed";
+        return -1;
+    }
+
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) {
+        if (errOut) *errOut = "socket errno=" + std::to_string(::WSAGetLastError());
+        return -1;
+    }
+    u_long nonBlocking = 1;
+    if (::ioctlsocket(fd, FIONBIO, &nonBlocking) != 0) {
+        if (errOut) *errOut = "ioctlsocket errno=" + std::to_string(::WSAGetLastError());
+        ::closesocket(fd);
+        return -1;
+    }
+
+    struct sockaddr_in sin{};
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(static_cast<uint16_t>(port));
+    sin.sin_addr = addr;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = ::connect(fd, reinterpret_cast<const struct sockaddr*>(&sin), sizeof(sin));
+    if (rc == 0) {
+        const int elapsed = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+        ::closesocket(fd);
+        return std::clamp(elapsed, 1, kDialFailMs - 1);
+    }
+    const int connectErr = ::WSAGetLastError();
+    if (connectErr != WSAEWOULDBLOCK) {
+        if (errOut) *errOut = "connect errno=" + std::to_string(connectErr);
+        ::closesocket(fd);
+        return -1;
+    }
+
+    while (true) {
+        if ((stopFlag && stopFlag->load()) || isExiting()) {
+            if (errOut) *errOut = "aborted";
+            ::closesocket(fd);
+            return -1;
+        }
+        const int elapsedSoFar = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+        const int remaining = timeoutMs - elapsedSoFar;
+        if (remaining <= 0) {
+            if (errOut) *errOut = "timeout >" + std::to_string(timeoutMs) + "ms";
+            ::closesocket(fd);
+            return -1;
+        }
+        const int slice = std::min(remaining, 50);
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv{};
+        tv.tv_sec = slice / 1000;
+        tv.tv_usec = (slice % 1000) * 1000;
+        const int sel = ::select(0, nullptr, &wfds, nullptr, &tv);
+        if (sel < 0) {
+            if (errOut) *errOut = "select errno=" + std::to_string(::WSAGetLastError());
+            ::closesocket(fd);
+            return -1;
+        }
+        if (sel == 0) {
+            continue;
+        }
+        int soErr = 0;
+        int len = sizeof(soErr);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len) != 0) {
+            if (errOut) *errOut = "getsockopt errno=" + std::to_string(::WSAGetLastError());
+            ::closesocket(fd);
+            return -1;
+        }
+        if (soErr != 0) {
+            if (errOut) *errOut = "so_error=" + std::to_string(soErr);
+            ::closesocket(fd);
+            return -1;
+        }
+        const int elapsed = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+        ::closesocket(fd);
+        return std::clamp(elapsed, 1, kDialFailMs - 1);
+    }
+}
+
+bool resolveHostIpv4(std::string_view host, struct in_addr& outAddr, std::string* errOut) {
+    return resolveHostIpv4Win(host, outAddr, errOut);
+}
+
+int dialProbeIpv4OnceMs(const struct in_addr& addr,
+                        int port,
+                        int timeoutMs,
+                        const std::atomic<bool>* stopFlag,
+                        std::string* errOut) {
+    return dialProbeIpv4OnceMsWin(addr, port, timeoutMs, stopFlag, errOut);
+}
+#else
 bool resolveHostIpv4(std::string_view host, struct in_addr& outAddr, std::string* errOut) {
     if (host.empty()) {
         if (errOut) *errOut = "empty host";
@@ -1406,19 +1588,11 @@ bool dialFetchPoints(std::string_view lpUuid,
 }
 
 int dialProbeOnceMs(std::string_view host, int port, int timeoutMs, std::string* errOut) {
-#if defined(_WIN32)
-    (void)host;
-    (void)port;
-    (void)timeoutMs;
-    if (errOut) *errOut = "probe disabled in win32 host test build";
-    return -1;
-#else
     struct in_addr addr{};
     if (!resolveHostIpv4(host, addr, errOut)) {
         return -1;
     }
     return dialProbeIpv4OnceMs(addr, port, timeoutMs, nullptr, errOut);
-#endif
 }
 
 std::vector<DialSample> dialProbe(std::vector<DialSample> points,
@@ -1442,7 +1616,6 @@ std::vector<DialSample> dialProbe(std::vector<DialSample> points,
         std::string lastErr;
         std::vector<int> samples;
         samples.reserve(static_cast<size_t>(attempts));
-#if !defined(_WIN32)
         struct in_addr addr{};
         if (!resolveHostIpv4(host, addr, &lastErr)) {
             p.rtt95 = kDialFailMs;
@@ -1464,21 +1637,6 @@ std::vector<DialSample> dialProbe(std::vector<DialSample> points,
                 std::this_thread::sleep_for(std::chrono::milliseconds(sockErr ? 200 : 60));
             }
         }
-#else
-        for (int i = 0; i < attempts; ++i) {
-            if (stopFlag && stopFlag->load()) break;
-            std::string err;
-            const int ms = dialProbeOnceMs(host, port, timeoutMs, &err);
-            const bool sockErr = (ms < 0 && err.rfind("socket errno=", 0) == 0);
-            if (ms < 0 && !err.empty()) {
-                lastErr = std::move(err);
-            }
-            samples.push_back(ms < 0 || ms >= kDialFailMs ? kDialFailMs : ms);
-            if (i + 1 < attempts) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(sockErr ? 200 : 60));
-            }
-        }
-#endif
         p.rtt95 = dialP95(std::move(samples));
         p.ts = unixMillisNow() / 1000;
         if (p.rtt95 < kDialFailMs) {
