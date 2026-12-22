@@ -35,7 +35,7 @@ class PublishGizletUpdateTests(unittest.TestCase):
             manifest = gizlet_update.build_manifest(
                 tag="v0.5.4",
                 gzl=package,
-                repo="John-L-CN/levelup-linux-handheld",
+                repo="John-L-CN/levelup-desktop",
                 changelog="- test",
             )
         self.assertEqual(manifest["version"], "0.5.4")

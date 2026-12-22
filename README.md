@@ -60,6 +60,11 @@ GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，�
 
 ## 变更记录
 
+#### v0.5.8（2026-12-22，Gizlet 商店发布仓库切换）
+
+- Gizlet 商店发布仓库切回 levelup-desktop（商店条目按 GitHub 仓库 id 绑定；该仓库内容已替换为 Linux 掌机壳），应用内更新清单、下载镜像与商店链接同步指向 levelup-desktop。
+- 包含 v0.5.7 的全部改动：≤720p（含 1280×720）自动档默认 3 档（准原生）、高于 720p 默认 2 档（超清）；1x 费率下行带宽上限 12 Mbps（REMB 上限 + 超限自动降档）；Ports 版与 Gizlet 版同版本发布。
+
 #### v0.5.7（2026-12-22，Gizlet 渠道迁移与画质/带宽策略）
 
 - 发布渠道迁移：Gizlet 版改由 levelup-linux-handheld 仓库构建与发布，应用内更新清单、下载镜像与商店链接同步切换到新仓库。

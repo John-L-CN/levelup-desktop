@@ -22,7 +22,7 @@ Raspberry Pi 级别的设备。产物是一个 ARM64 AppImage，UI 走 OpenGL ES
 
 ```bash
 # 依赖：Ubuntu 主机上的 /home/niu/arm64-sysroot 与 /home/niu/arm64-toolchain.cmake
-cd ~/levelup-linux-handheld
+cd ~/levelup-desktop
 bash scripts/package-arm64-appimage.sh
 # 产物：dist-linux-arm64/LevelUP-Handheld-ARM64-v<版本>.AppImage
 ```

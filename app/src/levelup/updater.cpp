@@ -1784,11 +1784,11 @@ bool parseGizletUpdateManifest(std::string_view rawJson, UpdateManifest& out, st
 
 std::vector<std::string> defaultGizletManifestUrls() {
     return {
-        "https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-linux-handheld/main/update-gizlet.json",
-        "https://ghproxy.net/https://raw.githubusercontent.com/John-L-CN/levelup-linux-handheld/main/update-gizlet.json",
-        "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/latest/download/update-gizlet.json",
-        "https://cdn.jsdelivr.net/gh/John-L-CN/levelup-linux-handheld@main/update-gizlet.json",
-        "https://raw.githubusercontent.com/John-L-CN/levelup-linux-handheld/main/update-gizlet.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
+        "https://ghproxy.net/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
+        "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/latest/download/update-gizlet.json",
+        "https://cdn.jsdelivr.net/gh/John-L-CN/levelup-desktop@main/update-gizlet.json",
+        "https://raw.githubusercontent.com/John-L-CN/levelup-desktop/main/update-gizlet.json",
     };
 }
 

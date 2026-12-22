@@ -103,7 +103,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True)
     parser.add_argument("--gzl", type=Path, required=True)
-    parser.add_argument("--repo", default="John-L-CN/levelup-linux-handheld")
+    parser.add_argument("--repo", default="John-L-CN/levelup-desktop")
     parser.add_argument("--changelog", default=None)
     parser.add_argument("--out", type=Path, default=ROOT / "update-gizlet.json")
     args = parser.parse_args()

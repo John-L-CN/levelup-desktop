@@ -53,7 +53,7 @@ In stream the buttons belong to the game; remap them in LevelUP's input settings
 
 ## Privacy
 
-LevelUP handles only the account, device, network and controller input information needed to run cloud gaming. It includes no advertising or third-party behavioural analytics SDKs. See the full [Privacy Policy](https://github.com/John-L-CN/levelup-linux-handheld/blob/main/PrivacyPolicy.md).
+LevelUP handles only the account, device, network and controller input information needed to run cloud gaming. It includes no advertising or third-party behavioural analytics SDKs. See the full [Privacy Policy](https://github.com/John-L-CN/levelup-desktop/blob/main/PrivacyPolicy.md).
 
 ## Credits and licence
 

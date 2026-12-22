@@ -21,7 +21,7 @@ zh-CN = "把云游戏装进 R36S：登录后挑选游戏，一键串流，用手
 en = "Stream cloud games on your R36S: sign in, pick a game and play over Wi-Fi with your handheld controls."
 
 [links]
-website = "https://github.com/John-L-CN/levelup-linux-handheld"
+website = "https://github.com/John-L-CN/levelup-desktop"
 
 [about]
 zh-CN = "store/about.zh-CN.md"

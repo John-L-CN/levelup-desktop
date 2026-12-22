@@ -337,7 +337,7 @@ int main() {
             "sha256": ")" + rawSha + R"(",
             "changelog": "R36S",
             "mirrors": [
-                {"name": "gh-proxy", "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.0/pkg.gzl", "encoding": "raw", "download_size": 73400320},
+                {"name": "gh-proxy", "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.0/pkg.gzl", "encoding": "raw", "download_size": 73400320},
                 {"name": "bad", "url": "file:///etc/passwd", "encoding": "raw"}
             ]
         })";
@@ -357,7 +357,7 @@ int main() {
         assert(!parseGizletUpdateManifest(R"({"version":"0.5.0","sha256":")" + rawSha + R"(","mirrors":[]})", m, &err));
         auto urls = defaultGizletManifestUrls();
         assert(!urls.empty());
-        bool ghProxyFirst = urls[0].rfind("https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-linux-handheld/", 0) == 0;
+        bool ghProxyFirst = urls[0].rfind("https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-desktop/", 0) == 0;
         assert(ghProxyFirst);
     }
 
