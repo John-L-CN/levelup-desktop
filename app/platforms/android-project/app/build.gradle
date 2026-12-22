@@ -26,6 +26,12 @@ def levelupVersionCode = levelupVersionParts.size() >= 3
 def vcpkgManifestDir = new File(project.projectDir, "jni").canonicalPath.replace("\\", "/")
 def isWindowsHost = System.getProperty('os.name').toLowerCase().contains('windows')
 def vcpkgHostTriplet = project.findProperty('vcpkgHostTriplet') ?: (isWindowsHost ? 'x64-windows' : 'x64-linux')
+// TV boxes are often OpenGL ES 2.0 only; -PlevelupAndroidGles2=ON switches
+// the native renderer to the ES2 backend (see extern/cmake/toolchain.cmake).
+def levelupAndroidGles2 = (project.findProperty('levelupAndroidGles2')?.toString() ?: 'OFF').toUpperCase()
+if (!(levelupAndroidGles2 in ['ON', 'TRUE', '1', 'YES'])) {
+    levelupAndroidGles2 = 'OFF'
+}
 
 android {
     namespace = "com.borealis.demo"
@@ -44,6 +50,7 @@ android {
             }
             cmake {
                 arguments "-DANDROID_PLATFORM=android-21", "-DANDROID_STL=c++_static", "-DANDROID_ARM_NEON=ON",
+                        "-DLEVELUP_ANDROID_GLES2=${levelupAndroidGles2}",
                         "-DVCPKG_MANIFEST_DIR=${vcpkgManifestDir}",
                         "-DVCPKG_HOST_TRIPLET=${vcpkgHostTriplet}"
                 abiFilters 'armeabi-v7a', 'arm64-v8a'

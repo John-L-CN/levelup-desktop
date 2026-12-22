@@ -25,16 +25,33 @@
 ## 一键构建
 
 ```powershell
-pwsh -File scripts/build-android-apk.ps1              # release（已签名）
+pwsh -File scripts/build-android-apk.ps1              # 手机/通用 release（已签名）
 pwsh -File scripts/build-android-apk.ps1 -Variant debug
 pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg   # 复用 build/vcpkg-android-api21 + build/vcpkg-android-arm64-api21
+pwsh -File scripts/build-android-apk.ps1 -Tv          # Android TV 专用 release（GLES2 渲染器）
 ```
 
 `-SkipVcpkg` 不是"跳过检查"：脚本会读两个安装根里的 `LibDataChannelConfigVersion.cmake`，
 版本低于 **0.24.0** 直接报错（0.21 的 RTCP 实现会让云端把码率压到极低，见下文常见坑位）。
 
-产物：`dist-android/LevelUP-Android-v<版本>-armeabi-v7a-<variant>.apk`。
+产物：`dist-android/LevelUP-Android-v<版本>-<universal|tv>-<variant>.apk`
+（通用包 `universal`，`-Tv` 为 `tv`）。
 release 变体在 Gradle 的 unsigned 包上用 `apksigner` 追加签名（默认用 `~/.android/debug.keystore`）。
+
+### TV 版为什么单独用 GLES2
+
+`-Tv` 会给 Gradle 传 `-PlevelupAndroidGles2=ON`，`build.gradle` 再把它作为
+`-DLEVELUP_ANDROID_GLES2=ON` 传给 CMake；根目录 `extern/cmake/toolchain.cmake`
+据此选择 `USE_GLES2`（不传则仍是原来的 `USE_GLES3`）。
+
+原因：Mali-450（Amlogic S905 系列）、PowerVR SGX（部分海思/老盒子）这类便宜的电视盒子
+**只支持 OpenGL ES 2.0**。ES3 构建在 `SDL_GL_SetAttribute(..., MAJOR_VERSION, 3)` 之后
+`eglChooseConfig`（`EGL_OPENGL_ES3_BIT_KHR`）找不到配置 → `SDL_GL_CreateContext` 失败 →
+`brls::fatal` 抛异常从 `main()` 退出。APK 能正常安装、图标也能出现在电视主屏，但点开即退出
+（反馈里的「能安装但是闪退」）。ES2 上下文在支持 ES3 的设备上同样可用，所以 TV 包全量走 ES2；
+Borealis/nanovg 与 `GLVideoRenderer` 都有现成的 GLES2 分支（10-bit P010 软解在 ES2 下会回退，
+TV 硬解 Surface 主路径不受影响）。通用包保持 ES3 不变。
+
 
 ## 依赖链（本机实测）
 
@@ -122,6 +139,13 @@ adb install -r dist-android/LevelUP-Android-v<版本>-universal-release.apk
 - **低版本无法加载 .so**：`useLegacyPackaging false` 生成的 APK 带 `extractNativeLibs=false`，
   Android 5.0/5.1 不支持从 APK 直接映射共享库 → 启动即崩。现已固定 `useLegacyPackaging true`
   （代价：APK 内 .so 压缩存放，体积从 ~31 MB 降到 ~20 MB，安装时解压）。
+- **能安装但点开闪退（电视盒子，只支持 OpenGL ES 2.0）**：通用包按 `USE_GLES3` 编译，
+  在 Mali-450 / PowerVR SGX 等只有 ES2 的设备上创建 EGL 上下文直接失败，`main()` 退出。
+  用 `scripts/build-android-apk.ps1 -Tv` 编译 TV 专用 ES2 包
+  （`dist-android/LevelUP-Android-v<版本>-tv-release.apk`）。设备日志在应用私有目录
+  `/data/user/0/ru.xitrix.Moonlight/files/levelup/levelup.log`，同时 `adb logcat -s SDL`
+  能看到 `SDL_GL_CreateContext` 相关报错。
+
 - **`LibDataChannel` 找不到**：`LEVELUP_ENABLE_WEBRTC` 默认 ON，Android 侧依赖来自
   `app/platforms/android-project/app/jni/vcpkg.json` 的 `libdatachannel`（`srtp` 特性）+ `nlohmann-json`；
   依赖没装好（或 `-SkipVcpkg` 跳过了安装）就会在 CMake 的

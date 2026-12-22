@@ -37,6 +37,12 @@
         android:name="android.hardware.type.pc"
         android:required="false" />
 
+    <!-- ACCESS_WIFI_STATE implies a required Wi-Fi feature otherwise, which
+         hides the APK from Ethernet-only TV boxes in filtered stores. -->
+    <uses-feature
+        android:name="android.hardware.wifi"
+        android:required="false" />
+
     <!-- Audio recording support -->
     <!-- if you want to capture audio, uncomment this. -->
     <!-- <uses-feature

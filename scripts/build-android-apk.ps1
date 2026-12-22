@@ -1,9 +1,15 @@
-# Build the LevelUP Android APK (armeabi-v7a / 32-bit, runs on Android 5.0+ incl. Android 9).
+# Build the LevelUP Android APK (armeabi-v7a / 32-bit + arm64-v8a, runs on Android 5.0+ incl. Android 9).
 #
 # Usage:
 #   pwsh -File scripts/build-android-apk.ps1                 # release APK, signed
 #   pwsh -File scripts/build-android-apk.ps1 -Variant debug
-#   pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg      # reuse build/vcpkg-android-arm
+#   pwsh -File scripts/build-android-apk.ps1 -SkipVcpkg      # reuse build/vcpkg-android-*
+#   pwsh -File scripts/build-android-apk.ps1 -Tv             # Android TV APK (GLES2 renderer)
+#
+# -Tv builds the native renderer with OpenGL ES 2.0: budget Android TV boxes
+# (Mali-450 / PowerVR SGX class, Android 5-9) only expose an ES2 EGL config, so
+# an ES3 build dies in SDL_GL_CreateContext before the lobby appears. ES2 also
+# runs on ES3-capable hardware.
 #
 # The build path is:
 #   vcpkg (arm-neon-android) -> host libromfs-generator -> CMake/NDK -> Gradle -> apksigner
@@ -12,7 +18,8 @@ param(
     [ValidateSet('release', 'debug')]
     [string]$Variant = 'release',
     [switch]$SkipVcpkg,
-    [switch]$SkipSign
+    [switch]$SkipSign,
+    [switch]$Tv
 )
 
 $ErrorActionPreference = 'Stop'
@@ -182,11 +189,18 @@ function Restore-JniStubs {
 }
 
 Write-Host "== gradle assemble$($Variant.Substring(0,1).ToUpper() + $Variant.Substring(1)) ==" -ForegroundColor Cyan
+if ($Tv) {
+    Write-Host '== TV build: OpenGL ES 2.0 renderer (ES2-only TV boxes) ==' -ForegroundColor Cyan
+}
 Enable-JniLinks
 Push-Location $androidProject
 try {
     $task = "assemble" + ($Variant.Substring(0, 1).ToUpper() + $Variant.Substring(1))
-    & $gradle --console=plain $task
+    $gradleArgs = @('--console=plain', $task)
+    if ($Tv) {
+        $gradleArgs += '-PlevelupAndroidGles2=ON'
+    }
+    & $gradle @gradleArgs
     if ($LASTEXITCODE -ne 0) { throw "gradle $task failed" }
 }
 finally {
@@ -202,7 +216,8 @@ if (-not $built) { throw "no APK produced in $apkDir" }
 
 $dist = Join-Path $repo 'dist-android'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$outName = "LevelUP-Android-v$appVersion-universal-$Variant.apk"
+$flavor = if ($Tv) { 'tv' } else { 'universal' }
+$outName = "LevelUP-Android-v$appVersion-$flavor-$Variant.apk"
 $outApk = Join-Path $dist $outName
 
 if ($SkipSign -or $Variant -eq 'debug') {

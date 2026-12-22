@@ -239,12 +239,18 @@ public class PlatformUtils {
 
     public static boolean isBatterySupported() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            return false;
+        }
         Intent batteryIntent = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         return batteryIntent != null;
     }
 
     public static int getBatteryLevel() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            return 0;
+        }
 
         Intent batteryIntent = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (batteryIntent == null) {
@@ -262,9 +268,17 @@ public class PlatformUtils {
 
     public static boolean isBatteryCharging() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            return false;
+        }
 
         IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         Intent batteryStatus = context.registerReceiver(null, filter);
+        if (batteryStatus == null) {
+            // TV boxes and TV sticks usually ship without a battery, so the
+            // sticky ACTION_BATTERY_CHANGED broadcast can be absent.
+            return false;
+        }
 
         int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
         return status == BatteryManager.BATTERY_STATUS_CHARGING ||
@@ -273,9 +287,18 @@ public class PlatformUtils {
 
     public static boolean isEthernetConnected() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            return false;
+        }
 
         ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivityManager == null) {
+            return false;
+        }
         Network[] networks = connectivityManager.getAllNetworks();
+        if (networks == null) {
+            return false;
+        }
         for (Network network : networks) {
             NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(network);
             if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
@@ -287,6 +310,9 @@ public class PlatformUtils {
 
     public static boolean isWifiSupported() {
         Context context = SDLActivity.getContext();
+        if (context == null || context.getApplicationContext() == null) {
+            return false;
+        }
 
         WifiManager wifiManager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         return wifiManager != null && wifiManager.isWifiEnabled();
@@ -294,17 +320,32 @@ public class PlatformUtils {
 
     public static boolean isWifiConnected() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            return false;
+        }
 
         ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivityManager == null) {
+            return false;
+        }
         NetworkInfo wifiInfo = connectivityManager.getNetworkInfo(ConnectivityManager.TYPE_WIFI);
         return wifiInfo != null && wifiInfo.isConnected();
     }
 
     public static int getWifiSignalStrength() {
         Context context = SDLActivity.getContext();
+        if (context == null || context.getApplicationContext() == null) {
+            return -127;
+        }
 
         WifiManager wifiManager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifiManager == null) {
+            return -127;
+        }
         WifiInfo wifiInfo = wifiManager.getConnectionInfo();
+        if (wifiInfo == null) {
+            return -127;
+        }
         return wifiInfo.getRssi();
     }
 
@@ -369,6 +410,11 @@ public class PlatformUtils {
 
     public static void initDeviceRumble() {
         Context context = SDLActivity.getContext();
+        if (context == null) {
+            vibrator = null;
+            rumbleDisabled = true;
+            return;
+        }
         vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
         rumbleDisabled = (vibrator == null || !vibrator.hasVibrator());
 //        if (rumbleDisabled && BuildConfig.DEBUG)
