@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.6",
-  "tag": "v0.5.6",
-  "filename": "io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72906757,
-  "sha256": "0fe1a610ca517a6ffbff92ca80e1d5beb376d641e9a0e4ad286bde1fb466e0f5",
-  "published_at": "2026-12-22T00:22:00Z",
-  "changelog": "- 四档画质与按设备分辨率：大厅设置新增「自动（按设备分辨率）/ 720p 超清 / 720p 准原生 / 1080p 超清 / 1080p 准原生（1.5x）」画质选项，切到 1080p 准原生前弹出 1.5 倍计费提示，启动前同步账号档位并校验生效。\n- 余额折算、游玩时长与续费提醒：大厅顶栏新增当前时段（闲时/忙时）余额可玩分钟数胶囊；游戏内暂停菜单左下角新增官方同款「游玩时长 / HP·MP 消耗」胶囊；接入 BE cmd=29 低余额倒计时浮窗、二维码续费弹窗与启动错误 16001 余额不足提醒。\n- 低延迟渲染管线与热切换：AVFrameHolder 升级 Smart Latest-Frame-Wins 模式，大厅设置与游戏内暂停菜单新增「低延迟渲染」开关支持热切换；减少画面排队延迟并保留抖动平滑保护。\n- 跨平台性能优化与稳定性修复：RTP 重排新增顺序包零拷贝快路径、解码帧预填充避免每帧拷贝、WebRTC 后台线程稳态降频、draw() 避免每帧加锁拉取统计、后台 5 分钟保活超时改走 brls::sync() 防止遍历回调时自注销。",
+  "version": "0.5.7",
+  "tag": "v0.5.7",
+  "filename": "io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72906671,
+  "sha256": "2346d408a0e05e6037da91421fe03fb116363fd6495963591ed29e9833469fef",
+  "published_at": "2026-12-22T09:37:11Z",
+  "changelog": "- 发布渠道迁移：Gizlet 版改由 levelup-linux-handheld 仓库构建与发布，应用内更新清单、下载镜像与商店链接同步切换到新仓库。\n- 自动画质默认值：按设备显示分辨率选择码率档，≤720p（含 1280×720）默认使用准原生档（videoLevel 3），高于 720p 默认使用超清档（videoLevel 2）；手动选择的档位不变。\n- 一倍费率带宽上限：1x 费率下 REMB 上报上限 12 Mbps；实测下行码率持续约 3 秒超过 12 Mbps 时，自动把 3 档降回 2 档（12M/s 档），避免超出成本上限。\n- Ports 版（dArkOS / ArkOS）与 Gizlet 版继续同版本同时发布。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906757
+      "download_size": 72906671
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906757
+      "download_size": 72906671
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906757
+      "download_size": 72906671
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.7/io.github.levelup.levelup-0.5.7-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72906757
+      "download_size": 72906671
     }
   ]
 }
