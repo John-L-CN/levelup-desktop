@@ -40,6 +40,13 @@ struct LoginStateResult {
     std::string secretKey;
 };
 
+struct RechargeQRCodeResult {
+    int type = 0;
+    std::string codeId;
+    std::string buffer; // base64 image
+    std::string msg;
+};
+
 struct UserInfo {
     int64_t userId = 0;
     std::string nickName;
@@ -58,12 +65,34 @@ struct UserInfo {
     int mpMinutes() const { return mpPowerDuration > 0 ? (mpPowerDuration / 60) : mpPower; }
 };
 
+/// 当前时段（闲时/忙时）下，HP / MP 余额折算成的可玩分钟数。
+/// 官方倍率：闲时 600 点/小时、忙时 1200 点/小时（均按分钟计费）；
+/// billingTier=1 对应官方“准原生 ×1.5 消耗”。
+struct PowerTimeMinutes {
+    int hp = 0;
+    int mp = 0;
+};
+PowerTimeMinutes convertPowerToPeriodMinutes(const UserInfo& info, int billingTier = 0);
+
 struct GameStartInfo {
     std::string proData;
     int64_t pkgName = 0;
     std::string userId;
     std::string gameName;
+    int resolution = 0;
+    std::string tid;
+    int64_t remainDuration = 0; // gameDuration.remainDuration (seconds)
+    int64_t remainPower = 0;    // gameDuration.remainPower (points)
     std::string rawJson;
+};
+
+/// `v1/app/game/consumeData` 响应：官方“本次游戏时长 / 本次游玩消耗”的数据源。
+struct ConsumeDataInfo {
+    int64_t duration = 0; // seconds, 本次已游玩时长
+    int power = 0;
+    int hpPower = 0; // HP consumed in this session
+    int mpPower = 0; // MP consumed in this session
+    std::string desc;
 };
 
 struct GameCategoryTag {
@@ -126,6 +155,10 @@ bool parseGameStartEnvelope(const nlohmann::json& data,
                             std::string_view rawDataJson,
                             GameStartInfo& out,
                             std::string* errOut = nullptr);
+bool parseUserConfigEnvelope(const nlohmann::json& data,
+                             int configId,
+                             int& outChoose,
+                             std::string* errOut = nullptr);
 bool parseGameListEnvelope(const nlohmann::json& data,
                            ListGamesResult& out,
                            std::string* errOut = nullptr);
@@ -135,6 +168,12 @@ bool parseGameDetailEnvelope(const nlohmann::json& data,
 bool parsePowerProductsEnvelope(const nlohmann::json& data,
                                 PowerProductsInfo& out,
                                 std::string* errOut = nullptr);
+bool parseConsumeDataEnvelope(const nlohmann::json& data,
+                              ConsumeDataInfo& out,
+                              std::string* errOut = nullptr);
+bool parseRechargeQRCodeEnvelope(const nlohmann::json& data,
+                                 RechargeQRCodeResult& out,
+                                 std::string* errOut = nullptr);
 
 struct RequestOptions {
     long timeoutSec = 25;
@@ -190,6 +229,25 @@ class Client {
                           std::string* errOut = nullptr,
                           const std::atomic<bool>* cancel = nullptr,
                           long timeoutSec = 10) const;
+    bool getConsumeData(std::string_view tid,
+                        ConsumeDataInfo& out,
+                        std::string* errOut = nullptr,
+                        const std::atomic<bool>* cancel = nullptr,
+                        long timeoutSec = 10) const;
+    bool getRechargeQRCode(RechargeQRCodeResult& out,
+                           std::string* errOut = nullptr,
+                           const std::atomic<bool>* cancel = nullptr,
+                           long timeoutSec = 10) const;
+    bool getUserConfig(int configId,
+                       int& outChoose,
+                       std::string* errOut = nullptr,
+                       const std::atomic<bool>* cancel = nullptr,
+                       bool* outTransportError = nullptr) const;
+    bool setUserConfig(int configId,
+                       int choose,
+                       std::string* errOut = nullptr,
+                       const std::atomic<bool>* cancel = nullptr,
+                       bool* outTransportError = nullptr) const;
     bool startGame(std::string_view gameId,
                    GameStartInfo& out,
                    std::string* errOut = nullptr,

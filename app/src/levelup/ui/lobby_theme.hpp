@@ -272,6 +272,7 @@ enum class VectorIconKind {
     Download,
     Star,
     Power,
+    Timer,
 };
 
 /// NanoVG 矢量图标控件（抗锯齿、高分屏锐利、主题色可控）。
@@ -561,6 +562,36 @@ class VectorIconView : public brls::View {
             nvgClosePath(vg);
             nvgFillColor(vg, col);
             nvgFill(vg);
+            break;
+        }
+        case VectorIconKind::Timer: {
+            // 计时器/秒表矢量图标（官方 2.0.3 左下角游玩时长胶囊）
+            const float strokeW = std::max(1.4f, s * 0.10f);
+            const float r = s * 0.36f;
+            const float dialY = cy + s * 0.06f;
+            nvgStrokeWidth(vg, strokeW);
+            nvgStrokeColor(vg, col);
+            nvgLineCap(vg, NVG_ROUND);
+            nvgLineJoin(vg, NVG_ROUND);
+
+            // 顶部小按键
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx - s * 0.14f, cy - s * 0.40f);
+            nvgLineTo(vg, cx + s * 0.14f, cy - s * 0.40f);
+            nvgStroke(vg);
+
+            // 表盘外圆
+            nvgBeginPath(vg);
+            nvgCircle(vg, cx, dialY, r);
+            nvgStroke(vg);
+
+            // 指针（12 点方向 + 右上斜指）
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx, dialY);
+            nvgLineTo(vg, cx, dialY - r * 0.56f);
+            nvgMoveTo(vg, cx, dialY);
+            nvgLineTo(vg, cx + r * 0.42f, dialY + r * 0.24f);
+            nvgStroke(vg);
             break;
         }
         case VectorIconKind::Power: {
@@ -1107,6 +1138,8 @@ enum class AppleButtonTone {
     Primary,
     Secondary,
     Destructive,
+    /// 中性色未聚焦，获得焦点后才变为强调蓝（用于同一组选项按钮，避免默认蓝底误导焦点）。
+    PrimaryWhenFocused,
 };
 
 class ApplePillButton : public StyledSurfaceBox {
@@ -1164,7 +1197,18 @@ class ApplePillButton : public StyledSurfaceBox {
 
     void applyTone(AppleButtonTone tone, const LobbyPalette& pal) {
         setSurfaceShadow(false, nvgRGBA(0, 0, 0, 0));
-        if (tone == AppleButtonTone::Primary) {
+        if (tone == AppleButtonTone::PrimaryWhenFocused) {
+            const NVGcolor focusBorder =
+                pal.isDark ? nvgRGBA(135, 206, 255, 245) : nvgRGBA(0, 74, 185, 235);
+            setSurfaceColors(pal.surfacePill, pal.surfacePillBorder, focusBorder);
+            setFocusBackgroundColor(pal.accent);
+            setInnerFocusRing(
+                true, pal.isDark ? nvgRGBA(255, 255, 255, 120) : nvgRGBA(255, 255, 255, 165));
+            setFocusElevation(true, 0.0f, 1.0f, 1.8f, nvgRGBA(0, 0, 0, 0));
+            if (m_label) {
+                setFocusAccentLabel(m_label, pal.inkPrimary, nvgRGB(255, 255, 255));
+            }
+        } else if (tone == AppleButtonTone::Primary) {
             setSurfaceColors(
                 pal.accent,
                 nvgRGBA(0, 0, 0, 0),

@@ -15,7 +15,7 @@
 
 #include <Settings.hpp>
 #include <borealis/core/touch/tap_gesture.hpp>
-#include <stb_image.h>
+#include "levelup/ui/image_utils.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -232,164 +232,6 @@ class FocusedLastRowBox : public brls::Box {
         }
     }
 };
-
-std::mutex& stbiDecodeMutex() {
-    static std::mutex mu;
-    return mu;
-}
-
-bool decodeDownscaleToRgba(const uint8_t* data,
-                           size_t size,
-                           int maxW,
-                           int maxH,
-                           std::vector<uint8_t>& outRgba,
-                           int& outW,
-                           int& outH) {
-    outRgba.clear();
-    outW = 0;
-    outH = 0;
-    if (!data || size == 0 || size > 16 * 1024 * 1024 || maxW <= 0 || maxH <= 0) {
-        return false;
-    }
-
-    int srcW = 0;
-    int srcH = 0;
-    int comp = 0;
-    stbi_uc* pixels = nullptr;
-    {
-        // Borealis Switch builds define -DSTBI_NO_THREAD_LOCALS; serialize stb_image calls.
-        std::lock_guard lock(stbiDecodeMutex());
-        if (!stbi_info_from_memory(data, static_cast<int>(size), &srcW, &srcH, &comp)) {
-            return false;
-        }
-        if (srcW <= 0 || srcH <= 0 || srcW > 4096 || srcH > 4096) {
-            return false;
-        }
-        pixels = stbi_load_from_memory(data, static_cast<int>(size), &srcW, &srcH, &comp, 4);
-    }
-    if (!pixels) {
-        return false;
-    }
-
-    if (srcW <= maxW && srcH <= maxH) {
-        outW = srcW;
-        outH = srcH;
-        outRgba.resize(static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 4);
-        std::memcpy(outRgba.data(), pixels, outRgba.size());
-        {
-            std::lock_guard lock(stbiDecodeMutex());
-            stbi_image_free(pixels);
-        }
-        return true;
-    }
-
-    const double scaleX = static_cast<double>(maxW) / static_cast<double>(srcW);
-    const double scaleY = static_cast<double>(maxH) / static_cast<double>(srcH);
-    const double scale = std::min(scaleX, scaleY);
-    const int dstW = std::max(1, static_cast<int>(std::lround(srcW * scale)));
-    const int dstH = std::max(1, static_cast<int>(std::lround(srcH * scale)));
-
-    outRgba.resize(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4);
-
-    // 大比例缩小时用面积平均（box filter），避免双线性点采样丢失细节/产生摩尔纹；
-    // 小比例缩小仍走双线性（更快也更平滑）。
-    if (scale < 0.55) {
-        const double stepX = static_cast<double>(srcW) / static_cast<double>(dstW);
-        const double stepY = static_cast<double>(srcH) / static_cast<double>(dstH);
-        for (int dy = 0; dy < dstH; ++dy) {
-            const int sy0 = std::clamp(static_cast<int>(dy * stepY), 0, srcH - 1);
-            const int sy1 = std::clamp(static_cast<int>(std::ceil((dy + 1) * stepY)), sy0 + 1, srcH);
-            for (int dx = 0; dx < dstW; ++dx) {
-                const int sx0 = std::clamp(static_cast<int>(dx * stepX), 0, srcW - 1);
-                const int sx1 = std::clamp(static_cast<int>(std::ceil((dx + 1) * stepX)), sx0 + 1, srcW);
-
-                uint32_t acc[4] = {0, 0, 0, 0};
-                for (int sy = sy0; sy < sy1; ++sy) {
-                    const uint8_t* row = pixels + (static_cast<size_t>(sy) * srcW + sx0) * 4;
-                    for (int sx = sx0; sx < sx1; ++sx) {
-                        for (int c = 0; c < 4; ++c) {
-                            acc[c] += row[(sx - sx0) * 4 + c];
-                        }
-                    }
-                }
-                const uint32_t n =
-                    static_cast<uint32_t>((sx1 - sx0) * (sy1 - sy0));
-                uint8_t* dst = outRgba.data() + (static_cast<size_t>(dy) * dstW + dx) * 4;
-                for (int c = 0; c < 4; ++c) {
-                    dst[c] = static_cast<uint8_t>(acc[c] / (n > 0 ? n : 1));
-                }
-            }
-        }
-
-        {
-            std::lock_guard lock(stbiDecodeMutex());
-            stbi_image_free(pixels);
-        }
-        outW = dstW;
-        outH = dstH;
-        return true;
-    }
-
-    for (int dy = 0; dy < dstH; ++dy) {
-        const double fy = dstH > 1
-                              ? (static_cast<double>(dy) + 0.5) * static_cast<double>(srcH) /
-                                        static_cast<double>(dstH) -
-                                    0.5
-                              : 0.0;
-        const double cy = std::clamp(fy, 0.0, static_cast<double>(srcH - 1));
-        const int y0 = static_cast<int>(std::floor(cy));
-        const int y1 = std::min(y0 + 1, srcH - 1);
-        const double wy = cy - static_cast<double>(y0);
-
-        for (int dx = 0; dx < dstW; ++dx) {
-            const double fx = dstW > 1
-                                  ? (static_cast<double>(dx) + 0.5) * static_cast<double>(srcW) /
-                                            static_cast<double>(dstW) -
-                                        0.5
-                                  : 0.0;
-            const double cx = std::clamp(fx, 0.0, static_cast<double>(srcW - 1));
-            const int x0 = static_cast<int>(std::floor(cx));
-            const int x1 = std::min(x0 + 1, srcW - 1);
-            const double wx = cx - static_cast<double>(x0);
-
-            const uint8_t* p00 = pixels + (static_cast<size_t>(y0) * srcW + x0) * 4;
-            const uint8_t* p10 = pixels + (static_cast<size_t>(y0) * srcW + x1) * 4;
-            const uint8_t* p01 = pixels + (static_cast<size_t>(y1) * srcW + x0) * 4;
-            const uint8_t* p11 = pixels + (static_cast<size_t>(y1) * srcW + x1) * 4;
-
-            uint8_t* dst = outRgba.data() + (static_cast<size_t>(dy) * dstW + dx) * 4;
-            for (int c = 0; c < 4; ++c) {
-                const double topVal = p00[c] * (1.0 - wx) + p10[c] * wx;
-                const double botVal = p01[c] * (1.0 - wx) + p11[c] * wx;
-                const double val = topVal * (1.0 - wy) + botVal * wy;
-                dst[c] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(val)), 0, 255));
-            }
-        }
-    }
-
-    {
-        std::lock_guard lock(stbiDecodeMutex());
-        stbi_image_free(pixels);
-    }
-    outW = dstW;
-    outH = dstH;
-    return true;
-}
-
-void applyRgbaTexture(brls::Image* img, const std::vector<uint8_t>& rgba, int w, int h) {
-    if (!img || w <= 0 || h <= 0 ||
-        rgba.size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 4) {
-        return;
-    }
-    NVGcontext* vg = brls::Application::getNVGContext();
-    if (!vg) {
-        return;
-    }
-    const int tex = nvgCreateImageRGBA(vg, w, h, 0, rgba.data());
-    if (tex > 0) {
-        img->innerSetImage(tex);
-    }
-}
 
 /// 封面纹理的解码上限：按控件在屏上的**实际像素**算，而不是写死 320x180。
 ///
@@ -623,22 +465,26 @@ std::string joinGameCategories(const std::vector<std::string>& cats) {
     return out;
 }
 
-std::string detectDisplayBadge(int handheldResolution) {
-    const int hhRes = normalizeHandheldResolution(handheldResolution);
+std::string detectDisplayBadge(int videoProfile) {
+    const int profile = normalizeVideoProfile(videoProfile);
 #ifdef __SWITCH__
     if (appletGetOperationMode() == AppletOperationMode_Console) {
         return "底座 1080p60";
     }
-    return hhRes == AppConfig::kHandheldRes1080 ? "掌机 1080p60" : "掌机 720p60";
+    const auto [w, h] = resolveTargetResolution(false, profile);
+    (void)w;
+    return h >= 1080 ? "掌机 1080p60" : "掌机 720p60";
 #else
-    if (hhRes == AppConfig::kHandheldResAuto) {
+    if (profile == AppConfig::kQualityAuto) {
         const auto [w, h] = resolveTargetResolution(false,
-                                                  hhRes,
-                                                  brls::Application::windowWidth,
-                                                  brls::Application::windowHeight);
+                                                    profile,
+                                                    brls::Application::windowWidth,
+                                                    brls::Application::windowHeight);
         return "自动 " + std::to_string(w) + "×" + std::to_string(h) + "60";
     }
-    return hhRes == AppConfig::kHandheldRes1080 ? "1080p60" : "720p60";
+    const auto [w, h] = resolveTargetResolution(false, profile);
+    (void)w;
+    return h >= 1080 ? "1080p60" : "720p60";
 #endif
 }
 
@@ -700,6 +546,9 @@ LevelUpLobbyActivity::~LevelUpLobbyActivity() {
     }
     if (m_userInfoThread.joinable()) {
         m_userInfoThread.join();
+    }
+    if (m_qualitySyncThread.joinable()) {
+        m_qualitySyncThread.join();
     }
     if (m_favThread.joinable()) {
         m_favThread.join();
@@ -798,7 +647,7 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_modeBadgeBox->setMarginRight(12.0f);
 
     m_modeBadge = new brls::Label();
-    m_modeBadge->setText(detectDisplayBadge(m_cfg.handheldResolution));
+    m_modeBadge->setText(detectDisplayBadge(m_cfg.videoProfile));
     m_modeBadge->setFontSize(13.5f);
     m_modeBadgeBox->addView(m_modeBadge);
     leftGroup->addView(m_modeBadgeBox);
@@ -900,6 +749,24 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_accountLabel->setMaxWidth(360.0f);
     m_accountBox->addView(m_accountLabel);
     rightGroup->addView(m_accountBox);
+
+    // 当前时段（闲时/忙时）余额折算胶囊：闲时·HP分钟·MP分钟（仅展示，不可聚焦）
+    m_powerTimeBox = new StyledSurfaceBox(brls::Axis::ROW);
+    m_powerTimeBox->setHeight(38.0f);
+    m_powerTimeBox->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
+    m_powerTimeBox->setSurfaceRadius(19.0f);
+    m_powerTimeBox->setSurfaceBorderWidth(1.0f);
+    m_powerTimeBox->setHideHighlight(true);
+    m_powerTimeBox->setAlignItems(brls::AlignItems::CENTER);
+    m_powerTimeBox->setMarginRight(10.0f);
+    m_powerTimeBox->setVisibility(brls::Visibility::GONE);
+
+    m_powerTimeLabel = new brls::Label();
+    m_powerTimeLabel->setFontSize(13.0f);
+    m_powerTimeLabel->setSingleLine(true);
+    m_powerTimeLabel->setMaxWidth(240.0f);
+    m_powerTimeBox->addView(m_powerTimeLabel);
+    rightGroup->addView(m_powerTimeBox);
 
     m_menuBox = new StyledSurfaceBox(brls::Axis::ROW);
     m_menuBox->setHeight(42.0f);
@@ -1070,15 +937,6 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     m_creditBar->addView(m_creditSuffix);
 
     m_creditBar->registerClickAction([this](brls::View*) {
-        const auto now = std::chrono::steady_clock::now();
-        if (m_lastCreditTap.time_since_epoch().count() != 0 &&
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastCreditTap).count() > 2500) {
-            m_creditTapCount = 0;
-        }
-        m_lastCreditTap = now;
-        if (++m_creditTapCount >= 20) {
-            m_qMenuUnlocked = true;
-        }
         brls::Application::notify("B站：牛巨眼 · 官方QQ群：1103495881");
         return true;
     });
@@ -1776,7 +1634,7 @@ void LevelUpLobbyActivity::updateHeaderUi() {
     const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
 
     if (m_modeBadge) {
-        m_modeBadge->setText(detectDisplayBadge(m_cfg.handheldResolution));
+        m_modeBadge->setText(detectDisplayBadge(m_cfg.videoProfile));
         m_modeBadge->setTextColor(pal.modeBadgeText);
     }
     if (m_modeBadgeBox) {
@@ -1907,6 +1765,28 @@ void LevelUpLobbyActivity::updateHeaderUi() {
 
     if (m_accountHintLabel) {
         m_accountHintLabel->setText(m_cfg.cred.sessionKey.empty() ? "登录" : "账号");
+    }
+
+    if (m_powerTimeBox && m_powerTimeLabel) {
+        if (m_cfg.cred.sessionKey.empty() || !m_hasUserInfo ||
+            brls::Application::contentWidth < 880.0f) {
+            m_powerTimeBox->setVisibility(brls::Visibility::GONE);
+        } else {
+            const auto mins = api::convertPowerToPeriodMinutes(
+                m_userInfo, videoProfileBillingTier(m_cfg.videoProfile));
+            char buf[160];
+            std::snprintf(buf,
+                          sizeof(buf),
+                          "%s·%d分钟·%d分钟",
+                          m_userInfo.idleTime ? "闲时" : "忙时",
+                          mins.hp,
+                          mins.mp);
+            m_powerTimeLabel->setText(buf);
+            m_powerTimeLabel->setTextColor(pal.accountAuthedText);
+            m_powerTimeBox->setSurfaceColors(
+                pal.accountAuthedBg, pal.accountAuthedBorder, pal.cardBorderFocused);
+            m_powerTimeBox->setVisibility(brls::Visibility::VISIBLE);
+        }
     }
 }
 
@@ -2836,7 +2716,7 @@ void LevelUpLobbyActivity::openGameDetailModal(const GameEntry& game) {
 #else
                   "清晰度: %s  ·  手柄震动: %s (%d%%)",
 #endif
-                  detectDisplayBadge(m_cfg.handheldResolution).c_str(),
+                  detectDisplayBadge(m_cfg.videoProfile).c_str(),
                   m_cfg.rumbleEnabled ? "开" : "关",
                   m_cfg.rumbleStrength);
     auto* cfgLbl = new brls::Label();
@@ -4501,67 +4381,50 @@ void LevelUpLobbyActivity::openSettingsModal() {
 
     addSectionTitle("画面与音频", 10.0f);
 
+    auto qualityCellHolder = std::make_shared<AppleSelectorRow*>(nullptr);
 #ifdef __SWITCH__
-    const int resIdx =
-        normalizeHandheldResolution(m_cfg.handheldResolution) == AppConfig::kHandheldRes1080 ? 1 : 0;
-    auto* resCell = new AppleSelectorRow(
-        "掌机分辨率 (底座固定1080p)",
-        {"720p (省流量 6M/s)", "1080p (默认，12M/s超采样)"},
-        resIdx,
-        pal,
-        [this](int idx) {
-            m_cfg.handheldResolution =
-                (idx == 1) ? AppConfig::kHandheldRes1080 : AppConfig::kHandheldRes720;
-            m_store.saveConfig(m_cfg);
-            updateHeaderUi();
-        });
+    const std::vector<std::string> qualityOptions = {
+        "720p 超清 (1x)", "720p 准原生 (1x)", "1080p 超清 (1x)", "1080p 准原生 (1.5x)"};
+    auto profileToIdx = [](int profile) { return normalizeVideoProfile(profile); };
+    auto idxToProfile = [](int idx) { return normalizeVideoProfile(idx); };
 #else
-    // 桌面 / Android 三档：默认「自动」——按设备实际分辨率向云端申请实例，
-    // 640×480、800×600、1366×768 这类非标准分辨率都照实报，不再一律拉到 720p/1080p。
-    const int resIdx = normalizeHandheldResolution(m_cfg.handheldResolution) ==
-                               AppConfig::kHandheldRes720
-                           ? 1
-                           : (normalizeHandheldResolution(m_cfg.handheldResolution) ==
-                                      AppConfig::kHandheldRes1080
-                                  ? 2
-                                  : 0);
-    auto* resCell = new AppleSelectorRow(
-        "串流分辨率",
-        {"自动 (按设备分辨率)", "720p (省流量)", "1080p (高清)"},
-        resIdx,
-        pal,
-        [this](int idx) {
-            m_cfg.handheldResolution = (idx == 2) ? AppConfig::kHandheldRes1080
-                                      : (idx == 1) ? AppConfig::kHandheldRes720
-                                                   : AppConfig::kHandheldResAuto;
-            m_store.saveConfig(m_cfg);
-            updateHeaderUi();
-        });
+    const std::vector<std::string> qualityOptions = {
+        "自动 (按设备分辨率)", "720p 超清 (1x)", "720p 准原生 (1x)", "1080p 超清 (1x)", "1080p 准原生 (1.5x)"};
+    auto profileToIdx = [](int profile) {
+        const int p = normalizeVideoProfile(profile);
+        return (p == AppConfig::kQualityAuto) ? 0 : (p + 1);
+    };
+    auto idxToProfile = [](int idx) {
+        if (idx <= 0) return AppConfig::kQualityAuto;
+        return normalizeVideoProfile(idx - 1);
+    };
 #endif
-    list->addView(resCell);
+    auto* qualityCell = new AppleSelectorRow(
+        "画质",
+        qualityOptions,
+        profileToIdx(m_cfg.videoProfile),
+        pal,
+        [this, qualityCellHolder, profileToIdx, idxToProfile](int idx) {
+            const int prev = normalizeVideoProfile(m_cfg.videoProfile);
+            const int next = idxToProfile(idx);
+            if (next == AppConfig::kQuality1080Native) {
+                brls::sync([this, qualityCellHolder, profileToIdx, prev, next]() {
+                    brls::sync([this, qualityCellHolder, profileToIdx, prev, next]() {
+                        openVideoProfileConfirmModal(next, [qualityCellHolder, profileToIdx, prev]() {
+                            if (*qualityCellHolder) {
+                                (*qualityCellHolder)->setIndex(profileToIdx(prev), false);
+                            }
+                        });
+                    });
+                });
+                return;
+            }
+            applyVideoProfile(next);
+        });
+    *qualityCellHolder = qualityCell;
+    list->addView(qualityCell);
     if (!initialFocus) {
-        initialFocus = resCell;
-    }
-
-    if (m_qMenuUnlocked) {
-        // 自动档下画质档位跟着「实际会申请的编码高度」走，而不是跟着设置里的枚举值。
-        const auto [tw, th] = resolveTargetResolution(false,
-                                                     m_cfg.handheldResolution,
-                                                     brls::Application::windowWidth,
-                                                     brls::Application::windowHeight);
-        (void)tw;
-        const int effLevel = resolveEffectiveVideoLevel(th, m_cfg.videoLevelOverride);
-        const int qIdx = (effLevel == 3) ? 1 : 0;
-        auto* qCell = new AppleSelectorRow(
-            "画质设置",
-            {"2", "3"},
-            qIdx,
-            pal,
-            [this](int idx) {
-                m_cfg.videoLevelOverride = (idx == 1) ? 3 : 2;
-                m_store.saveConfig(m_cfg);
-            });
-        list->addView(qCell);
+        initialFocus = qualityCell;
     }
 
     auto* volCell = new AppleSliderRow(
@@ -4593,6 +4456,16 @@ void LevelUpLobbyActivity::openSettingsModal() {
                 m_cfg.uiSoundEnabled, m_cfg.uiHapticEnabled, m_cfg.rumbleEnabled, m_cfg.rumbleStrength);
         });
     list->addView(uiSoundCell);
+
+    auto* lowLatencyCell = new AppleToggleRow(
+        "低延迟渲染（减少画面排队）",
+        m_cfg.lowLatencyMode,
+        pal,
+        [this](bool on) {
+            m_cfg.lowLatencyMode = on;
+            m_store.saveConfig(m_cfg);
+        });
+    list->addView(lowLatencyCell);
 
     auto* hudCell = new AppleToggleRow(
         "默认显示性能 HUD",
@@ -4802,6 +4675,148 @@ void LevelUpLobbyActivity::openSettingsModal() {
     if (initialFocus) {
         brls::Application::giveFocus(initialFocus);
     }
+}
+
+void LevelUpLobbyActivity::applyVideoProfile(int profile) {
+    const int normalized = normalizeVideoProfile(profile);
+    m_cfg.videoProfile = normalized;
+    m_store.saveConfig(m_cfg);
+    updateHeaderUi();
+    logInfo("[Lobby] video profile=" + std::to_string(normalized));
+    syncVideoProfileAsync();
+}
+
+void LevelUpLobbyActivity::syncVideoProfileAsync() {
+    if (m_cfg.cred.sessionKey.empty()) {
+        return;
+    }
+    if (m_qualitySyncBusy.exchange(true)) {
+        return;
+    }
+    if (m_qualitySyncThread.joinable()) {
+        m_qualitySyncThread.join();
+    }
+
+    const std::string deviceId = m_cfg.deviceId;
+    const api::Credentials cred = m_cfg.cred;
+    const int choose = videoProfileBillingTier(m_cfg.videoProfile);
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    m_qualitySyncThread = std::thread([this, alive, deviceId, cred, choose]() {
+        api::Client client(deviceId, cred);
+        std::string err;
+        const bool ok = client.setUserConfig(0, choose, &err, &m_lobbyCancel);
+        if (!ok) {
+            logWarn("[Lobby] video profile sync failed: " + err);
+        }
+        m_qualitySyncBusy.store(false);
+        if (!alive->load()) {
+            return;
+        }
+        brls::sync([alive, ok]() {
+            if (!alive->load()) {
+                return;
+            }
+            if (!ok) {
+                brls::Application::notify("画质设置同步失败，启动游戏时会重试");
+            }
+        });
+    });
+}
+
+void LevelUpLobbyActivity::openVideoProfileConfirmModal(int nextProfile,
+                                                        std::function<void()> onCancel) {
+    const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(std::min(560.0f, std::max(360.0f, brls::Application::contentWidth - 64.0f)));
+    panel->setHeight(brls::View::AUTO);
+    panel->setPadding(24.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* title = new brls::Label();
+    title->setText("1080p 准原生 · 计费提示");
+    title->setFontSize(20.0f);
+    title->setTextColor(pal.inkPrimary);
+    title->setMarginBottom(10.0f);
+    panel->addView(title);
+
+    auto* body = new brls::Label();
+    body->setText(
+        "选择 1080p 准原生后，本账号将按 1.5 倍费率计费。\n"
+        "其余档位均按 1 倍费率计费。\n"
+        "切换后作用于后续启动的云游戏，是否继续？");
+    body->setFontSize(14.5f);
+    body->setSingleLine(false);
+    body->setTextColor(pal.inkSecondary);
+    body->setMarginBottom(18.0f);
+    panel->addView(body);
+
+    auto* btnRow = new brls::Box(brls::Axis::ROW);
+    btnRow->setJustifyContent(brls::JustifyContent::FLEX_END);
+    btnRow->setAlignItems(brls::AlignItems::CENTER);
+
+    auto closed = std::make_shared<std::atomic<bool>>(false);
+    auto close = [closed]() {
+        if (!closed->exchange(true)) {
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+    auto cancelFn = std::make_shared<std::function<void()>>(std::move(onCancel));
+
+    auto* cancelBtn = new ApplePillButton(
+        "取消", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
+    cancelBtn->setMinWidth(116.0f);
+    cancelBtn->setMarginRight(12.0f);
+    cancelBtn->registerClickAction([close, cancelFn](brls::View*) {
+        close();
+        if (cancelFn && *cancelFn) {
+            (*cancelFn)();
+        }
+        return true;
+    });
+    btnRow->addView(cancelBtn);
+
+    auto* confirmBtn = new ApplePillButton(
+        "确认切换 (1.5x)", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
+    confirmBtn->setMinWidth(180.0f);
+    confirmBtn->registerClickAction([this, close, nextProfile](brls::View*) {
+        close();
+        applyVideoProfile(nextProfile);
+        return true;
+    });
+    btnRow->addView(confirmBtn);
+    panel->addView(btnRow);
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [close, cancelFn](brls::View*) {
+            close();
+            if (cancelFn && *cancelFn) {
+                (*cancelFn)();
+            }
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(
+        new TranslucentModalActivity(backdrop), brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(cancelBtn);
 }
 
 void LevelUpLobbyActivity::refreshUserInfoAsync() {

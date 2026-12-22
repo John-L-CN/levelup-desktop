@@ -108,6 +108,44 @@ int main() {
         assert(gaps == 1);
     }
 
+    // 2b. Zero-copy in-order fast path (with 16-bit wraparound) -> out-of-order fill -> fast path again
+    {
+        RtpReorderBuffer rb(64, 50);
+        std::vector<uint16_t> delivered;
+        const uint8_t* lastPtr = nullptr;
+        int gaps = 0;
+        ReorderCallbacks cb;
+        cb.deliver = [&](const uint8_t* pl, size_t len, bool, uint32_t, uint16_t seq, uint8_t) {
+            assert(len == 3);
+            lastPtr = pl;
+            delivered.push_back(seq);
+        };
+        cb.onGap = [&](const std::string&, uint16_t) { gaps++; };
+
+        const uint8_t buf[3] = {0x41, 0x9A, 0x01};
+        const uint16_t wrapSeqs[4] = {65534, 65535, 0, 1};
+        for (int i = 0; i < 4; ++i) {
+            rb.push(wrapSeqs[i], 96, buf, sizeof(buf), true, 1000 + i * 90, 100 + i, cb);
+            assert(lastPtr == buf); // zero-copy fast path passes original pointer directly
+        }
+        assert(delivered.size() == 4);
+        assert(rb.outOfOrderCount() == 0);
+        assert(gaps == 0);
+
+        // Out-of-order fill: receive seq 3 first, then seq 2
+        rb.push(3, 96, buf, sizeof(buf), true, 1360, 110, cb);
+        assert(delivered.size() == 4);
+        rb.push(2, 96, buf, sizeof(buf), false, 1270, 112, cb);
+        assert(delivered.size() == 6);
+        assert(delivered[4] == 2 && delivered[5] == 3);
+        assert(gaps == 0);
+
+        // Next in-order seq 4 hits zero-copy fast path again now that pending is empty
+        rb.push(4, 96, buf, sizeof(buf), true, 1450, 115, cb);
+        assert(delivered.size() == 7 && delivered[6] == 4);
+        assert(lastPtr == buf);
+    }
+
     // 3. H264Depacketizer: YTCX marker=1 mid-FU-A, FU-A split, incomplete FU-A loss, SPS/PPS prepend on recovery IDR
     {
         H264Depacketizer depack;

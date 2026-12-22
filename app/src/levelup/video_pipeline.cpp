@@ -361,10 +361,48 @@ CroppedUvResult computeCroppedUvTransform(int codedWidth,
 namespace {
 
 constexpr size_t kMaxEncodedQueue = 64;
+constexpr size_t kAvInputPaddingBytes = 64;
+
+#if !defined(LEVELUP_HOST_TEST)
+static_assert(kAvInputPaddingBytes >= AV_INPUT_BUFFER_PADDING_SIZE,
+              "kAvInputPaddingBytes must cover AV_INPUT_BUFFER_PADDING_SIZE");
+#endif
 
 } // namespace
 
-VideoPipeline::VideoPipeline() = default;
+VideoPipeline::VideoPipeline() {
+    m_reorderCb.deliver = [this](const uint8_t* pl,
+                                 size_t plen,
+                                 bool m,
+                                 uint32_t rts,
+                                 uint16_t rseq,
+                                 uint8_t) {
+        if (codec() == VideoCodec::H265) {
+            m_depack265.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
+                onDepacked(std::move(df));
+            });
+        } else {
+            m_depack.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
+                onDepacked(std::move(df));
+            });
+        }
+    };
+    m_reorderCb.onGap = [this](const std::string& reason, uint16_t) {
+        m_depack.markLoss();
+        m_depack265.markLoss();
+        requestRecoveryKeyFrame(reason);
+    };
+    m_reorderCb.onNackNeeded = [this](const std::vector<uint16_t>& missingSeqs) {
+        NackRequestCallback cb;
+        {
+            std::lock_guard lock(m_cbMu);
+            cb = m_reqNackCb;
+        }
+        if (cb) {
+            cb(missingSeqs);
+        }
+    };
+}
 
 VideoPipeline::~VideoPipeline() {
     stop();
@@ -390,7 +428,7 @@ void VideoPipeline::setBeforeCodecCloseCallback(BeforeCodecCloseCallback cb) {
     m_beforeCodecCloseCb = std::move(cb);
 }
 
-void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
+void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps, bool lowLatencyMode) {
     stop();
 
     m_width.store(initialWidth);
@@ -428,26 +466,45 @@ void VideoPipeline::start(int initialWidth, int initialHeight, int targetFps) {
     setActiveDecoderInfo(false, "");
 
 #if !defined(LEVELUP_HOST_TEST)
+    const int fps = targetFps > 0 ? targetFps : 60;
 #if defined(PLATFORM_ANDROID)
     if (shouldUseAndroidSurface()) {
         Settings::instance().set_frames_queue_size(1);
-        AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 3);
+        AVFrameHolder::instance().prepare(fps, true, 3, lowLatencyMode);
+    } else if (lowLatencyMode) {
+        Settings::instance().set_frames_queue_size(1);
+        AVFrameHolder::instance().prepare(fps, true, 4, true);
     } else {
         Settings::instance().set_frames_queue_size(2);
-        AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 6);
+        AVFrameHolder::instance().prepare(fps, true, 6, false);
     }
 #else
-    Settings::instance().set_frames_queue_size(2);
-    AVFrameHolder::instance().prepare(targetFps > 0 ? targetFps : 60, true, 6);
+    if (lowLatencyMode) {
+        Settings::instance().set_frames_queue_size(1);
+        AVFrameHolder::instance().prepare(fps, true, 4, true);
+    } else {
+        Settings::instance().set_frames_queue_size(2);
+        AVFrameHolder::instance().prepare(fps, true, 6, false);
+    }
 #endif
 #else
     (void)targetFps;
+    (void)lowLatencyMode;
 #endif
 
     m_paused.store(false, std::memory_order_relaxed);
     m_running.store(true);
     m_decodeThread = std::thread([this]() { decodeLoop(); });
     m_watchdogThread = std::thread([this]() { watchdogLoop(); });
+}
+
+void VideoPipeline::setLowLatencyMode(bool enabled) {
+#if !defined(LEVELUP_HOST_TEST)
+    AVFrameHolder::instance().setLowLatencyMode(enabled);
+    logInfo("[Video] low-latency render queue = " + std::string(enabled ? "on" : "off"));
+#else
+    (void)enabled;
+#endif
 }
 
 void VideoPipeline::stop() {
@@ -584,40 +641,13 @@ void VideoPipeline::pushRtp(uint16_t seq,
         }
     }
 
-    ReorderCallbacks rcb;
-    rcb.deliver = [this](const uint8_t* pl, size_t plen, bool m, uint32_t rts, uint16_t rseq, uint8_t) {
-        if (codec() == VideoCodec::H265) {
-            m_depack265.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
-                onDepacked(std::move(df));
-            });
-        } else {
-            m_depack.push(pl, plen, m, rts, rseq, [this](DepackedFrame&& df) {
-                onDepacked(std::move(df));
-            });
-        }
-    };
-    rcb.onGap = [this](const std::string& reason, uint16_t) {
-        m_depack.markLoss();
-        m_depack265.markLoss();
-        requestRecoveryKeyFrame(reason);
-    };
-    rcb.onNackNeeded = [this](const std::vector<uint16_t>& missingSeqs) {
-        NackRequestCallback cb;
-        {
-            std::lock_guard lock(m_cbMu);
-            cb = m_reqNackCb;
-        }
-        if (cb) {
-            cb(missingSeqs);
-        }
-    };
-
+    const int64_t nowMs = unixMillisNow();
     std::lock_guard lock(m_rtpMu);
     if (m_reorder.packetsReceived() == 0) {
         logInfo("[Video] first pushRtp entering reorder seq=" + std::to_string(seq) +
                 " pt=" + std::to_string(pt) + " len=" + std::to_string(len));
     }
-    m_reorder.push(seq, pt, payload, len, marker, ts, unixMillisNow(), rcb);
+    m_reorder.push(seq, pt, payload, len, marker, ts, nowMs, m_reorderCb);
 }
 
 void VideoPipeline::onDepacked(DepackedFrame&& df) {
@@ -674,6 +704,9 @@ void VideoPipeline::onDepacked(DepackedFrame&& df) {
         flushBeforeFeed = m_heal.onQueuedVclFrame(df.keyframe, nowMs);
     }
 
+    const size_t dataLen = frameData.size();
+    frameData.resize(dataLen + kAvInputPaddingBytes, 0);
+
     bool droppedQueueFull = false;
     {
         std::lock_guard qLock(m_queueMu);
@@ -686,6 +719,7 @@ void VideoPipeline::onDepacked(DepackedFrame&& df) {
         } else {
             m_frameQueue.push_back(FrameItem{
                 std::move(frameData),
+                dataLen,
                 df.keyframe,
                 df.pts,
                 flushBeforeFeed,
@@ -821,7 +855,6 @@ void VideoPipeline::decodeLoop() {
     AVCodecContext* codecCtx = nullptr;
     AVPacket* pkt = av_packet_alloc();
     AVFrame* hwTransferScratch = av_frame_alloc();
-    std::vector<uint8_t> paddedBuf;
     std::vector<uint8_t> curSps;
 #if defined(PLATFORM_ANDROID)
     std::vector<uint8_t> curExtradata;
@@ -1309,16 +1342,16 @@ void VideoPipeline::decodeLoop() {
         // H.265 dimension parsing is intentionally not implemented: the decoder
         // reads VPS/SPS itself and the pipeline falls back to the negotiated
         // resolution, so only H.264 drives the SPS-change reopen path.
-        const bool hasSps = !isH265Frame &&
-                            findFirstSpsNalu(item.annexb.data(), item.annexb.size(), sps);
+        const bool hasSps = !isH265Frame && (item.isKey || !codecCtx) &&
+                            findFirstSpsNalu(item.annexb.data(), item.dataLen, sps);
 #if defined(PLATFORM_ANDROID)
         if (isH265Frame) {
-            auto paramSets = extractAnnexBH265ParamSets(item.annexb.data(), item.annexb.size());
+            auto paramSets = extractAnnexBH265ParamSets(item.annexb.data(), item.dataLen);
             if (!paramSets.empty()) {
                 curExtradata = std::move(paramSets);
             }
         } else if (hasSps) {
-            auto paramSets = extractAnnexBH264ParamSets(item.annexb.data(), item.annexb.size());
+            auto paramSets = extractAnnexBH264ParamSets(item.annexb.data(), item.dataLen);
             if (!paramSets.empty()) {
                 curExtradata = std::move(paramSets);
             }
@@ -1383,7 +1416,7 @@ void VideoPipeline::decodeLoop() {
             const auto decodeStart = std::chrono::steady_clock::now();
             bool decodeErr = false;
             std::string gstErr;
-            if (!gstDecoder->pushAccessUnit(item.annexb.data(), item.annexb.size(), &gstErr)) {
+            if (!gstDecoder->pushAccessUnit(item.annexb.data(), item.dataLen, &gstErr)) {
                 decodeErr = true;
                 logWarn("[Video] GStreamer v4l2slh264dec push failed: " + gstErr);
             }
@@ -1533,13 +1566,8 @@ void VideoPipeline::decodeLoop() {
         }
 #endif
 
-        const size_t dataLen = item.annexb.size();
-        paddedBuf.resize(dataLen + AV_INPUT_BUFFER_PADDING_SIZE);
-        std::memcpy(paddedBuf.data(), item.annexb.data(), dataLen);
-        std::memset(paddedBuf.data() + dataLen, 0, AV_INPUT_BUFFER_PADDING_SIZE);
-
-        pkt->data = paddedBuf.data();
-        pkt->size = static_cast<int>(dataLen);
+        pkt->data = item.annexb.data();
+        pkt->size = static_cast<int>(item.dataLen);
         pkt->pts = ++ptsCounter;
 
         m_fedFrames.fetch_add(1);

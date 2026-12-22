@@ -307,6 +307,7 @@ class BEClient {
   public:
     using VPadCallback = std::function<void(int vpadId, int dpadId, int errcode)>;
     using DisconnectCallback = std::function<void(const std::string& reason)>;
+    using ChargeCallback = std::function<void(const GameChargeNotify& notify)>;
 
     BEClient() = default;
     ~BEClient();
@@ -327,6 +328,7 @@ class BEClient {
 
     void setVPadCallback(VPadCallback cb);
     void setDisconnectCallback(DisconnectCallback cb);
+    void setChargeCallback(ChargeCallback cb);
 
     bool sendLaunch(const std::vector<uint8_t>& pbLaunchGame, std::string* errOut = nullptr);
     void startHeartbeat();
@@ -382,6 +384,7 @@ class BEClient {
     std::mutex m_cbMu;
     VPadCallback m_vpadCb;
     DisconnectCallback m_disconnectCb;
+    ChargeCallback m_chargeCb;
 };
 
 } // namespace levelup::ytcx

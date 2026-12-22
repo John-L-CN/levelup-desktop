@@ -1,8 +1,11 @@
 #include "levelup/ui/levelup_stream_view.hpp"
 
+#include "levelup/api_client.hpp"
+#include "levelup/crypto_util.hpp"
 #include "levelup/exit_guard.hpp"
 #include "levelup/log.hpp"
 #include "levelup/rumble_switch.hpp"
+#include "levelup/ui/image_utils.hpp"
 #include "levelup/ui/input_swap_defer.hpp"
 #include "levelup/ui/lobby_theme.hpp"
 #include "levelup/ui_feedback.hpp"
@@ -14,6 +17,7 @@
 #include <cstdio>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -225,6 +229,30 @@ int nextGyroSensitivityPreset(int current) {
     return kPresets[0];
 }
 
+// 官方 GoldGameUtilsKt.time2Str 同款：HH:MM:SS（小时超过 99 也照常显示）。
+std::string formatHms(int64_t seconds) {
+    if (seconds < 0) {
+        seconds = 0;
+    }
+    const int64_t h = seconds / 3600;
+    const int64_t m = (seconds % 3600) / 60;
+    const int64_t s = seconds % 60;
+    char buf[48];
+    std::snprintf(buf,
+                  sizeof(buf),
+                  "%02lld:%02lld:%02lld",
+                  static_cast<long long>(h),
+                  static_cast<long long>(m),
+                  static_cast<long long>(s));
+    return buf;
+}
+
+bool isBalanceInsufficientError(const std::string& err) {
+    return err.find("16001") != std::string::npos ||
+           err.find("剩余游戏时长不足") != std::string::npos ||
+           err.find("余额不足") != std::string::npos;
+}
+
 } // namespace
 
 LevelUpStreamView::LevelUpStreamView(GameEntry game,
@@ -256,6 +284,10 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
     m_runLoopSub = brls::Application::getRunLoopEvent()->subscribe([this]() {
         pollDockOperationMode();
         pollDesktopMouseButtons();
+        if (m_windowFocused && !m_exiting && !m_popRequested) {
+            updateSessionInfoTick();
+            updateLowBalanceNotice();
+        }
         if (m_windowFocused || m_exiting || m_popRequested) {
             return;
         }
@@ -268,13 +300,39 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
             return;
         }
         m_backgroundLostTime = {};
-        logInfo("[StreamView] background keepalive timeout (5m): disconnecting back to lobby");
-        if (m_overlayOpen || m_errorDialogOpen) {
-            m_overlayOpen = false;
-            m_errorDialogOpen = false;
-            brls::Application::popActivity(brls::TransitionAnimation::NONE);
+        if (m_timeoutDisconnecting) {
+            return;
         }
-        exitStream();
+        m_timeoutDisconnecting = true;
+        logInfo("[StreamView] background keepalive timeout (5m): disconnecting back to lobby");
+        // Defer popActivity/exitStream outside runLoopEvent.fire() so ~LevelUpStreamView()
+        // never unsubscribes m_runLoopSub while brls::Event::fire() iterates its std::list.
+        std::shared_ptr<std::atomic<bool>> alive = m_alive;
+        brls::sync([this, alive]() {
+            if (!alive->load() || m_exiting || m_popRequested) {
+                return;
+            }
+            if (m_overlayOpen || m_errorDialogOpen || m_renewalDialogOpen) {
+                if (m_overlayOpen) {
+                    if (m_overlayAlive) {
+                        m_overlayAlive->store(false);
+                    }
+                    if (m_consumeCancel) {
+                        m_consumeCancel->store(true);
+                    }
+                    m_sessionTimeValue = nullptr;
+                    m_sessionHpValue = nullptr;
+                    m_sessionMpValue = nullptr;
+                    m_sessionDurationSynced = false;
+                    m_sessionShownTotalSec = -1;
+                }
+                m_overlayOpen = false;
+                m_errorDialogOpen = false;
+                m_renewalDialogOpen = false;
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            }
+            exitStream();
+        });
     });
 
     registerAction(
@@ -342,14 +400,36 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
                 }
             } else if (phase == SessionPhase::Failed && !m_errorDialogOpen) {
                 const auto snap = m_orchestrator.stats();
-                showFailureDialog(text, snap.errorText);
+                if (isBalanceInsufficientError(snap.errorText)) {
+                    // 官方 startGame 返回 16001（剩余游戏时长不足）时弹出「续费通知」，而非通用错误弹窗
+                    showRenewalNoticeDialog();
+                } else {
+                    showFailureDialog(text, snap.errorText);
+                }
+            }
+        });
+    });
+
+    m_orchestrator.setChargeCallback([this, alive](const ytcx::GameChargeNotify& notify) {
+        if (notify.chargeEvent != 0) {
+            return;
+        }
+        brls::sync([this, alive, notify]() {
+            if (!alive->load() || m_exiting) {
+                return;
+            }
+            if (notify.leftDuration > 0) {
+                showLowBalanceNotice(notify.leftDuration);
+            } else {
+                handleBalanceDepleted();
             }
         });
     });
 
     m_orchestrator.setOverlayComboCallback([this, alive]() {
         brls::sync([this, alive]() {
-            if (!alive->load() || m_exiting || m_overlayOpen || m_errorDialogOpen) {
+            if (!alive->load() || m_exiting || m_overlayOpen || m_errorDialogOpen ||
+                m_renewalDialogOpen) {
                 return;
             }
             openPauseOverlay();
@@ -482,6 +562,18 @@ LevelUpStreamView::~LevelUpStreamView() {
     m_alive->store(false);
     m_exiting = true;
     m_stopping->store(true);
+    if (m_consumeCancel) {
+        m_consumeCancel->store(true);
+    }
+    if (m_rechargeQrCancel) {
+        m_rechargeQrCancel->store(true);
+    }
+    if (m_consumeThread.joinable()) {
+        m_consumeThread.join();
+    }
+    if (m_rechargeQrThread.joinable()) {
+        m_rechargeQrThread.join();
+    }
 
     brls::Application::getWindowFocusChangedEvent()->unsubscribe(m_windowFocusSub);
     brls::Application::getRunLoopEvent()->unsubscribe(m_runLoopSub);
@@ -529,7 +621,7 @@ std::pair<int, int> LevelUpStreamView::detectTargetResolution() const {
     // 「自动」档按设备实际分辨率申请实例：用 Borealis 的物理窗口像素（而非逻辑宽），
     // 这样 640×480 / 800×600 / 1366×768 这些非标准尺寸都能照实报给云端。
     return resolveTargetResolution(docked,
-                                   m_cfg.handheldResolution,
+                                   m_cfg.videoProfile,
                                    brls::Application::windowWidth,
                                    brls::Application::windowHeight);
 }
@@ -544,13 +636,15 @@ void LevelUpStreamView::pollDockOperationMode() {
         return;
     }
     m_lastDocked = docked;
-    // 方案 A：云端热切换只有 2(1080p 12M/s) 与 1(720p 6M/s)，为保证拔下底座后仍有 12M/s 清晰度，
-    // 无论插/拔底座均统一维持 1080p 12M/s (level=2)，掌机端由 DKVideoRenderer 自动超采样下缩放。
-    m_targetWidth = 1920;
-    m_targetHeight = 1080;
-    m_orchestrator.setVideoLevel(2);
+    auto [tw, th] = resolveTargetResolution(docked, m_cfg.videoProfile);
+    m_targetWidth = tw;
+    m_targetHeight = th;
+    const int lv = videoProfileVideoLevel(m_cfg.videoProfile);
+    m_orchestrator.setVideoLevel(lv);
     logInfo("[StreamView] operation mode changed -> " +
-            std::string(docked ? "docked 1080p (level=2)" : "handheld 1080p supersample (level=2)"));
+            std::string(docked ? "docked " : "handheld ") +
+            std::to_string(tw) + "x" + std::to_string(th) +
+            " (level=" + std::to_string(lv) + ")");
 #endif
 }
 
@@ -574,18 +668,16 @@ void LevelUpStreamView::startSession() {
     const bool isDocked = false;
 #endif
     m_lastDocked = isDocked;
-    const int hhMode = normalizeHandheldResolution(m_cfg.handheldResolution);
-    const std::string hhLabel = (hhMode == AppConfig::kHandheldResAuto)
-                                    ? "auto(device " + std::to_string(brls::Application::windowWidth) +
-                                          "x" + std::to_string(brls::Application::windowHeight) + ")"
-                                    : (std::to_string(hhMode) + "p");
     logInfo("[StreamView] target resolution " + std::to_string(m_targetWidth) + "x" +
             std::to_string(m_targetHeight) + " (mode=" + (isDocked ? "docked" : "handheld") +
-            ", resolutionSetting=" + hhLabel + ")");
+            ", profile=" + std::to_string(normalizeVideoProfile(m_cfg.videoProfile)) + ")");
 
     m_uiPhase = SessionPhase::Idle;
     m_uiStageText = "正在启动云游戏连接...";
     m_errorDialogOpen = false;
+    m_renewalDialogOpen = false;
+    m_timeoutDisconnecting = false;
+    hideLowBalanceNotice();
     m_lastHudUpdate = {};
     m_prevDecodedFrames = 0;
     m_prevRtpBytesRecv = 0;
@@ -611,8 +703,10 @@ void LevelUpStreamView::startSession() {
     lcfg.displayWidth = brls::Application::windowWidth;
     lcfg.displayHeight = brls::Application::windowHeight;
     lcfg.maxFps = 60;
-    lcfg.videoLevel = resolveEffectiveVideoLevel(m_targetHeight, m_cfg.videoLevelOverride);
+    lcfg.videoLevel = videoProfileVideoLevel(m_cfg.videoProfile);
+    lcfg.billingTier = videoProfileBillingTier(m_cfg.videoProfile);
     lcfg.vqFirst = m_cfg.vqFirst;
+    lcfg.lowLatencyMode = m_cfg.lowLatencyMode;
     lcfg.rumbleEnabled = m_cfg.rumbleEnabled;
     lcfg.rumbleStrengthPercent = m_cfg.rumbleStrength;
 #ifdef __SWITCH__
@@ -932,8 +1026,8 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     });
 #endif
 
-    const auto snap = m_orchestrator.stats();
-    if (m_uiPhase == SessionPhase::Streaming && snap.firstFrameDecoded) {
+    const bool firstFrameDecoded = m_orchestrator.hasFirstFrameDecoded();
+    if (m_uiPhase == SessionPhase::Streaming && firstFrameDecoded) {
         static auto s_lastDraw = std::chrono::steady_clock::time_point{};
         static auto s_lastWarn = std::chrono::steady_clock::time_point{};
         const auto now = std::chrono::steady_clock::now();
@@ -951,7 +1045,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
     }
     const int font = brls::Application::getFont(brls::FONT_REGULAR);
 
-    if (!snap.firstFrameDecoded || m_uiPhase != SessionPhase::Streaming) {
+    if (!firstFrameDecoded || m_uiPhase != SessionPhase::Streaming) {
         nvgBeginPath(vg);
         nvgRect(vg, x, y, width, height);
         nvgFillColor(vg, nvgRGBA(20, 21, 26, 255));
@@ -992,9 +1086,13 @@ void LevelUpStreamView::draw(NVGcontext* vg,
 #endif
                     nullptr);
         }
-    } else {
-        updateHudCache(snap);
-        if (m_cfg.showStatsHud && font != brls::FONT_INVALID && !m_hudLine.empty()) {
+    } else if (m_cfg.showStatsHud) {
+        const auto hudNow = std::chrono::steady_clock::now();
+        if (m_lastHudUpdate == std::chrono::steady_clock::time_point{} ||
+            hudNow - m_lastHudUpdate >= std::chrono::milliseconds(500)) {
+            updateHudCache(m_orchestrator.stats());
+        }
+        if (font != brls::FONT_INVALID && !m_hudLine.empty()) {
             nvgFontFaceId(vg, font);
             float hudFontSize = 15.5f;
             nvgFontSize(vg, hudFontSize);
@@ -1028,7 +1126,7 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         }
     }
 
-    if (snap.firstFrameDecoded && m_uiPhase == SessionPhase::Streaming) {
+    if (firstFrameDecoded && m_uiPhase == SessionPhase::Streaming) {
         updateTouchOverlayControls(x, y, width, height, m_cfg.showStatsHud);
         if (m_touchControlsVisible) {
             const auto now = std::chrono::steady_clock::now();
@@ -1656,6 +1754,24 @@ void LevelUpStreamView::openPauseOverlay() {
     quickRow->addView(kbBtn);
     list->addView(quickRow);
 
+    auto* lowLatencyRow = new AppleToggleRow(
+        "低延迟渲染",
+        m_cfg.lowLatencyMode,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.lowLatencyMode = on;
+            self->m_orchestrator.setLowLatencyMode(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(lowLatencyRow);
+
     auto* hudRow = new AppleToggleRow(
         "性能 HUD",
         m_cfg.showStatsHud,
@@ -1931,6 +2047,58 @@ void LevelUpStreamView::openPauseOverlay() {
     panel->addView(exitBtn);
 
     backdrop->addView(panel);
+
+    // 官方 2.0.3 同款左下角游玩时长/消耗胶囊（固定显示在左下角）
+    m_overlayAlive = std::make_shared<std::atomic<bool>>(true);
+    m_sessionDurationSynced = false;
+    m_sessionBaseDurationSec = 0;
+    m_sessionBaseAt = {};
+    m_sessionShownTotalSec = -1;
+
+    const bool narrowOverlay = brls::Application::contentWidth < 760.0f;
+    const NVGcolor limeAccent = nvgRGB(204, 255, 0); // @color/color_ccff00
+    const NVGcolor pillWhite = nvgRGB(255, 255, 255);
+    auto* playSummaryPill = new StyledSurfaceBox(brls::Axis::ROW);
+    playSummaryPill->setPositionType(brls::PositionType::ABSOLUTE);
+    playSummaryPill->setPositionLeft(narrowOverlay ? 12.0f : 24.0f);
+    playSummaryPill->setPositionBottom(narrowOverlay ? 10.0f : 16.0f);
+    playSummaryPill->setHeight(narrowOverlay ? 28.0f : 34.0f);
+    playSummaryPill->setPadding(0.0f, narrowOverlay ? 10.0f : 14.0f, 0.0f, narrowOverlay ? 10.0f : 14.0f);
+    playSummaryPill->setAlignItems(brls::AlignItems::CENTER);
+    playSummaryPill->setSurfaceRadius(narrowOverlay ? 14.0f : 17.0f);
+    playSummaryPill->setSurfaceColors(nvgRGBA(53, 53, 53, 232), nvgRGBA(255, 255, 255, 41));
+    playSummaryPill->setSurfaceBorderWidth(1.0f);
+    playSummaryPill->setHideHighlight(true);
+    playSummaryPill->setFocusable(false);
+
+    auto* timerIcon = new VectorIconView(VectorIconKind::Timer, narrowOverlay ? 13.0f : 16.0f, limeAccent);
+    timerIcon->setMarginRight(narrowOverlay ? 5.0f : 8.0f);
+    playSummaryPill->addView(timerIcon);
+
+    auto makePillLabel = [narrowOverlay](const std::string& text, NVGcolor color, float marginRight = 0.0f) {
+        auto* lbl = new brls::Label();
+        lbl->setText(text);
+        lbl->setFontSize(narrowOverlay ? 11.5f : 13.0f);
+        lbl->setSingleLine(true);
+        lbl->setTextColor(color);
+        if (marginRight > 0.0f) {
+            lbl->setMarginRight(narrowOverlay ? (marginRight * 0.65f) : marginRight);
+        }
+        return lbl;
+    };
+
+    playSummaryPill->addView(makePillLabel("游玩时长", pillWhite, 6.0f));
+    m_sessionTimeValue = makePillLabel("--:--:--", pillWhite, 16.0f);
+    playSummaryPill->addView(m_sessionTimeValue);
+    playSummaryPill->addView(makePillLabel("游玩消耗", pillWhite, 6.0f));
+    playSummaryPill->addView(makePillLabel("HP", limeAccent, 4.0f));
+    m_sessionHpValue = makePillLabel("--", pillWhite, 10.0f);
+    playSummaryPill->addView(m_sessionHpValue);
+    playSummaryPill->addView(makePillLabel("MP", limeAccent, 4.0f));
+    m_sessionMpValue = makePillLabel("--", pillWhite, 0.0f);
+    playSummaryPill->addView(m_sessionMpValue);
+    backdrop->addView(playSummaryPill);
+
     backdrop->registerAction(
         "返回游戏",
         brls::BUTTON_B,
@@ -1949,6 +2117,7 @@ void LevelUpStreamView::openPauseOverlay() {
     brls::Application::pushActivity(new TranslucentOverlayActivity(backdrop),
                                     brls::TransitionAnimation::NONE);
     brls::Application::giveFocus(resumeBtn);
+    fetchSessionConsumeAsync();
 }
 
 void LevelUpStreamView::dismissPauseOverlay(bool requestKeyFrame, bool exitAfter, bool keepPaused) {
@@ -1956,6 +2125,17 @@ void LevelUpStreamView::dismissPauseOverlay(bool requestKeyFrame, bool exitAfter
         return;
     }
     m_overlayOpen = false;
+    if (m_overlayAlive) {
+        m_overlayAlive->store(false);
+    }
+    if (m_consumeCancel) {
+        m_consumeCancel->store(true);
+    }
+    m_sessionTimeValue = nullptr;
+    m_sessionHpValue = nullptr;
+    m_sessionMpValue = nullptr;
+    m_sessionDurationSynced = false;
+    m_sessionShownTotalSec = -1;
 
     if (requestKeyFrame && !m_exiting) {
         m_orchestrator.requestKeyFrame();
@@ -1986,6 +2166,390 @@ void LevelUpStreamView::dismissPauseOverlay(bool requestKeyFrame, bool exitAfter
             setBorealisInputsBlocked(true);
         }
     }
+}
+
+void LevelUpStreamView::fetchSessionConsumeAsync() {
+    if (m_consumeCancel) {
+        m_consumeCancel->store(true);
+    }
+    if (m_consumeThread.joinable()) {
+        m_consumeThread.join();
+    }
+    const std::string tid = m_orchestrator.sessionTid();
+    auto overlayAlive = m_overlayAlive;
+    if (tid.empty()) {
+        if (m_sessionTimeValue) m_sessionTimeValue->setText("--:--:--");
+        if (m_sessionHpValue) m_sessionHpValue->setText("--");
+        if (m_sessionMpValue) m_sessionMpValue->setText("--");
+        return;
+    }
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_consumeCancel = cancel;
+    auto alive = m_alive;
+    const std::string deviceId = m_cfg.deviceId;
+    const api::Credentials cred = m_cfg.cred;
+    m_consumeThread = std::thread([this, alive, cancel, overlayAlive, tid, deviceId, cred]() {
+        api::Client client(deviceId, cred);
+        api::ConsumeDataInfo info;
+        std::string err;
+        const bool ok = client.getConsumeData(tid, info, &err, cancel.get(), 10L);
+        if (!ok) {
+            logWarn("[StreamView] consumeData failed: " + err);
+        }
+        brls::sync([this, alive, overlayAlive, cancel, ok, info]() {
+            if (!alive->load() || !overlayAlive || !overlayAlive->load() || cancel->load()) {
+                return;
+            }
+            if (!m_overlayOpen) {
+                return;
+            }
+            if (m_sessionTimeValue) {
+                m_sessionTimeValue->setText(ok ? formatHms(info.duration) : "--:--:--");
+            }
+            if (m_sessionHpValue) {
+                m_sessionHpValue->setText(ok ? std::to_string(info.hpPower) : "--");
+            }
+            if (m_sessionMpValue) {
+                m_sessionMpValue->setText(ok ? std::to_string(info.mpPower) : "--");
+            }
+            if (ok) {
+                m_sessionBaseDurationSec = info.duration;
+                m_sessionBaseAt = std::chrono::steady_clock::now();
+                m_sessionDurationSynced = true;
+                m_sessionShownTotalSec = info.duration;
+            }
+        });
+    });
+}
+
+void LevelUpStreamView::updateSessionInfoTick() {
+    if (!m_overlayOpen || !m_sessionDurationSynced || !m_sessionTimeValue) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const int64_t elapsed =
+        std::chrono::duration_cast<std::chrono::seconds>(now - m_sessionBaseAt).count();
+    const int64_t total = m_sessionBaseDurationSec + std::max<int64_t>(0, elapsed);
+    if (total != m_sessionShownTotalSec) {
+        m_sessionShownTotalSec = total;
+        m_sessionTimeValue->setText(formatHms(total));
+    }
+}
+
+void LevelUpStreamView::ensureLowBalanceNotice() {
+    if (m_lowBalanceBox) {
+        return;
+    }
+    const bool isDark = syncSystemDarkTheme();
+    const LobbyPalette& pal = currentLobbyPalette(isDark);
+
+    auto* box = new StyledSurfaceBox(brls::Axis::ROW);
+    box->setPositionType(brls::PositionType::ABSOLUTE);
+    box->setPositionLeft(16.0f);
+    box->setPositionBottom(16.0f);
+    box->setWidthPercentage(46.0f);
+    box->setPadding(8.0f);
+    box->setAlignItems(brls::AlignItems::CENTER);
+    box->setSurfaceRadius(12.0f);
+    box->setSurfaceColors(pal.modalBg, pal.hairline);
+    box->setSurfaceBorderWidth(1.0f);
+    box->setHideHighlight(true);
+    box->setFocusable(false);
+
+    auto* qrFrame = new StyledSurfaceBox(brls::Axis::COLUMN);
+    qrFrame->setDimensions(100.0f, 100.0f);
+    qrFrame->setPadding(6.0f);
+    qrFrame->setJustifyContent(brls::JustifyContent::CENTER);
+    qrFrame->setAlignItems(brls::AlignItems::CENTER);
+    qrFrame->setSurfaceRadius(8.0f);
+    qrFrame->setSurfaceColors(nvgRGB(255, 255, 255), nvgRGB(255, 255, 255));
+    qrFrame->setSurfaceBorderWidth(0.0f);
+    m_lowBalanceQr = new brls::Image();
+    m_lowBalanceQr->setDimensions(88.0f, 88.0f);
+    m_lowBalanceQr->setScalingType(brls::ImageScalingType::FIT);
+    qrFrame->addView(m_lowBalanceQr);
+    box->addView(qrFrame);
+
+    auto* infoCol = new brls::Box(brls::Axis::COLUMN);
+    infoCol->setGrow(1.0f);
+    infoCol->setMarginLeft(10.0f);
+    infoCol->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* title = new brls::Label();
+    title->setText("续费通知");
+    title->setFontSize(15.0f);
+    title->setTextColor(pal.inkPrimary);
+    infoCol->addView(title);
+
+    auto* remainRow = new brls::Box(brls::Axis::ROW);
+    remainRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+    remainRow->setAlignItems(brls::AlignItems::CENTER);
+    remainRow->setMarginTop(4.0f);
+    auto* remainTitle = new brls::Label();
+    remainTitle->setText("剩余时长");
+    remainTitle->setFontSize(13.0f);
+    remainTitle->setTextColor(pal.inkSecondary);
+    remainRow->addView(remainTitle);
+    m_lowBalanceRemainLabel = new brls::Label();
+    m_lowBalanceRemainLabel->setText("00:00:00");
+    m_lowBalanceRemainLabel->setFontSize(13.0f);
+    m_lowBalanceRemainLabel->setTextColor(pal.inkPrimary);
+    remainRow->addView(m_lowBalanceRemainLabel);
+    infoCol->addView(remainRow);
+
+    auto* hint = new brls::Label();
+    hint->setText("长按 B 取消显示");
+    hint->setFontSize(11.0f);
+    hint->setTextColor(pal.inkTertiary);
+    hint->setMarginTop(4.0f);
+    infoCol->addView(hint);
+    box->addView(infoCol);
+
+    box->setVisibility(brls::Visibility::GONE);
+    addView(box);
+    m_lowBalanceBox = box;
+}
+
+void LevelUpStreamView::showLowBalanceNotice(int64_t remainSeconds) {
+    if (remainSeconds <= 0 || m_exiting || m_renewalDialogOpen || m_errorDialogOpen) {
+        return;
+    }
+    ensureLowBalanceNotice();
+    if (!m_lowBalanceBox) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    m_lowBalanceTotalSec = remainSeconds;
+    m_lowBalanceShownSec = remainSeconds;
+    m_lowBalanceShownAt = now;
+    const int64_t visibleSeconds = std::min<int64_t>(60, remainSeconds);
+    m_lowBalanceHideAt = now + std::chrono::seconds(visibleSeconds);
+    m_lowBalanceBPressActive = false;
+    if (m_lowBalanceRemainLabel) {
+        m_lowBalanceRemainLabel->setText(formatHms(remainSeconds));
+    }
+    m_lowBalanceBox->setVisibility(brls::Visibility::VISIBLE);
+    startRechargeQrFetch(m_lowBalanceQr, nullptr);
+}
+
+void LevelUpStreamView::hideLowBalanceNotice() {
+    if (m_lowBalanceBox) {
+        m_lowBalanceBox->setVisibility(brls::Visibility::GONE);
+    }
+    m_lowBalanceTotalSec = 0;
+    m_lowBalanceShownSec = -1;
+    m_lowBalanceShownAt = {};
+    m_lowBalanceHideAt = {};
+    m_lowBalanceBPressActive = false;
+}
+
+void LevelUpStreamView::updateLowBalanceNotice() {
+    if (!m_lowBalanceBox || m_lowBalanceBox->getVisibility() != brls::Visibility::VISIBLE) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= m_lowBalanceHideAt) {
+        hideLowBalanceNotice();
+        return;
+    }
+    const int64_t elapsed =
+        std::chrono::duration_cast<std::chrono::seconds>(now - m_lowBalanceShownAt).count();
+    const int64_t remaining = std::max<int64_t>(0, m_lowBalanceTotalSec - elapsed);
+    if (m_lowBalanceRemainLabel && remaining != m_lowBalanceShownSec) {
+        m_lowBalanceShownSec = remaining;
+        m_lowBalanceRemainLabel->setText(formatHms(remaining));
+    }
+    if (!m_overlayOpen && !m_errorDialogOpen && !m_renewalDialogOpen && m_windowFocused) {
+        const bool bDown = brls::Application::getControllerState().buttons[brls::BUTTON_B];
+        if (bDown) {
+            if (!m_lowBalanceBPressActive) {
+                m_lowBalanceBPressActive = true;
+                m_lowBalanceBPressStart = now;
+            } else if (now - m_lowBalanceBPressStart >= std::chrono::seconds(1)) {
+                hideLowBalanceNotice();
+            }
+        } else {
+            m_lowBalanceBPressActive = false;
+        }
+    } else {
+        m_lowBalanceBPressActive = false;
+    }
+}
+
+void LevelUpStreamView::startRechargeQrFetch(brls::Image* target,
+                                             std::shared_ptr<std::atomic<bool>> targetAlive) {
+    if (!target) {
+        return;
+    }
+    if (m_rechargeQrCancel) {
+        m_rechargeQrCancel->store(true);
+    }
+    if (m_rechargeQrThread.joinable()) {
+        m_rechargeQrThread.join();
+    }
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_rechargeQrCancel = cancel;
+    auto alive = m_alive;
+    const std::string deviceId = m_cfg.deviceId;
+    const api::Credentials cred = m_cfg.cred;
+    m_rechargeQrThread =
+        std::thread([this, alive, cancel, target, targetAlive, deviceId, cred]() {
+            api::Client client(deviceId, cred);
+            api::RechargeQRCodeResult qr;
+            std::string err;
+            bool ok = client.getRechargeQRCode(qr, &err, cancel.get(), 10L);
+            std::vector<uint8_t> rgba;
+            int w = 0;
+            int h = 0;
+            if (ok) {
+                std::vector<uint8_t> bytes = base64Decode(qr.buffer);
+                ok = !bytes.empty() &&
+                     decodeDownscaleToRgba(bytes.data(), bytes.size(), 240, 240, rgba, w, h);
+                if (!ok && err.empty()) {
+                    err = "二维码解码失败";
+                }
+            }
+            if (!ok) {
+                logWarn("[StreamView] rechargeQRCode failed: " + err);
+            }
+            brls::sync([alive, targetAlive, target, ok, w, h,
+                        rgba = std::move(rgba)]() {
+                if (!alive->load() || (targetAlive && !targetAlive->load())) {
+                    return;
+                }
+                if (ok) {
+                    applyRgbaTexture(target, rgba, w, h);
+                }
+            });
+        });
+}
+
+void LevelUpStreamView::handleBalanceDepleted() {
+    if (m_renewalDialogOpen || m_exiting) {
+        return;
+    }
+    hideLowBalanceNotice();
+    setBorealisInputsBlocked(false);
+    m_stopping->store(true);
+    try {
+        m_orchestrator.stop();
+    } catch (const std::exception& e) {
+        logWarn(std::string("[StreamView] balance depleted stop threw: ") + e.what());
+    } catch (...) {
+        logWarn("[StreamView] balance depleted stop threw (unknown)");
+    }
+    showRenewalNoticeDialog();
+}
+
+void LevelUpStreamView::showRenewalNoticeDialog() {
+    if (m_renewalDialogOpen || m_exiting) {
+        return;
+    }
+    if (m_overlayOpen) {
+        dismissPauseOverlay(false, false, /*keepPaused=*/true);
+    }
+    hideLowBalanceNotice();
+    m_renewalDialogOpen = true;
+    m_orchestrator.setPausedForOverlay(true);
+    setBorealisInputsBlocked(false);
+
+    const bool isDark = syncSystemDarkTheme();
+    const LobbyPalette& pal = currentLobbyPalette(isDark);
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(std::min(520.0f, std::max(340.0f, brls::Application::contentWidth - 48.0f)));
+    panel->setPadding(24.0f, 26.0f, 20.0f, 26.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::CENTER);
+
+    auto* title = new brls::Label();
+    title->setText("续费通知");
+    title->setFontSize(22.0f);
+    title->setTextColor(pal.inkPrimary);
+    title->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    title->setMarginBottom(14.0f);
+    panel->addView(title);
+
+    auto* qrFrame = new StyledSurfaceBox(brls::Axis::COLUMN);
+    qrFrame->setDimensions(228.0f, 228.0f);
+    qrFrame->setPadding(8.0f);
+    qrFrame->setJustifyContent(brls::JustifyContent::CENTER);
+    qrFrame->setAlignItems(brls::AlignItems::CENTER);
+    qrFrame->setSurfaceRadius(14.0f);
+    qrFrame->setSurfaceColors(nvgRGB(255, 255, 255), pal.hairline);
+    qrFrame->setSurfaceBorderWidth(1.0f);
+    qrFrame->setMarginBottom(10.0f);
+
+    auto* qrImg = new brls::Image();
+    qrImg->setDimensions(212.0f, 212.0f);
+    qrImg->setScalingType(brls::ImageScalingType::FIT);
+    qrFrame->addView(qrImg);
+    panel->addView(qrFrame);
+
+    auto* desc = new brls::Label();
+    desc->setText("您的时长点数已用完，为避免影响您的正常使用，请及时充值");
+    desc->setFontSize(15.0f);
+    desc->setSingleLine(false);
+    desc->setTextColor(pal.inkSecondary);
+    desc->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    desc->setMarginBottom(18.0f);
+    panel->addView(desc);
+
+    LevelUpStreamView* self = this;
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    auto closed = std::make_shared<std::atomic<bool>>(false);
+    auto dialogAlive = std::make_shared<std::atomic<bool>>(true);
+
+    auto closeDialog = [self, alive, closed, dialogAlive]() {
+        if (closed->exchange(true)) {
+            return;
+        }
+        dialogAlive->store(false);
+        if (!alive->load()) {
+            return;
+        }
+        brls::Application::popActivity(brls::TransitionAnimation::NONE, [self, alive]() {
+            brls::sync([self, alive]() {
+                if (!alive->load()) {
+                    return;
+                }
+                self->m_renewalDialogOpen = false;
+                self->exitStream();
+            });
+        });
+    };
+
+    auto* exitBtn = new ApplePillButton("退出游戏", AppleButtonTone::Primary, pal, 46.0f, 13.0f);
+    exitBtn->setMinWidth(200.0f);
+    exitBtn->registerClickAction([closeDialog](brls::View*) {
+        closeDialog();
+        return true;
+    });
+    panel->addView(exitBtn);
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [](brls::View*) { return true; },
+        false,
+        false,
+        brls::SOUND_NONE);
+
+    brls::Application::pushActivity(new TranslucentOverlayActivity(backdrop),
+                                    brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(exitBtn);
+    startRechargeQrFetch(qrImg, dialogAlive);
+    brls::delay(60000, [closeDialog]() { closeDialog(); });
 }
 
 void LevelUpStreamView::showFailureDialog(const std::string& stageText, const std::string& errText) {

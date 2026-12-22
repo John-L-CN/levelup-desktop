@@ -1769,6 +1769,11 @@ void BEClient::setDisconnectCallback(DisconnectCallback cb) {
     m_disconnectCb = std::move(cb);
 }
 
+void BEClient::setChargeCallback(ChargeCallback cb) {
+    std::lock_guard lock(m_cbMu);
+    m_chargeCb = std::move(cb);
+}
+
 bool BEClient::connect(std::string_view host,
                        int port,
                        std::string_view token,
@@ -2068,6 +2073,30 @@ void BEClient::handleIncomingBinary(const uint8_t* data, size_t len) {
     if (msg.cmd == kCmdRspFreeVPad) {
         const auto rsp = parseHeartbeatRsp(msg.payload.data(), msg.payload.size());
         logInfo("[BE] FreeVPad Rsp (cmd=36) err=" + std::to_string(rsp.errcode));
+        return;
+    }
+
+    if (msg.cmd == kCmdNtfGameCharge) {
+        ytcx::GameChargeNotify notify;
+        std::string parseErr;
+        if (!parseGameChargeNotify(msg.payload.data(), msg.payload.size(), notify, &parseErr)) {
+            logWarn("[BE] cmd=29 GameCharge parse failed: " + parseErr);
+            return;
+        }
+        logInfo("[BE] cmd=29 GameCharge event=" + std::to_string(notify.chargeEvent) +
+                " left=" + std::to_string(notify.leftDuration) +
+                " used=" + std::to_string(notify.usedDuration) +
+                " oldLeft=" + std::to_string(notify.oldLeftDuration) +
+                " effectTs=" + std::to_string(notify.effectTimestamp) +
+                " uid=" + std::to_string(notify.uid) + " gid=" + std::to_string(notify.gid));
+        ChargeCallback cb;
+        {
+            std::lock_guard lock(m_cbMu);
+            cb = m_chargeCb;
+        }
+        if (cb) {
+            cb(notify);
+        }
         return;
     }
 

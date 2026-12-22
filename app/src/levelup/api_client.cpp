@@ -405,6 +405,37 @@ bool parseUserInfoEnvelope(const nlohmann::json& data, UserInfo& out, std::strin
     return true;
 }
 
+namespace {
+
+int powerToPeriodMinutes(int points,
+                         int idleDurationSeconds,
+                         bool idleTime,
+                         int billingTier) {
+    if (points <= 0 && idleDurationSeconds <= 0) {
+        return 0;
+    }
+    // 服务端下发的 *PowerDuration 是官方标注的「折算闲时」秒数（闲时 600 点/小时）。
+    // 忙时单价翻倍（1200 点/小时），同样的点数只能玩一半分钟数；
+    // 准原生档位按官方 ×1.5 消耗折算（只影响可玩分钟数，不改变服务端余额）。
+    int64_t idleSeconds = idleDurationSeconds > 0
+                              ? static_cast<int64_t>(idleDurationSeconds)
+                              : static_cast<int64_t>(std::max(0, points)) * 6;
+    int64_t currentSeconds = idleTime ? idleSeconds : (idleSeconds / 2);
+    if (billingTier == 1) {
+        currentSeconds = (currentSeconds * 2) / 3;
+    }
+    return static_cast<int>(std::max<int64_t>(0, currentSeconds) / 60);
+}
+
+} // namespace
+
+PowerTimeMinutes convertPowerToPeriodMinutes(const UserInfo& info, int billingTier) {
+    PowerTimeMinutes out;
+    out.hp = powerToPeriodMinutes(info.hpPower, info.hpPowerDuration, info.idleTime, billingTier);
+    out.mp = powerToPeriodMinutes(info.mpPower, info.mpPowerDuration, info.idleTime, billingTier);
+    return out;
+}
+
 bool parseGameStartEnvelope(const nlohmann::json& data,
                             std::string_view rawDataJson,
                             GameStartInfo& out,
@@ -416,6 +447,15 @@ bool parseGameStartEnvelope(const nlohmann::json& data,
     out = GameStartInfo{};
     out.proData = data.value("proData", "");
     out.gameName = data.value("gameName", "");
+    if (data.contains("resolution") && data["resolution"].is_number_integer()) {
+        out.resolution = data["resolution"].get<int>() != 0 ? 1 : 0;
+    }
+    out.tid = data.value("tid", "");
+    if (data.contains("gameDuration") && data["gameDuration"].is_object()) {
+        const auto& gd = data["gameDuration"];
+        out.remainDuration = anyJsonToInt64(gd, "remainDuration", 0);
+        out.remainPower = anyJsonToInt64(gd, "remainPower", 0);
+    }
     out.rawJson = rawDataJson.empty() ? data.dump() : std::string(rawDataJson);
 
     if (data.contains("platformInfo") && data["platformInfo"].is_object()) {
@@ -431,6 +471,39 @@ bool parseGameStartEnvelope(const nlohmann::json& data,
         }
     }
     return !out.proData.empty();
+}
+
+bool parseUserConfigEnvelope(const nlohmann::json& data,
+                             int configId,
+                             int& outChoose,
+                             std::string* errOut) {
+    if (!data.is_object()) {
+        if (errOut) *errOut = "userconfig data is not object";
+        return false;
+    }
+    const nlohmann::json* list = nullptr;
+    if (data.contains("configList") && data["configList"].is_array()) {
+        list = &data["configList"];
+    } else if (data.contains("configs") && data["configs"].is_array()) {
+        list = &data["configs"];
+    }
+    if (!list) {
+        if (errOut) *errOut = "userconfig configList is missing";
+        return false;
+    }
+    for (const auto& item : *list) {
+        if (!item.is_object()) continue;
+        if (item.value("configId", -1) == configId) {
+            if (item.contains("choose") && item["choose"].is_number_integer()) {
+                outChoose = item["choose"].get<int>() != 0 ? 1 : 0;
+                return true;
+            }
+            if (errOut) *errOut = "userconfig choose is missing";
+            return false;
+        }
+    }
+    if (errOut) *errOut = "userconfig entry not found";
+    return false;
 }
 
 namespace {
@@ -530,6 +603,37 @@ bool parsePowerProductsEnvelope(const nlohmann::json& data, PowerProductsInfo& o
     out = PowerProductsInfo{};
     out.periodDesc = data.value("periodDesc", "");
     out.consumeDesc = data.value("consumeDesc", "");
+    return true;
+}
+
+bool parseConsumeDataEnvelope(const nlohmann::json& data, ConsumeDataInfo& out, std::string* errOut) {
+    if (!data.is_object()) {
+        if (errOut) *errOut = "consumeData data is empty or not object";
+        return false;
+    }
+    out = ConsumeDataInfo{};
+    out.duration = anyJsonToInt64(data, "duration", 0);
+    out.power = anyJsonToInt(data, "power", 0);
+    out.hpPower = anyJsonToInt(data, "hpPower", 0);
+    out.mpPower = anyJsonToInt(data, "mpPower", 0);
+    out.desc = data.value("desc", "");
+    return true;
+}
+
+bool parseRechargeQRCodeEnvelope(const nlohmann::json& data, RechargeQRCodeResult& out, std::string* errOut) {
+    if (!data.is_object()) {
+        if (errOut) *errOut = "rechargeQRCode data is not object";
+        return false;
+    }
+    out = RechargeQRCodeResult{};
+    out.type = anyJsonToInt(data, "type", 0);
+    out.codeId = data.value("codeId", "");
+    out.buffer = data.value("buffer", "");
+    out.msg = data.value("msg", "");
+    if (out.buffer.empty()) {
+        if (errOut) *errOut = "rechargeQRCode buffer is empty";
+        return false;
+    }
     return true;
 }
 
@@ -738,6 +842,72 @@ bool Client::getPowerProducts(PowerProductsInfo& out,
         return false;
     }
     return parsePowerProductsEnvelope(data, out, errOut);
+}
+
+bool Client::getConsumeData(std::string_view tid,
+                            ConsumeDataInfo& out,
+                            std::string* errOut,
+                            const std::atomic<bool>* cancel,
+                            long timeoutSec) const {
+    nlohmann::json data;
+    RequestOptions opts;
+    opts.timeoutSec = timeoutSec;
+    opts.connectTimeoutSec = std::min<long>(timeoutSec, 6L);
+    opts.cancel = cancel;
+    if (!call("v1/app/game/consumeData", nlohmann::json{{"tid", std::string(tid)}}, &data,
+              errOut, nullptr, opts)) {
+        return false;
+    }
+    return parseConsumeDataEnvelope(data, out, errOut);
+}
+
+bool Client::getRechargeQRCode(RechargeQRCodeResult& out,
+                               std::string* errOut,
+                               const std::atomic<bool>* cancel,
+                               long timeoutSec) const {
+    nlohmann::json data;
+    RequestOptions opts;
+    opts.timeoutSec = timeoutSec;
+    opts.connectTimeoutSec = std::min<long>(timeoutSec, 6L);
+    opts.cancel = cancel;
+    if (!call("v1/app/user/rechargeQRCode", nlohmann::json::object(), &data, errOut, nullptr, opts)) {
+        return false;
+    }
+    return parseRechargeQRCodeEnvelope(data, out, errOut);
+}
+
+bool Client::getUserConfig(int configId,
+                           int& outChoose,
+                           std::string* errOut,
+                           const std::atomic<bool>* cancel,
+                           bool* outTransportError) const {
+    nlohmann::json data;
+    RequestOptions opts;
+    opts.timeoutSec = 10L;
+    opts.connectTimeoutSec = 6L;
+    opts.cancel = cancel;
+    nlohmann::json body;
+    body["configIds"] = nlohmann::json::array();
+    body["configIds"].push_back(configId);
+    if (!call("v1/app/userconfig/batchGet", body, &data, errOut, nullptr, opts,
+              outTransportError)) {
+        return false;
+    }
+    return parseUserConfigEnvelope(data, configId, outChoose, errOut);
+}
+
+bool Client::setUserConfig(int configId,
+                           int choose,
+                           std::string* errOut,
+                           const std::atomic<bool>* cancel,
+                           bool* outTransportError) const {
+    RequestOptions opts;
+    opts.timeoutSec = 10L;
+    opts.connectTimeoutSec = 6L;
+    opts.cancel = cancel;
+    const nlohmann::json body = {{"configId", configId}, {"choose", choose != 0 ? 1 : 0}};
+    return call("v1/app/userconfig/update", body, nullptr, errOut, nullptr, opts,
+                outTransportError);
 }
 
 bool Client::startGame(std::string_view gameId,

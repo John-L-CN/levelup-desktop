@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unordered_set>
 
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
@@ -46,6 +47,16 @@ class LevelUpStreamView : public brls::Box {
 
   private:
     void startSession();
+    void fetchSessionConsumeAsync();
+    void updateSessionInfoTick();
+    void updateLowBalanceNotice();
+    void showLowBalanceNotice(int64_t remainSeconds);
+    void hideLowBalanceNotice();
+    void ensureLowBalanceNotice();
+    void handleBalanceDepleted();
+    void showRenewalNoticeDialog();
+    void startRechargeQrFetch(brls::Image* target,
+                              std::shared_ptr<std::atomic<bool>> targetAlive);
     void dismissPauseOverlay(bool requestKeyFrame, bool exitAfter, bool keepPaused = false);
     void setBorealisInputsBlocked(bool block);
     void onWindowFocusChanged(bool focused);
@@ -81,6 +92,7 @@ class LevelUpStreamView : public brls::Box {
     bool m_exiting = false;
     bool m_popRequested = false;
     bool m_errorDialogOpen = false;
+    bool m_timeoutDisconnecting = false;
     std::chrono::steady_clock::time_point m_backgroundLostTime{};
 
     brls::Event<bool>::Subscription m_windowFocusSub;
@@ -129,6 +141,32 @@ class LevelUpStreamView : public brls::Box {
     uint64_t m_recentPacketsLost = 0;
     uint64_t m_recentPacketsRecv = 0;
     std::string m_hudLine;
+
+    // 游戏内设置菜单：本次游戏时长 / 本次游玩消耗（官方 v1/app/game/consumeData 内容）
+    std::thread m_consumeThread;
+    std::shared_ptr<std::atomic<bool>> m_consumeCancel;
+    std::shared_ptr<std::atomic<bool>> m_overlayAlive;
+    brls::Label* m_sessionTimeValue = nullptr;
+    brls::Label* m_sessionHpValue = nullptr;
+    brls::Label* m_sessionMpValue = nullptr;
+    int64_t m_sessionBaseDurationSec = 0;
+    std::chrono::steady_clock::time_point m_sessionBaseAt{};
+    bool m_sessionDurationSynced = false;
+    int64_t m_sessionShownTotalSec = -1;
+
+    // 低余额续费提醒（官方游戏内悬浮续费通知 + 续费通知弹窗）
+    brls::Box* m_lowBalanceBox = nullptr;
+    brls::Image* m_lowBalanceQr = nullptr;
+    brls::Label* m_lowBalanceRemainLabel = nullptr;
+    int64_t m_lowBalanceTotalSec = 0;
+    int64_t m_lowBalanceShownSec = -1;
+    std::chrono::steady_clock::time_point m_lowBalanceShownAt{};
+    std::chrono::steady_clock::time_point m_lowBalanceHideAt{};
+    std::chrono::steady_clock::time_point m_lowBalanceBPressStart{};
+    bool m_lowBalanceBPressActive = false;
+    bool m_renewalDialogOpen = false;
+    std::thread m_rechargeQrThread;
+    std::shared_ptr<std::atomic<bool>> m_rechargeQrCancel;
 
     // 串流界面左上/右上半透明悬浮按钮（点击屏幕显示，3 秒无操作自动隐藏）
     bool m_touchControlsVisible = false;

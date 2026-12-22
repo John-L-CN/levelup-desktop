@@ -34,7 +34,9 @@ struct SessionLaunchConfig {
     int displayHeight = 0;
     int maxFps = 60;
     int videoLevel = 3;
+    int billingTier = 0;
     bool vqFirst = true;
+    bool lowLatencyMode = true;
     bool rumbleEnabled = true;
     int rumbleStrengthPercent = 100;
     bool invertStickY = false;
@@ -87,6 +89,7 @@ class SessionOrchestrator {
   public:
     using PhaseCallback = std::function<void(SessionPhase phase, const std::string& text)>;
     using OverlayComboCallback = std::function<void()>;
+    using ChargeCallback = std::function<void(const ytcx::GameChargeNotify& notify)>;
     // union 选址学到的持久化信息（LP uuid / 游戏 pkgName），由上层写入 config.json
     using LearnedUnionCallback = std::function<void(const std::string& lpUuid, int64_t pkgName)>;
 
@@ -99,6 +102,7 @@ class SessionOrchestrator {
     void setPhaseCallback(PhaseCallback cb);
     void setOverlayComboCallback(OverlayComboCallback cb);
     void setLearnedUnionCallback(LearnedUnionCallback cb);
+    void setChargeCallback(ChargeCallback cb);
     void setBeforeVideoCodecCloseCallback(video::VideoPipeline::BeforeCodecCloseCallback cb);
 
     void start(const SessionLaunchConfig& cfg);
@@ -107,6 +111,7 @@ class SessionOrchestrator {
     void requestKeyFrame();
     void setPausedForOverlay(bool paused);
     void setBackgroundPowerSave(bool enabled);
+    void setLowLatencyMode(bool enabled);
     void setRumbleEnabled(bool enabled);
     void setRumbleStrengthPercent(int percent);
     void setInvertStickY(bool invert);
@@ -138,6 +143,9 @@ class SessionOrchestrator {
     bool setVideoLevel(int level);
 
     SessionStatsSnapshot stats() const;
+    bool hasFirstFrameDecoded() const { return m_firstFrame.load(std::memory_order_relaxed); }
+    /// 当前 startGame 返回的 tid（`v1/app/game/consumeData` 查询本次消耗需要）。
+    std::string sessionTid() const;
     bool isRunning() const { return m_active.load(); }
 
   private:
@@ -154,6 +162,10 @@ class SessionOrchestrator {
     PhaseCallback m_phaseCb;
     OverlayComboCallback m_overlayCb;
     LearnedUnionCallback m_learnedUnionCb;
+    ChargeCallback m_chargeCb;
+
+    mutable std::mutex m_tidMu;
+    std::string m_tid;
 
     std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_active{false};

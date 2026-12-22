@@ -107,6 +107,16 @@ void SessionOrchestrator::setLearnedUnionCallback(LearnedUnionCallback cb) {
     m_learnedUnionCb = std::move(cb);
 }
 
+void SessionOrchestrator::setChargeCallback(ChargeCallback cb) {
+    std::lock_guard lock(m_cbMu);
+    m_chargeCb = std::move(cb);
+}
+
+std::string SessionOrchestrator::sessionTid() const {
+    std::lock_guard lock(m_tidMu);
+    return m_tid;
+}
+
 void SessionOrchestrator::setBeforeVideoCodecCloseCallback(
     video::VideoPipeline::BeforeCodecCloseCallback cb) {
     m_video.setBeforeCodecCloseCallback(std::move(cb));
@@ -167,6 +177,10 @@ void SessionOrchestrator::start(const SessionLaunchConfig& cfg) {
         m_gameId = cfg.gameId;
     }
     {
+        std::lock_guard lock(m_tidMu);
+        m_tid.clear();
+    }
+    {
         std::lock_guard lock(m_unionMu);
         m_deviceId = cfg.deviceId;
         m_flowId.clear();
@@ -185,7 +199,10 @@ void SessionOrchestrator::start(const SessionLaunchConfig& cfg) {
 }
 
 void SessionOrchestrator::stop() {
-    m_stopRequested.store(true);
+    {
+        std::lock_guard lock(m_stateMu);
+        m_stopRequested.store(true);
+    }
     m_stopCv.notify_all();
 
     // Immediately cut rumble motors and game inputs before waiting on network teardown
@@ -510,10 +527,43 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         return;
     }
 
-    // 2. startGame -> proData + pkgName (never hold m_compMu across network I/O!)
+    // 2. 先写入账号档位，startGame 返回的 resolution 才是本局实际生效的档位。
+    setPhase(SessionPhase::StartingGame, "同步画质配置...");
+    std::string err;
+    {
+        bool transportErr = false;
+        bool synced = localApi->setUserConfig(
+            0, cfg.billingTier, &err, &m_stopRequested, &transportErr);
+        if (!synced && !aborted() &&
+            (transportErr || isLikelyTransientNetworkError(err))) {
+            logWarn("[Session] account config sync transient error (" + err +
+                    "), retrying once");
+            WaitNetworkPolicy retryNetPolicy;
+            retryNetPolicy.maxWaitMs = 5000;
+            retryNetPolicy.postResumeGuardWindowMs = 0;
+            if (waitForNetworkReady(retryNetPolicy, &m_stopRequested) == WaitNetworkStatus::Ready &&
+                sleepInterruptible(700) && !aborted()) {
+                err.clear();
+                transportErr = false;
+                synced = localApi->setUserConfig(
+                    0, cfg.billingTier, &err, &m_stopRequested, &transportErr);
+            }
+        }
+        if (aborted()) {
+            return;
+        }
+        if (!synced) {
+            setPhase(SessionPhase::Failed, "画质配置同步失败", err);
+            return;
+        }
+    }
+    if (!sleepInterruptible(250) || aborted()) {
+        return;
+    }
+
+    // 3. startGame -> proData + pkgName (never hold m_compMu across network I/O!)
     setPhase(SessionPhase::StartingGame, "申请云端游戏实例 (startGame)...");
     api::GameStartInfo startInfo;
-    std::string err;
     {
         bool transportErr = false;
         bool started = localApi->startGame(
@@ -559,9 +609,30 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     }
     m_gameStarted.store(true);
     m_pkgName.store(startInfo.pkgName);
+    {
+        std::lock_guard lock(m_tidMu);
+        m_tid = startInfo.tid;
+    }
     writePendingRelease(cfg.gameId, startInfo.pkgName);
+    const int actualTier = startInfo.resolution == 1 ? 1 : 0;
+    if (actualTier != (cfg.billingTier == 1 ? 1 : 0)) {
+        logWarn("[Session] startGame tier mismatch expected=" +
+                std::to_string(cfg.billingTier) + " got=" + std::to_string(actualTier) +
+                " resolution=" + std::to_string(startInfo.resolution));
+        std::string stopErr;
+        const bool released =
+            localApi->stopGame(cfg.gameId, &stopErr, &m_stopRequested, 10L, false);
+        if (released) {
+            m_gameStarted.store(false);
+            clearPendingRelease();
+        }
+        setPhase(SessionPhase::Failed, "画质档位校验失败",
+                 "云端返回的档位与所选画质不一致，请重试");
+        return;
+    }
     logInfo("[Session] startGame OK pkg=" + std::to_string(startInfo.pkgName) +
-            " user=" + startInfo.userId);
+            " user=" + startInfo.userId + " tier=" + std::to_string(actualTier) +
+            " videoLevel=" + std::to_string(cfg.videoLevel));
     if (aborted()) return;
 
     // deviceInfo 报的是「设备本体的显示尺寸」，不是本次申请的编码尺寸：
@@ -667,6 +738,16 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     // 4. BE WebSocket connect + cmd=7 + heartbeat + wait cmd=17
     setPhase(SessionPhase::WaitingBE, "连接 BE 网关等待分配边缘节点...");
     auto beClient = std::make_unique<ytcx::BEClient>();
+    beClient->setChargeCallback([this](const ytcx::GameChargeNotify& notify) {
+        ChargeCallback cb;
+        {
+            std::lock_guard lock(m_cbMu);
+            cb = m_chargeCb;
+        }
+        if (cb) {
+            cb(notify);
+        }
+    });
     beClient->setVPadCallback([this](int vpadId, int dpadId, int errcode) {
         if (errcode == 0 && vpadId > 0) {
             if (!m_allocatedVPad.exchange(true)) {
@@ -918,7 +999,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     const bool wantHevc = Settings::instance().use_hevc();
     m_video.setCodec(wantHevc ? video::VideoCodec::H265 : video::VideoCodec::H264);
     m_video.setCodecAutoDetect(wantHevc);
-    m_video.start(cfg.width, cfg.height, cfg.maxFps);
+    m_video.start(cfg.width, cfg.height, cfg.maxFps, cfg.lowLatencyMode);
 
     m_audio.setVolume(cfg.audioVolumePercent);
     m_audio.start();
@@ -1179,7 +1260,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
                     m_vpad2Denied.store(false);
                 }
                 std::unique_lock lock(m_stateMu);
-                m_stopCv.wait_for(lock, std::chrono::milliseconds(500), [this]() {
+                m_stopCv.wait(lock, [this]() {
                     return m_stopRequested.load() || m_input.isPlayer2Connected();
                 });
                 continue;
@@ -1209,7 +1290,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
             }
 
             std::unique_lock lock(m_stateMu);
-            m_stopCv.wait_for(lock, std::chrono::milliseconds(500), [this]() {
+            m_stopCv.wait(lock, [this]() {
                 return m_stopRequested.load() || !m_input.isPlayer2Connected();
             });
         }
@@ -1219,7 +1300,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     int monitorTicks = 0;
     while (!aborted()) {
         monitorTicks++;
-        if ((monitorTicks % 20) == 0 && m_firstFrame.load()) {
+        if ((monitorTicks % 60) == 0 && m_firstFrame.load()) {
             const auto vst = m_video.stats();
             std::string perf = "[Perf] aud(dec=" + std::to_string(m_audio.decodedPackets()) +
                                " drop=" + std::to_string(m_audio.droppedPackets()) +
@@ -1258,7 +1339,7 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
             setPhase(SessionPhase::Failed, "连接中断", deadReason);
             break;
         }
-        if (!sleepInterruptible(250)) {
+        if (!sleepInterruptible(500)) {
             break;
         }
     }
@@ -1276,6 +1357,10 @@ void SessionOrchestrator::setPausedForOverlay(bool paused) {
 void SessionOrchestrator::setBackgroundPowerSave(bool enabled) {
     m_video.setPaused(enabled);
     m_audio.setPaused(enabled);
+}
+
+void SessionOrchestrator::setLowLatencyMode(bool enabled) {
+    m_video.setLowLatencyMode(enabled);
 }
 
 void SessionOrchestrator::setRumbleEnabled(bool enabled) {
