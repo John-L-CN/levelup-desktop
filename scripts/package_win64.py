@@ -27,6 +27,7 @@ SYSTEM_DLLS = {
     "comdlg32.dll",
     "crypt32.dll",
     "d3d11.dll",
+    "d3dcompiler_47.dll",
     "d3d9.dll",
     "dbghelp.dll",
     "dnsapi.dll",

@@ -1203,7 +1203,7 @@ void LevelUpLobbyActivity::startDialPrewarm() {
         m_prewarmThread.join();
     }
     m_prewarmThread = std::thread([lpUuid, pkg, cancel]() {
-        ytcx::dialPrewarm(lpUuid, pkg, ytcx::kDialCachePath, cancel.get());
+        ytcx::dialPrewarm(lpUuid, pkg, ytcx::dialCachePath(), cancel.get());
     });
 }
 

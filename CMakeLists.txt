@@ -3,6 +3,12 @@ cmake_minimum_required(VERSION 3.10)
 set(EXTERN_PATH ${CMAKE_CURRENT_SOURCE_DIR}/extern)
 set(BOREALIS_LIBRARY ${EXTERN_PATH}/borealis/library)
 
+# CMake only loads the toolchain file when the first project() runs. Evaluate
+# the target system now so WIN32-dependent options (USE_D3D11, WIN32_TERMINAL)
+# below see the real target; otherwise a Windows cross build silently falls
+# back to OpenGL + software decoding.
+project(Moonlight LANGUAGES NONE)
+
 # build options
 include(${EXTERN_PATH}/cmake/commonOption.cmake)
 
