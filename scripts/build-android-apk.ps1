@@ -109,6 +109,21 @@ if (-not (Test-Path $generator)) {
 }
 Write-Host "libromfs-generator: $generator"
 
+# 1.5. Idempotent borealis source patches (display scaling, Android transparent
+# window + 8-bit alpha EGL config for the GLES2 TV branch). The borealis edits
+# live in the submodule working tree, so apply them before every build.
+$patchScript = Join-Path $repo 'scripts\patch_borealis_display_and_font.py'
+$borealisLib = Join-Path $repo 'extern\borealis\library'
+$python = (Get-Command python -ErrorAction SilentlyContinue).Source
+if (-not $python) {
+    $python = (Get-Command python3 -ErrorAction SilentlyContinue).Source
+}
+if ($python -and (Test-Path $patchScript) -and (Test-Path $borealisLib)) {
+    Write-Host '== applying borealis source patches ==' -ForegroundColor Cyan
+    & $python $patchScript $borealisLib
+    if ($LASTEXITCODE -ne 0) { throw 'borealis source patch script failed' }
+}
+
 # 2. vcpkg dependencies, one install root per ABI (32-bit + 64-bit)
 if (-not $SkipVcpkg) {
     $tripletRoots = @(

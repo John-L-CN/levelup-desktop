@@ -52,6 +52,16 @@ release 变体在 Gradle 的 unsigned 包上用 `apksigner` 追加签名（默�
 Borealis/nanovg 与 `GLVideoRenderer` 都有现成的 GLES2 分支（10-bit P010 软解在 ES2 下会回退，
 TV 硬解 Surface 主路径不受影响）。通用包保持 ES3 不变。
 
+ES2 分支在 Android 上还必须申请 **8-bit alpha 的 EGL 配置**（`SDL_GL_RED/GREEN/BLUE/ALPHA_SIZE=8`，
+上游 ES2 分支只写了 `ALPHA_SIZE 0`）。零拷贝 Surface 模式会把 GL 层清成全透明、露出下面的
+MediaCodec `SurfaceView`；`ALPHA_SIZE=0` 时「清透明」实际写入不透明黑，在手机上表现为进入游戏后
+整屏黑（大厅界面不受影响，所以只在串流时暴露）。该属性由
+`scripts/patch_borealis_display_and_font.py` 的 `patch_sdl_video_android_gles2_alpha` 幂等打到
+`extern/borealis/library/lib/platforms/sdl/sdl_video.cpp`，`scripts/build-android-apk.ps1` 构建前会自动执行：
+
+```powershell
+python scripts/patch_borealis_display_and_font.py extern/borealis/library
+```
 
 ## 依赖链（本机实测）
 

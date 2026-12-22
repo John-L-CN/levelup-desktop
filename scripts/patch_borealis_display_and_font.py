@@ -8,6 +8,7 @@ import sys
 
 SENTINEL = "LEVELUP_DISPLAY_AND_FONT_PATCH"
 ANDROID_TRANSPARENT_SENTINEL = "LEVELUP_ANDROID_TRANSPARENT_WINDOW_PATCH"
+ANDROID_GLES2_ALPHA_SENTINEL = "LEVELUP_ANDROID_GLES2_ALPHA_PATCH"
 
 
 def patch_file(path: pathlib.Path, replacements: list[tuple[str, str]], label: str) -> str:
@@ -937,6 +938,46 @@ def patch_sdl_video_android_transparent(borealis_lib: pathlib.Path) -> str:
     return "sdl_video.cpp(android_transparent): patched"
 
 
+def patch_sdl_video_android_gles2_alpha(borealis_lib: pathlib.Path) -> str:
+    path = borealis_lib / "lib/platforms/sdl/sdl_video.cpp"
+    if not path.is_file():
+        return "sdl_video.cpp(android_gles2_alpha): skipped (missing)"
+    text = path.read_text(encoding="utf-8")
+    if ANDROID_GLES2_ALPHA_SENTINEL in text:
+        return "sdl_video.cpp(android_gles2_alpha): already patched"
+    old = """#elif defined(USE_GLES2)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_RETAINED_BACKING, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);"""
+    new = """#elif defined(USE_GLES2)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+#if defined(ANDROID)
+    // """ + ANDROID_GLES2_ALPHA_SENTINEL + """: request an 8-bit alpha EGL config on Android like
+    // the ES3 branch. MediaCodec Surface mode clears this GL layer to transparent;
+    // with ALPHA_SIZE 0 the cleared layer is opaque black and hides the video
+    // SurfaceView underneath (black screen on phones / in-game).
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+#else
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+#endif
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_RETAINED_BACKING, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);"""
+    if old not in text:
+        raise RuntimeError(f"sdl_video.cpp(android_gles2_alpha): anchor not found in {path}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return "sdl_video.cpp(android_gles2_alpha): patched"
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch_borealis_display_and_font.py <borealis/library>", file=sys.stderr)
@@ -953,6 +994,7 @@ def main() -> int:
         patch_application_cpp(borealis_lib),
         patch_sdl_video(borealis_lib),
         patch_sdl_video_android_transparent(borealis_lib),
+        patch_sdl_video_android_gles2_alpha(borealis_lib),
     ]
     print("; ".join(results))
     return 0
