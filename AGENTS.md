@@ -1,7 +1,7 @@
 # LevelUP Core — 开发约定
 
 本仓库是 LevelUP 的共享核心，上游是 `John-L-CN/levelup-switch`（`upstream` remote）。
-三个平台壳仓（`levelup-pc`、`levelup-linux-handheld`、`levelup-android-tv`）以 fork + overlay 的方式消费本仓库。
+三个平台壳仓（`levelup-pc`、`levelup-desktop`、`levelup-android-tv`）以 fork + overlay 的方式消费本仓库。`levelup-desktop` 是公开的 Linux 掌机壳仓库，同时是唯一的 Gizlet 商店发布仓（原 `levelup-linux-handheld` 已归档，其 `main` 与 `levelup-desktop` 同历史，不再发布）。
 
 ## 边界
 

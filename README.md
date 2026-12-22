@@ -11,7 +11,8 @@ John-L-CN/levelup-switch          上游：Switch 1 原生客户端（公开）
 John-L-CN/levelup-core            本仓库：共享核心（私有）
         │  fork + 平台 overlay
         ├── levelup-pc                x86 PC：Windows x64 / Linux x64（私有）
-        ├── levelup-linux-handheld    ARM Linux 掌机：Ports 版 + Gizlet 版（公开）
+        ├── levelup-desktop          ARM Linux 掌机壳（原 levelup-linux-handheld，公开）
+        │                            唯一 Gizlet 商店发布仓：Ports 版 + Gizlet 版
         └── levelup-android-tv        Android / Android TV（私有）
 ```
 
