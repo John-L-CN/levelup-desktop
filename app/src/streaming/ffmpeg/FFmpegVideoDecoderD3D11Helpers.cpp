@@ -14,6 +14,7 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 }
 
+#include <d3d10.h>
 #include <borealis/core/application.hpp>
 #include <borealis/platforms/driver/d3d11.hpp>
 #include <borealis/platforms/sdl/sdl_video.hpp>
@@ -111,6 +112,15 @@ int initializeD3D11HardwareDevice(D3D11State& state, AVBufferRef*& hw_device_ctx
         return AVERROR(EINVAL);
     }
 
+    // The renderer's immediate context is shared with the UI thread (nanovg /
+    // swapchain) and now also with the video decode thread. Without D3D11's
+    // multithread protection concurrent use of the immediate context is
+    // undefined and locks up the UI thread on the first decoded frames.
+    ID3D10Multithread* multithread = nullptr;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&multithread))) && multithread != nullptr) {
+        multithread->SetMultithreadProtected(TRUE);
+        multithread->Release();
+    }
     hw_device_ctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
     if (hw_device_ctx == nullptr) {
         brls::Logger::error("FFmpeg: Couldn't allocate D3D11 hardware device context");

@@ -42,6 +42,12 @@
 #endif
 #endif
 
+#if defined(_WIN32) && defined(ABSOLUTE)
+// <wingdi.h> defines ABSOLUTE as a macro, which breaks
+// brls::PositionType::ABSOLUTE in this translation unit.
+#undef ABSOLUTE
+#endif
+
 namespace levelup::ui {
 
 namespace {
