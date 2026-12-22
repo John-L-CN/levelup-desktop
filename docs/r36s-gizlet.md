@@ -47,6 +47,17 @@ toolchain 交叉编译依赖和客户端，不再运行 qemu-user 或 ARM64 容�
 
 产物：`dist/io.github.levelup.levelup-<version>-aarch64-unknown-linux-gnu-lite.gzl`。
 
+### Ports 版（dArkOS / ArkOS）
+
+同一份 `build-gizlet/LevelUP` 还会打成 Ports 包（`./scripts/dev.sh ports`，或与 Gizlet 包一起用 `./scripts/dev.sh all`）：
+
+- 产物：`dist-ports/LevelUP-Ports-R36S-v<version>.zip`
+- 结构：`LevelUP.sh`（启动脚本）+ `levelup/bin/levelup` + `levelup/lib/`（递归打包的非系统库）+ `levelup/resources/`
+- 安装：解压到 dArkOS / ArkOS 的 ports 目录，运行 `LevelUP.sh`；不依赖 Gizlet Runtime，不写安装目录之外的包内文件
+- 打包脚本：`scripts/package_ports.py`（复用 `package_gizlet.py` 的 NEEDED 递归解析与黑名单）
+
+`./scripts/dev.sh test` 同时覆盖共享主机单测与本平台补丁自测。
+
 包结构：
 
 ```

@@ -14,19 +14,19 @@ class PublishGizletUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "README.md").write_text(
-                "### 鍙樻洿璁板綍\n\n"
-                "#### v0.5.4锛?026-12-15锛?*淇鐗?*锛塡n\n"
-                "- Store 椤甸潰淇\n"
-                "- 闅愮璇存槑鏇存柊\n\n"
-                "#### 寰呭彂甯冿紙unreleased锛塡n\n"
-                "- 鏈彂甯冨唴瀹筡n\n"
+                "### 变更记录\n\n"
+                "#### v0.5.4（2026-12-15，**修复版**）\n\n"
+                "- Store 页面修复\n"
+                "- 隐私说明更新\n\n"
+                "#### 待发布（unreleased）\n\n"
+                "- 未发布内容\n\n"
                 "#### v0.5.3\n"
                 "- old release\n",
                 encoding="utf-8",
             )
             with patch.object(gizlet_update, "ROOT", root):
                 notes = gizlet_update.extract_changelog("v0.5.4")
-            self.assertEqual(notes, "- Store 椤甸潰淇\n- 闅愮璇存槑鏇存柊")
+            self.assertEqual(notes, "- Store 页面修复\n- 隐私说明更新")
 
     def test_build_manifest_uses_the_package_name_and_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

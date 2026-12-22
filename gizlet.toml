@@ -13,11 +13,11 @@ cover = "store/cover.jpg"
 screenshots = ["store/screenshots/lobby.jpg", "store/screenshots/game-detail.jpg", "store/screenshots/quick-menu.jpg"]
 
 [names]
-zh-CN = "LevelUP 浜戞父鎴?
+zh-CN = "LevelUP 云游戏"
 en = "LevelUP"
 
 [descriptions]
-zh-CN = "鎶婁簯娓告垙瑁呰繘 R36S锛氱櫥褰曞悗鎸戦€夋父鎴忥紝涓€閿覆娴侊紝鐢ㄦ墜鏌勫湪鎺屾満涓婄晠鐜╀簯绔ぇ浣溿€?
+zh-CN = "把云游戏装进 R36S：登录后挑选游戏，一键串流，用手柄在掌机上畅玩云端大作。"
 en = "Stream cloud games on your R36S: sign in, pick a game and play over Wi-Fi with your handheld controls."
 
 [links]
@@ -30,47 +30,47 @@ en = "store/about.en.md"
 [[controls]]
 button = "dpad"
 action = "Move focus"
-actions = { zh-CN = "绉诲姩鐒︾偣" }
+actions = { zh-CN = "移动焦点" }
 
 [[controls]]
 button = "a"
 action = "Open details / start game"
-actions = { zh-CN = "鎵撳紑璇︽儏 / 寮€濮嬫父鎴? }
+actions = { zh-CN = "打开详情 / 开始游戏" }
 
 [[controls]]
 button = "b"
 action = "Back / close dialog"
-actions = { zh-CN = "杩斿洖 / 鍏抽棴寮圭獥" }
+actions = { zh-CN = "返回 / 关闭弹窗" }
 
 [[controls]]
 button = "x"
 action = "Sign in / account"
-actions = { zh-CN = "鐧诲綍 / 璐﹀彿" }
+actions = { zh-CN = "登录 / 账号" }
 
 [[controls]]
 button = "y"
 action = "Search games"
-actions = { zh-CN = "鎼滅储娓告垙" }
+actions = { zh-CN = "搜索游戏" }
 
 [[controls]]
 button = "l"
 action = "Previous category"
-actions = { zh-CN = "涓婁竴涓垎绫? }
+actions = { zh-CN = "上一个分类" }
 
 [[controls]]
 button = "r"
 action = "Next category"
-actions = { zh-CN = "涓嬩竴涓垎绫? }
+actions = { zh-CN = "下一个分类" }
 
 [[controls]]
 button = "start"
 action = "Open quick menu / settings"
-actions = { zh-CN = "鎵撳紑蹇嵎鑿滃崟 / 璁剧疆" }
+actions = { zh-CN = "打开快捷菜单 / 设置" }
 
 [[controls]]
 button = "select"
 action = "Refresh / clear search"
-actions = { zh-CN = "鍒锋柊 / 娓呴櫎鎼滅储" }
+actions = { zh-CN = "刷新 / 清除搜索" }
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"

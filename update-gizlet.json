@@ -6,28 +6,28 @@
   "size": 72906757,
   "sha256": "0fe1a610ca517a6ffbff92ca80e1d5beb376d641e9a0e4ad286bde1fb466e0f5",
   "published_at": "2026-12-22T00:22:00Z",
-  "changelog": "- 鍥涙。鐢昏川涓庢寜璁惧鍒嗚鲸鐜囷細澶у巺璁剧疆鏂板銆岃嚜鍔紙鎸夎澶囧垎杈ㄧ巼锛? 720p 瓒呮竻 / 720p 鍑嗗師鐢?/ 1080p 瓒呮竻 / 1080p 鍑嗗師鐢燂紙1.5x锛夈€嶇敾璐ㄩ€夐」锛屽垏鍒?1080p 鍑嗗師鐢熷墠寮瑰嚭 1.5 鍊嶈璐规彁绀猴紝鍚姩鍓嶅悓姝ヨ处鍙锋。浣嶅苟鏍￠獙鐢熸晥銆俓n- 浣欓鎶樼畻銆佹父鐜╂椂闀夸笌缁垂鎻愰啋锛氬ぇ鍘呴《鏍忔柊澧炲綋鍓嶆椂娈碉紙闂叉椂/蹇欐椂锛変綑棰濆彲鐜╁垎閽熸暟鑳跺泭锛涙父鎴忓唴鏆傚仠鑿滃崟宸︿笅瑙掓柊澧炲畼鏂瑰悓娆俱€屾父鐜╂椂闀?/ HP路MP 娑堣€椼€嶈兌鍥婏紱鎺ュ叆 BE cmd=29 浣庝綑棰濆€掕鏃舵诞绐椼€佷簩缁寸爜缁垂寮圭獥涓庡惎鍔ㄩ敊璇?16001 浣欓涓嶈冻鎻愰啋銆俓n- 浣庡欢杩熸覆鏌撶绾夸笌鐑垏鎹細AVFrameHolder 鍗囩骇 Smart Latest-Frame-Wins 妯″紡锛屽ぇ鍘呰缃笌娓告垙鍐呮殏鍋滆彍鍗曟柊澧炪€屼綆寤惰繜娓叉煋銆嶅紑鍏虫敮鎸佺儹鍒囨崲锛涘噺灏戠敾闈㈡帓闃熷欢杩熷苟淇濈暀鎶栧姩骞虫粦淇濇姢銆俓n- 璺ㄥ钩鍙版€ц兘浼樺寲涓庣ǔ瀹氭€т慨澶嶏細RTP 閲嶆帓鏂板椤哄簭鍖呴浂鎷疯礉蹇矾寰勩€佽В鐮佸抚棰勫～鍏呴伩鍏嶆瘡甯ф嫹璐濄€乄ebRTC 鍚庡彴绾跨▼绋虫€侀檷棰戙€乨raw() 閬垮厤姣忓抚鍔犻攣鎷夊彇缁熻銆佸悗鍙?5 鍒嗛挓淇濇椿瓒呮椂鏀硅蛋 brls::sync() 闃叉閬嶅巻鍥炶皟鏃惰嚜娉ㄩ攢銆?,
+  "changelog": "- 四档画质与按设备分辨率：大厅设置新增「自动（按设备分辨率）/ 720p 超清 / 720p 准原生 / 1080p 超清 / 1080p 准原生（1.5x）」画质选项，切到 1080p 准原生前弹出 1.5 倍计费提示，启动前同步账号档位并校验生效。\n- 余额折算、游玩时长与续费提醒：大厅顶栏新增当前时段（闲时/忙时）余额可玩分钟数胶囊；游戏内暂停菜单左下角新增官方同款「游玩时长 / HP·MP 消耗」胶囊；接入 BE cmd=29 低余额倒计时浮窗、二维码续费弹窗与启动错误 16001 余额不足提醒。\n- 低延迟渲染管线与热切换：AVFrameHolder 升级 Smart Latest-Frame-Wins 模式，大厅设置与游戏内暂停菜单新增「低延迟渲染」开关支持热切换；减少画面排队延迟并保留抖动平滑保护。\n- 跨平台性能优化与稳定性修复：RTP 重排新增顺序包零拷贝快路径、解码帧预填充避免每帧拷贝、WebRTC 后台线程稳态降频、draw() 避免每帧加锁拉取统计、后台 5 分钟保活超时改走 brls::sync() 防止遍历回调时自注销。",
   "mirrors": [
     {
-      "name": "GitHub 鍔犻€熻妭鐐?1 (gh-proxy)",
+      "name": "GitHub 加速节点 1 (gh-proxy)",
       "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
       "download_size": 72906757
     },
     {
-      "name": "GitHub 鍔犻€熻妭鐐?2 (ghproxy.net)",
+      "name": "GitHub 加速节点 2 (ghproxy.net)",
       "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
       "download_size": 72906757
     },
     {
-      "name": "GitHub 鍔犻€熻妭鐐?3 (ghfast.top)",
+      "name": "GitHub 加速节点 3 (ghfast.top)",
       "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
       "download_size": 72906757
     },
     {
-      "name": "GitHub 瀹樻柟鐩磋繛",
+      "name": "GitHub 官方直连",
       "url": "https://github.com/John-L-CN/levelup-linux-handheld/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
       "download_size": 72906757

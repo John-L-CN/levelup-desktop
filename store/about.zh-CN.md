@@ -53,7 +53,7 @@ LevelUP 是面向 R36S（RK3326 / Gizlet OS）特别优化的云游戏客户端�
 
 ## 隐私
 
-LevelUP 只处理运行云游戏所必需的账号、设备、网络和手柄输入信息，不集成广告或第三方行为分析 SDK。完整说明见 [PrivacyPolicy.md](https://github.com/John-L-CN/levelup-desktop/blob/main/PrivacyPolicy.md)。
+LevelUP 只处理运行云游戏所必需的账号、设备、网络和手柄输入信息，不集成广告或第三方行为分析 SDK。完整说明见 [PrivacyPolicy.md](https://github.com/John-L-CN/levelup-linux-handheld/blob/main/PrivacyPolicy.md)。
 
 ## 致谢与许可
 

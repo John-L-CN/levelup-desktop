@@ -62,25 +62,25 @@ def build_manifest(tag: str, gzl: Path, repo: str, changelog: str) -> dict:
     release_base = f"https://github.com/{repo}/releases/download/{tag}/{gzl_name}"
     mirrors = [
         {
-            "name": "GitHub 鍔犻€熻妭鐐?1 (gh-proxy)",
+            "name": "GitHub 加速节点 1 (gh-proxy)",
             "url": f"https://gh-proxy.com/{release_base}",
             "encoding": "raw",
             "download_size": len(raw),
         },
         {
-            "name": "GitHub 鍔犻€熻妭鐐?2 (ghproxy.net)",
+            "name": "GitHub 加速节点 2 (ghproxy.net)",
             "url": f"https://ghproxy.net/{release_base}",
             "encoding": "raw",
             "download_size": len(raw),
         },
         {
-            "name": "GitHub 鍔犻€熻妭鐐?3 (ghfast.top)",
+            "name": "GitHub 加速节点 3 (ghfast.top)",
             "url": f"https://ghfast.top/{release_base}",
             "encoding": "raw",
             "download_size": len(raw),
         },
         {
-            "name": "GitHub 瀹樻柟鐩磋繛",
+            "name": "GitHub 官方直连",
             "url": release_base,
             "encoding": "raw",
             "download_size": len(raw),
