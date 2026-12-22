@@ -13,7 +13,7 @@ LevelUP 云游戏客户端的 **ARM Linux 掌机壳仓**（本仓库公开开源
 | **Gizlet 版** `.gzl` | `dist/io.github.levelup.levelup-<版本>-aarch64-unknown-linux-gnu-lite.gzl` | Gizlet OS / Gizlet Store（`io.github.levelup.levelup`） | 静态启动器 `bin/launcher` + `manifest.json`；商店安装/升级，包目录只读 |
 | **Ports 版** `.zip` | `dist-ports/LevelUP-Ports-R36S-v<版本>.zip` | dArkOS / ArkOS 的 Ports（PortMaster 目录） | 解压到 ports 目录，`LevelUP.sh` 启动（`levelup/bin/levelup` + `levelup/lib` + `levelup/resources`） |
 
-另外可产出通用 ARM64 AppImage：`dist-linux-arm64/LevelUP-Handheld-ARM64-v<版本>.AppImage`（`bash scripts/build-arm64-appimage.sh`）。
+另外可产出通用 ARM64 AppImage：`dist-linux-arm64/LevelUP-Handheld-ARM64-v<版本>.AppImage`（`bash scripts/package-arm64-appimage.sh`）。
 
 ## 构建
 
