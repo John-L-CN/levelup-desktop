@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.5",
-  "tag": "v0.5.5",
-  "filename": "io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72874556,
-  "sha256": "f9e45a81b00d85d443e2e70d4297052b2c32f4f46c35da7201c08d5f45707bcb",
-  "published_at": "2026-12-21T10:55:18Z",
-  "changelog": "- 修复升级 Gizlet OS 0.29.1（Runtime 1.6.12）后启动即 SIGBUS 闪退：Runtime 自带的 libpipewire 客户端仍按默认路径加载了 base 系统的 1.4.2 modules / SPA / 配置，SDL 的 ALSA→PipeWire 音频初始化在 libpipewire 内崩掉。\n- 静态入口 tools/gizlet-launcher/launcher.c 把 PIPEWIRE_MODULE_DIR、SPA_PLUGIN_DIR、PIPEWIRE_CONFIG_DIR 指向当前 Runtime 1（目录存在时），并在 /run/pipewire/pipewire-0 存在时设置 PIPEWIRE_RUNTIME_DIR=/run/pipewire；音频恢复 driver=alsa 并正常进入大厅。\n- 同时包含 dev 渠道的大厅网格自适应、Android 串流画质/码率修复与通知胶囊贴边修复。",
+  "version": "0.5.6",
+  "tag": "v0.5.6",
+  "filename": "io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72906757,
+  "sha256": "0fe1a610ca517a6ffbff92ca80e1d5beb376d641e9a0e4ad286bde1fb466e0f5",
+  "published_at": "2026-12-22T00:22:00Z",
+  "changelog": "- 四档画质与按设备分辨率：大厅设置新增「自动（按设备分辨率）/ 720p 超清 / 720p 准原生 / 1080p 超清 / 1080p 准原生（1.5x）」画质选项，切到 1080p 准原生前弹出 1.5 倍计费提示，启动前同步账号档位并校验生效。\n- 余额折算、游玩时长与续费提醒：大厅顶栏新增当前时段（闲时/忙时）余额可玩分钟数胶囊；游戏内暂停菜单左下角新增官方同款「游玩时长 / HP·MP 消耗」胶囊；接入 BE cmd=29 低余额倒计时浮窗、二维码续费弹窗与启动错误 16001 余额不足提醒。\n- 低延迟渲染管线与热切换：AVFrameHolder 升级 Smart Latest-Frame-Wins 模式，大厅设置与游戏内暂停菜单新增「低延迟渲染」开关支持热切换；减少画面排队延迟并保留抖动平滑保护。\n- 跨平台性能优化与稳定性修复：RTP 重排新增顺序包零拷贝快路径、解码帧预填充避免每帧拷贝、WebRTC 后台线程稳态降频、draw() 避免每帧加锁拉取统计、后台 5 分钟保活超时改走 brls::sync() 防止遍历回调时自注销。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874556
+      "download_size": 72906757
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874556
+      "download_size": 72906757
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874556
+      "download_size": 72906757
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.5/io.github.levelup.levelup-0.5.5-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.6/io.github.levelup.levelup-0.5.6-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72874556
+      "download_size": 72906757
     }
   ]
 }
