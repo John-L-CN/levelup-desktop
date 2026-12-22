@@ -142,7 +142,8 @@ int main() {
         assert(rembBitrateBpsForBillingTier(1) == kPremiumTierRembBitrateBps);
         assert(kPremiumTierRembBitrateBps == 20000000U);
 
-        // 1x 带宽守护：持续 6 个采样超过 12 Mbps 才逐级降档（3→2→1），1.5x 档不干预。
+        // 1x 带宽守护：持续 6 个采样超过 12 Mbps 才把 3 档拉回 2 档；2 档是 1x 档位不再下压；
+        // 1.5x 档即使超标也不干预。
         {
             StandardTierBitrateGuard guard;
             for (int i = 0; i < 10; ++i) {
@@ -154,15 +155,12 @@ int main() {
             assert(guard.observe(0, 3, 12500.0) == 2);
             // 回落到 12 Mbps 及以下会清零连续超标计数。
             for (int i = 0; i < 5; ++i) {
-                assert(guard.observe(0, 2, 13000.0) == -1);
+                assert(guard.observe(0, 3, 13000.0) == -1);
             }
-            assert(guard.observe(0, 2, 12000.0) == -1);
-            for (int i = 0; i < 5; ++i) {
-                assert(guard.observe(0, 2, 13000.0) == -1);
-            }
-            assert(guard.observe(0, 2, 13000.0) == 1);
-            // 已在最低档（1）时不再继续降；1.5x 档即使超标也不动。
+            assert(guard.observe(0, 3, 12000.0) == -1);
+            // 2 档（12M/s 档）不再继续下压到 6M/s。
             for (int i = 0; i < 20; ++i) {
+                assert(guard.observe(0, 2, 30000.0) == -1);
                 assert(guard.observe(0, 1, 30000.0) == -1);
                 assert(guard.observe(1, 3, 30000.0) == -1);
             }

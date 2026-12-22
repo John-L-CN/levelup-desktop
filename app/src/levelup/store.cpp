@@ -655,7 +655,9 @@ int StandardTierBitrateGuard::observe(int billingTier, int currentLevel, double 
         return -1;
     }
     m_overTicks = 0;
-    if (currentLevel <= 1) {
+    // 2 档（12M/s）本身就是一倍费率的档位，不再往下压到 6M/s；守护只负责把
+    // 3 档（30M/s）在一倍费率下超出的码率拉回 2 档。
+    if (currentLevel <= 2) {
         return -1;
     }
     return currentLevel - 1;

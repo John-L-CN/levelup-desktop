@@ -952,7 +952,7 @@ void LevelUpStreamView::updateHudCache(const SessionStatsSnapshot& snap) {
 
     if (m_uiPhase == SessionPhase::Streaming && snap.firstFrameDecoded) {
         // 一倍费率（billingTier=0）的下行媒体带宽需 ≤12 Mbps：平滑后的实测码率持续超标时
-        // 逐级降低码率档（3→2→1）兜底，避免云端不严格遵循 REMB 导致成本超支。
+        // 把 3 档（30M/s）拉回 2 档（12M/s）兜底，避免云端不严格遵循 REMB 导致成本超支。
         const int nextLevel = m_bitrateGuard.observe(m_effectiveBillingTier,
                                                      m_effectiveVideoLevel,
                                                      m_bitrateKbps);

@@ -160,8 +160,9 @@ inline constexpr uint32_t kPremiumTierRembBitrateBps = 20000000U;
 /// 按费率档返回客户端 REMB 上报的下行带宽上限（1x → 12 Mbps，其余 → 20 Mbps）。
 uint32_t rembBitrateBpsForBillingTier(int billingTier);
 
-/// 1x 费率带宽守护：实际下行媒体码率持续高于 12 Mbps 时逐级降低码率档（3→2→1），
-/// 用来兜底云端不严格遵循 REMB 的情况；1.5x 档不干预。采样周期约 500ms。
+/// 1x 费率带宽守护：实测下行媒体码率持续高于 12 Mbps 时把码率档 3 拉回 2
+/// （2 档 12M/s 本身就是 1x 档位，不再继续下压）；1.5x 档不干预。采样周期约 500ms。
+/// 用来兜底云端不严格遵循 REMB 的情况。
 class StandardTierBitrateGuard {
   public:
     /// 喂入一次平滑后的下行码率（kbps）与当前码率档；返回需要切换的新档位，-1 表示不变。
