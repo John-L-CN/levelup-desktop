@@ -7,6 +7,13 @@
 
 #include <cstring>
 
+#if defined(USE_GLES2) && !defined(GL_LUMINANCE_ALPHA)
+// The bundled glad header (desktop GL core) defines GL_LUMINANCE but omits its
+// GLES2 sibling. Android TV builds compile the ES2 upload path against glad +
+// SDL_GL_GetProcAddress, so declare the ES2 constant here.
+#define GL_LUMINANCE_ALPHA 0x190A
+#endif
+
 // tex width | frame width | frame height | from color space | to color space
 #if defined(USE_GLES2)
 static const int nv12Planes[][5] = {

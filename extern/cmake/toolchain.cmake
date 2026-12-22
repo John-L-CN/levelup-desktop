@@ -461,8 +461,19 @@ elseif(PLATFORM_ANDROID)
     set(USE_SDL2 OFF)
     set(USE_SDL3 ON)
     set(USE_GLFW OFF)
-    set(USE_GLES3 ON)
-    # set(USE_GL2 ON)
+    # Android TV boxes with Mali-450 / PowerVR SGX-class GPUs are OpenGL ES 2.0
+    # only. Asking EGL for an ES3 context there selects zero configs, SDL's
+    # SDL_GL_CreateContext fails and main() exits before the lobby opens (the
+    # "installs but crashes" TV report). -DLEVELUP_ANDROID_GLES2=ON builds the
+    # TV APK on the ES2 backend (ES2 also runs unchanged on ES3 devices);
+    # regular Android builds keep ES3.
+    if (LEVELUP_ANDROID_GLES2)
+        set(USE_GLES2 ON CACHE BOOL "using OpenGL ES 2.0" FORCE)
+        set(USE_GLES3 OFF CACHE BOOL "using OpenGL ES 3.0" FORCE)
+    else ()
+        set(USE_GLES2 OFF CACHE BOOL "using OpenGL ES 2.0" FORCE)
+        set(USE_GLES3 ON CACHE BOOL "using OpenGL ES 3.0" FORCE)
+    endif ()
     set(USE_LIBROMFS ON)
     check_libromfs_generator()
 elseif(PLATFORM_PSV)
