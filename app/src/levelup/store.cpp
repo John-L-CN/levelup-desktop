@@ -617,6 +617,50 @@ int videoProfileVideoLevel(int videoProfile) {
     return 2;
 }
 
+bool displayBelow720p(int displayW, int displayH) {
+    if (displayW < 320 || displayH < 240) {
+        return false;
+    }
+    // 与自动档实际申请的编码尺寸保持一致：竖屏/近方形按 16:9 折算、超 1080p 收拢。
+    const auto [w, h] = fitDeviceResolution(displayW, displayH);
+    (void)w;
+    return h < 720;
+}
+
+int videoLevelForProfile(int videoProfile, int displayW, int displayH) {
+    const int profile = normalizeVideoProfile(videoProfile);
+    if (profile == AppConfig::kQualityAuto) {
+        return displayBelow720p(displayW, displayH) ? 3 : 2;
+    }
+    return videoProfileVideoLevel(profile);
+}
+
+uint32_t rembBitrateBpsForBillingTier(int billingTier) {
+    return billingTier == 1 ? kPremiumTierRembBitrateBps : kStandardTierMaxBitrateBps;
+}
+
+int StandardTierBitrateGuard::observe(int billingTier, int currentLevel, double bitrateKbps) {
+    // 只有一倍费率（billingTier=0）受 12 Mbps 上限约束。
+    if (billingTier != 0) {
+        m_overTicks = 0;
+        return -1;
+    }
+    const double capKbps = static_cast<double>(kStandardTierMaxBitrateBps) / 1000.0;
+    if (bitrateKbps <= capKbps) {
+        m_overTicks = 0;
+        return -1;
+    }
+    // 6 个采样 × 约 500ms ≈ 持续 3 秒超标才降档，避免关键帧突发误触发。
+    if (++m_overTicks < 6) {
+        return -1;
+    }
+    m_overTicks = 0;
+    if (currentLevel <= 1) {
+        return -1;
+    }
+    return currentLevel - 1;
+}
+
 int videoProfileBillingTier(int videoProfile) {
     return normalizeVideoProfile(videoProfile) == AppConfig::kQuality1080Native ? 1 : 0;
 }

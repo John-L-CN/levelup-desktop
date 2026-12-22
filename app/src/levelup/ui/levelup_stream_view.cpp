@@ -646,6 +646,7 @@ void LevelUpStreamView::pollDockOperationMode() {
     m_targetWidth = tw;
     m_targetHeight = th;
     const int lv = videoProfileVideoLevel(m_cfg.videoProfile);
+    m_effectiveVideoLevel = lv;
     m_orchestrator.setVideoLevel(lv);
     logInfo("[StreamView] operation mode changed -> " +
             std::string(docked ? "docked " : "handheld ") +
@@ -689,6 +690,9 @@ void LevelUpStreamView::startSession() {
     m_prevRtpBytesRecv = 0;
     m_fpsEstimate = 0.0;
     m_bitrateKbps = 0.0;
+    m_effectiveVideoLevel = 2;
+    m_effectiveBillingTier = 0;
+    m_bitrateGuard.reset();
     m_lossWindow.fill({});
     m_lossWindowIdx = 0;
     m_prevRtpPacketsLost = 0;
@@ -709,8 +713,13 @@ void LevelUpStreamView::startSession() {
     lcfg.displayWidth = brls::Application::windowWidth;
     lcfg.displayHeight = brls::Application::windowHeight;
     lcfg.maxFps = 60;
-    lcfg.videoLevel = videoProfileVideoLevel(m_cfg.videoProfile);
+    // 自动档：低于 720p 的设备默认用码率档 3（准原生），否则用 2（超清）。
+    lcfg.videoLevel = videoLevelForProfile(m_cfg.videoProfile,
+                                           brls::Application::windowWidth,
+                                           brls::Application::windowHeight);
     lcfg.billingTier = videoProfileBillingTier(m_cfg.videoProfile);
+    m_effectiveVideoLevel = lcfg.videoLevel;
+    m_effectiveBillingTier = lcfg.billingTier;
     lcfg.vqFirst = m_cfg.vqFirst;
     lcfg.lowLatencyMode = m_cfg.lowLatencyMode;
     lcfg.rumbleEnabled = m_cfg.rumbleEnabled;
@@ -942,6 +951,19 @@ void LevelUpStreamView::updateHudCache(const SessionStatsSnapshot& snap) {
         snap, w, h, m_fpsEstimate, m_bitrateKbps, m_recentPacketsLost, m_recentPacketsRecv);
 
     if (m_uiPhase == SessionPhase::Streaming && snap.firstFrameDecoded) {
+        // 一倍费率（billingTier=0）的下行媒体带宽需 ≤12 Mbps：平滑后的实测码率持续超标时
+        // 逐级降低码率档（3→2→1）兜底，避免云端不严格遵循 REMB 导致成本超支。
+        const int nextLevel = m_bitrateGuard.observe(m_effectiveBillingTier,
+                                                     m_effectiveVideoLevel,
+                                                     m_bitrateKbps);
+        if (nextLevel >= 0 && nextLevel != m_effectiveVideoLevel) {
+            logInfo("[StreamView] 1x rate bandwidth cap exceeded (" +
+                    std::to_string(static_cast<int>(m_bitrateKbps)) + " kbps) -> videoLevel " +
+                    std::to_string(m_effectiveVideoLevel) + " -> " + std::to_string(nextLevel));
+            m_effectiveVideoLevel = nextLevel;
+            m_orchestrator.setVideoLevel(nextLevel);
+        }
+
         static auto s_lastPerfLog = std::chrono::steady_clock::time_point{};
         if (s_lastPerfLog.time_since_epoch().count() == 0 ||
             now - s_lastPerfLog >= std::chrono::seconds(2)) {

@@ -113,6 +113,59 @@ int main() {
         assert(videoProfileBillingTier(AppConfig::kQuality1080High) == 0);
         assert(videoProfileBillingTier(AppConfig::kQuality1080Native) == 1);
 
+        // 自动档码率档按设备分辨率选择：低于 720p → 3（准原生），否则 → 2（超清）；
+        // 显式档位只按档位映射，不随设备分辨率变化。
+        assert(displayBelow720p(640, 480));
+        assert(displayBelow720p(800, 600));
+        assert(displayBelow720p(1024, 600));
+        assert(!displayBelow720p(1280, 720));
+        assert(!displayBelow720p(1366, 768));
+        assert(!displayBelow720p(1920, 1080));
+        assert(!displayBelow720p(0, 0));
+        assert(!displayBelow720p(200, 150));
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 640, 480) == 3);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 800, 600) == 3);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 1280, 720) == 2);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 1366, 768) == 2);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 1920, 1080) == 2);
+        assert(videoLevelForProfile(AppConfig::kQualityAuto, 0, 0) == 2);
+        assert(videoLevelForProfile(AppConfig::kQuality720High, 640, 480) == 2);
+        assert(videoLevelForProfile(AppConfig::kQuality720Native, 640, 480) == 3);
+        assert(videoLevelForProfile(AppConfig::kQuality1080High, 640, 480) == 2);
+        assert(videoLevelForProfile(AppConfig::kQuality1080Native, 640, 480) == 3);
+
+        // 1x 费率档（billingTier=0）REMB 上限 12 Mbps；1.5x 档保持 20 Mbps。
+        assert(rembBitrateBpsForBillingTier(0) == kStandardTierMaxBitrateBps);
+        assert(kStandardTierMaxBitrateBps == 12000000U);
+        assert(rembBitrateBpsForBillingTier(1) == kPremiumTierRembBitrateBps);
+        assert(kPremiumTierRembBitrateBps == 20000000U);
+
+        // 1x 带宽守护：持续 6 个采样超过 12 Mbps 才逐级降档（3→2→1），1.5x 档不干预。
+        {
+            StandardTierBitrateGuard guard;
+            for (int i = 0; i < 10; ++i) {
+                assert(guard.observe(1, 3, 30000.0) == -1);
+            }
+            for (int i = 0; i < 5; ++i) {
+                assert(guard.observe(0, 3, 12500.0) == -1);
+            }
+            assert(guard.observe(0, 3, 12500.0) == 2);
+            // 回落到 12 Mbps 及以下会清零连续超标计数。
+            for (int i = 0; i < 5; ++i) {
+                assert(guard.observe(0, 2, 13000.0) == -1);
+            }
+            assert(guard.observe(0, 2, 12000.0) == -1);
+            for (int i = 0; i < 5; ++i) {
+                assert(guard.observe(0, 2, 13000.0) == -1);
+            }
+            assert(guard.observe(0, 2, 13000.0) == 1);
+            // 已在最低档（1）时不再继续降；1.5x 档即使超标也不动。
+            for (int i = 0; i < 20; ++i) {
+                assert(guard.observe(0, 1, 30000.0) == -1);
+                assert(guard.observe(1, 3, 30000.0) == -1);
+            }
+        }
+
         // 显式 720/1080 忽略设备尺寸；自动档按设备实际分辨率（含小窗口与非标准尺寸）
         assert((resolveTargetResolution(false, AppConfig::kQuality720High, 640, 480) == std::pair<int, int>{1280, 720}));
         assert((resolveTargetResolution(false, AppConfig::kQuality720Native, 640, 480) == std::pair<int, int>{1280, 720}));

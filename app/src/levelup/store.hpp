@@ -144,6 +144,34 @@ std::pair<int, int> resolveTargetResolution(bool docked,
 /// 档位对应的码率档（2=超清, 3=准原生）。
 int videoProfileVideoLevel(int videoProfile);
 
+/// 显示分辨率是否低于 720p：先按自动档同一套规则归一成编码分辨率，再以高度 < 720 判断。
+/// 宽高未知 / 过小时按「不低于 720p」处理（自动档此时回落到 1280×720）。
+bool displayBelow720p(int displayW, int displayH);
+
+/// 本次串流实际使用的码率档：显式档位沿用 videoProfileVideoLevel；
+/// 「自动」档按设备显示分辨率选择：低于 720p → 3（准原生），否则 → 2（超清）。
+int videoLevelForProfile(int videoProfile, int displayW, int displayH);
+
+/// 1x 费率档（billingTier=0）的下行媒体带宽上限：12 Mbps。
+inline constexpr uint32_t kStandardTierMaxBitrateBps = 12000000U;
+/// 1.5x 费率档（及其它非 1x 档）的 REMB 上限，沿用原值 20 Mbps。
+inline constexpr uint32_t kPremiumTierRembBitrateBps = 20000000U;
+
+/// 按费率档返回客户端 REMB 上报的下行带宽上限（1x → 12 Mbps，其余 → 20 Mbps）。
+uint32_t rembBitrateBpsForBillingTier(int billingTier);
+
+/// 1x 费率带宽守护：实际下行媒体码率持续高于 12 Mbps 时逐级降低码率档（3→2→1），
+/// 用来兜底云端不严格遵循 REMB 的情况；1.5x 档不干预。采样周期约 500ms。
+class StandardTierBitrateGuard {
+  public:
+    /// 喂入一次平滑后的下行码率（kbps）与当前码率档；返回需要切换的新档位，-1 表示不变。
+    int observe(int billingTier, int currentLevel, double bitrateKbps);
+    void reset() { m_overTicks = 0; }
+
+  private:
+    int m_overTicks = 0;
+};
+
 /// 档位对应的账号计费档（仅 1080p 准原生为 1，其余为 0）。
 int videoProfileBillingTier(int videoProfile);
 
