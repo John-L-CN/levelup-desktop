@@ -1114,13 +1114,14 @@ void LevelUpStreamView::draw(NVGcontext* vg,
 #endif
                     nullptr);
         }
-    } else if (m_cfg.showStatsHud) {
+    } else {
+        // 流媒体统计每 500ms 采样一次（不依赖性能浮窗是否显示）：码率守护与 HUD 共用。
         const auto hudNow = std::chrono::steady_clock::now();
         if (m_lastHudUpdate == std::chrono::steady_clock::time_point{} ||
             hudNow - m_lastHudUpdate >= std::chrono::milliseconds(500)) {
             updateHudCache(m_orchestrator.stats());
         }
-        if (font != brls::FONT_INVALID && !m_hudLine.empty()) {
+        if (m_cfg.showStatsHud && font != brls::FONT_INVALID && !m_hudLine.empty()) {
             nvgFontFaceId(vg, font);
             float hudFontSize = 15.5f;
             nvgFontSize(vg, hudFontSize);
