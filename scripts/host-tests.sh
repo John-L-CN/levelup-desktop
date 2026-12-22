@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-side unit tests for the shared LevelUP core (no borealis / FFmpeg needed).
-# Platform packaging lives in the shell repos (levelup-pc / levelup-linux-handheld /
+# Platform packaging lives in the shell repos (levelup-pc / levelup-desktop /
 # levelup-android-tv); this script is the shared baseline every shell inherits.
 set -euo pipefail
 
