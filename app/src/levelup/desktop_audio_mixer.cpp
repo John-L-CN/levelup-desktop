@@ -258,11 +258,18 @@ bool DesktopAudioMixer::ensureStarted() {
         return true;
     }
 
+#if defined(__SDL3__)
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        logError(std::string("[AudioMixer] SDL_InitSubSystem(SDL_INIT_AUDIO) failed: ") + SDL_GetError());
+        return false;
+    }
+#else
     const int initRc = SDL_InitSubSystem(SDL_INIT_AUDIO);
     if (initRc != 0) {
         logError(std::string("[AudioMixer] SDL_InitSubSystem(SDL_INIT_AUDIO) failed: ") + SDL_GetError());
         return false;
     }
+#endif
 
     SDL_AudioSpec want{};
     SDL_zero(want);
