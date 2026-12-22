@@ -4,6 +4,8 @@ LevelUP 云游戏客户端的 **ARM Linux 掌机壳仓**（本仓库公开开源
 
 本仓库以 [levelup-core](https://github.com/John-L-CN/levelup-core) 为上游（fork + 平台 overlay），共享协议栈、会话、媒体管线、UI、资源与根 CMake 来自 core；这里只放 ARM Linux 掌机的打包、启动器、商店配置、CI 与文档。
 
+**本仓库同时是 Gizlet 商店（`io.github.levelup.levelup`）的唯一发布仓库**（Gizlet 条目按 GitHub 仓库 id 绑定）；原 `levelup-linux-handheld` 仓库已归档，不再发布。
+
 ## 两种 R36S 产物
 
 同一份 ARM64 构建（`build-gizlet/LevelUP`）会打成两个包，**每次发版两个都要出**：
