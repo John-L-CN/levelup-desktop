@@ -23,7 +23,7 @@
 
 ## 更新源
 
-- Gizlet 客户端更新清单默认源指向 `John-L-CN/levelup-linux-handheld`（`app/src/levelup/updater.cpp` 的 `defaultGizletManifestUrls()`，单测 `tests/test_m9_updater.cpp` 有断言）。
+- Gizlet 客户端更新清单默认源指向 `John-L-CN/levelup-desktop`（Gizlet 商店条目按仓库 id 绑定，`levelup-desktop` 仓库内容已替换为 Linux 掌机壳；`app/src/levelup/updater.cpp` 的 `defaultGizletManifestUrls()`，单测 `tests/test_m9_updater.cpp` 有断言）。
 - Switch 更新源仍指向 `John-L-CN/levelup-switch`。
 
 ## 测试
