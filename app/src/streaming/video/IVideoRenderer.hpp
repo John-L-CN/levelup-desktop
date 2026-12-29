@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Limelight.h>
+
 #ifdef LEVELUP_ENABLE_WEBRTC
 #include <cstdint>
 #ifndef COLORSPACE_REC_601
@@ -18,7 +20,6 @@
 #define COLOR_RANGE_FULL 1
 #endif
 #else
-#include <Limelight.h>
 #endif
 #include <nanovg.h>
 
