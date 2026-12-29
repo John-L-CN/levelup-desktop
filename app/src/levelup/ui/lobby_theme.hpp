@@ -1972,7 +1972,6 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
         }
 
         const float thumbH = std::clamp((height / contentH) * height, 24.0f, height * 0.85f);
-        const float maxScroll = std::max(1.0f, contentH - height);
         const float frac = std::clamp(getContentOffsetY() / maxScroll, 0.0f, 1.0f);
         const float trackPadY = 4.0f;
         const float trackH = std::max(1.0f, height - trackPadY * 2.0f - thumbH);
