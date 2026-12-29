@@ -1394,9 +1394,6 @@ void SessionOrchestrator::setLowLatencyMode(bool enabled) {
     m_video.setLowLatencyMode(enabled);
 }
 
-void SessionOrchestrator::setLowLatencyMode(bool enabled) {
-    m_video.setLowLatencyMode(enabled);
-}
 
 void SessionOrchestrator::setRumbleEnabled(bool enabled) {
     m_rumble.setEnabled(enabled);
