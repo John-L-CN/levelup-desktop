@@ -62,6 +62,11 @@ GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，�
 
 ## 变更记录
 
+#### v0.5.10（2026-12-29，上游 UI 同步）
+
+- 合入上游 levelup-switch 最近共享 UI 改进：大厅快捷菜单新增「常见问题」弹窗，连接失败弹窗内直接给出可能原因与解决方法，操作说明/常见问题焦点即时跟随且仅在列表边缘滚动。
+- 保留 R36S 平台差异：1x 费率 12 Mbps 带宽守护、Gizlet 在线更新与双产物（Gizlet .gzl + Ports .zip）发布。
+
 #### v0.5.8（2026-12-22，Gizlet 商店发布仓库切换）
 
 - Gizlet 商店发布仓库切回 levelup-desktop（商店条目按 GitHub 仓库 id 绑定；该仓库内容已替换为 Linux 掌机壳），应用内更新清单、下载镜像与商店链接同步指向 levelup-desktop。
