@@ -62,6 +62,10 @@ GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，�
 
 ## 变更记录
 
+#### v0.5.11（2026-12-29，上游 v0.4.25 延迟/省电/帧池同步）
+
+- 同步上游 levelup-switch v0.4.14–v0.4.25 的共享性能与省电改动：低延迟帧调度（reserve / eager latest-wins pacing）、关键帧恢复合并、SRTP replay 自动恢复、RTT/RX 诊断、零分配帧缓冲池、250Hz 输入采样与解码线程调度、大厅空闲帧率与后台挂起、audren 更新节流。
+- 保留 R36S 平台差异：Gizlet 在线更新、Gizlet .gzl + Ports .zip 双产物、Linux GStreamer 解码与 1x 费率 12 Mbps 带宽守护。
 #### v0.5.10（2026-12-29，上游 UI 同步）
 
 - 合入上游 levelup-switch 最近共享 UI 改进：大厅快捷菜单新增「常见问题」弹窗，连接失败弹窗内直接给出可能原因与解决方法，操作说明/常见问题焦点即时跟随且仅在列表边缘滚动。
