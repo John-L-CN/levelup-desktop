@@ -1822,6 +1822,24 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
         m_fadeH = std::max(2.0f, height);
     }
 
+    // 开启后焦点移动只原地走行；仅当焦点行接近/超出可视区边缘时才短促滚动，不再每行都居中整页。
+    void setEdgeFocusScrollEnabled(bool enabled) {
+        m_edgeFocusScroll = enabled;
+        if (enabled) {
+            setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+        }
+    }
+
+    void onChildFocusGained(brls::View* directChild, brls::View* focusedView) override {
+        if (!m_edgeFocusScroll) {
+            brls::ScrollingFrame::onChildFocusGained(directChild, focusedView);
+            return;
+        }
+        brls::Box::onChildFocusGained(directChild, focusedView);
+        childFocused = true;
+        scrollFocusedEdgeIntoView(focusedView);
+    }
+
     void draw(NVGcontext* vg,
               float x,
               float y,
@@ -1893,10 +1911,51 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
     }
 
   private:
+    void scrollFocusedEdgeIntoView(brls::View* focusedView) {
+        if (!contentView || !focusedView || focusedView == this) {
+            return;
+        }
+        const float viewH = getHeight();
+        if (viewH <= 1.0f || contentView->getHeight() <= viewH) {
+            return;
+        }
+
+        float itemTop = 0.0f;
+        brls::View* cur = focusedView;
+        bool insideContent = false;
+        while (cur) {
+            if (cur == contentView) {
+                insideContent = true;
+                break;
+            }
+            itemTop += cur->getLocalY();
+            cur = cur->getParent();
+        }
+        if (!insideContent) {
+            return;
+        }
+
+        const float offset = getContentOffsetY();
+        const float maxScroll = std::max(0.0f, contentView->getHeight() - viewH);
+        const float pad = 12.0f;
+        float target = offset;
+        const float itemBottom = itemTop + focusedView->getHeight();
+        if (itemTop < offset + pad) {
+            target = itemTop - pad;
+        } else if (itemBottom > offset + viewH - pad) {
+            target = itemBottom - viewH + pad;
+        }
+        target = std::clamp(target, 0.0f, maxScroll);
+        if (target > offset + 0.5f || target < offset - 0.5f) {
+            setContentOffsetY(target, true);
+        }
+    }
+
     bool m_isDark = false;
     bool m_fadeEnabled = false;
     NVGcolor m_fadeColor = nvgRGBA(0, 0, 0, 0);
     float m_fadeH = 22.0f;
+    bool m_edgeFocusScroll = false;
 };
 
 inline void AppleSelectorRow::openPicker() {

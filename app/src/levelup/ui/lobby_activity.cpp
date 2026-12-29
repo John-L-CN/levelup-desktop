@@ -3495,6 +3495,14 @@ void LevelUpLobbyActivity::openQuickMenuModal() {
         });
     });
 
+    addItem(VectorIconKind::Guide, pal.accent, "常见问题", "报错与解决", [this, alive, closeMenu]() {
+        closeMenu([this, alive]() {
+            if (alive->load()) {
+                openFaqModal();
+            }
+        });
+    });
+
     if (m_cfg.cred.sessionKey.empty()) {
         addItem(VectorIconKind::Key, pal.accountGuestIcon, "扫码登录", "X", [this, alive, closeMenu]() {
             closeMenu([this, alive]() {
@@ -4012,7 +4020,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
 
     auto* scroll = new AppleScrollingFrame(m_isDarkTheme);
     scroll->setGrow(1.0f);
-    scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    scroll->setEdgeFocusScrollEnabled(true);
     scroll->setEdgeFade(true, pal.modalBg);
 
     auto* list = new brls::Box(brls::Axis::COLUMN);
@@ -4046,7 +4054,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
         for (size_t i = 0; i < entries.size(); ++i) {
             auto* row = new StyledSurfaceBox(brls::Axis::ROW);
             row->setPadding(8.0f, 8.0f, 8.0f, 8.0f);
-            row->setMarginBottom(i + 1 < entries.size() ? 4.0f : 0.0f);
+            row->setMarginBottom(i + 1 < entries.size() ? 6.0f : 0.0f);
             row->setAlignItems(brls::AlignItems::CENTER);
             row->setSurfaceRadius(10.0f);
             row->setSurfaceColors(nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 0), pal.cardBorderFocused);
@@ -4054,12 +4062,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
             row->setSurfaceBorderWidth(1.0f);
             row->setFocusable(true);
             row->setHideHighlight(true);
-            // 这里不启用 elevation 渐变动画：滚动/换行时那 0.11s 的焦点高亮渐变会留下
-            // 一条白色拖影，看起来像「有个阴影跟着上一行」，改成即时高亮。
-            if (i > 0) {
-                row->setLineTop(1.0f);
-                row->setLineColor(pal.hairline);
-            }
+            // 这里不启用 elevation 渐变动画：即时高亮，避免焦点切换留下拖影。
 
             auto* keyCap = new StyledSurfaceBox(brls::Axis::ROW);
             const float keyCapW = std::clamp(panelW * 0.30f, 150.0f, 244.0f);
@@ -4111,7 +4114,7 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
                    {"X / 账号胶囊", "未登录时打开微信/App 扫码登录；已登录时查看 VIP / HP / MP 时长与切换/登出"},
                    {"L / R", "切换上一分类 / 下一分类（全部、最近及各游戏分区），也可直接点分类标签"},
                    {"ZL / ZR", "切换到上一页 / 下一页游戏列表，也可点翻页按钮"},
-                   {"+ / 菜单", "按 + 直达设置中心；点击右上角「菜单」可打开快捷菜单"},
+                   {"+ / 菜单", "打开快捷菜单（含设置中心、操作说明、常见问题、刷新与更新等）"},
                    {"-", "有搜索关键字时一键清空搜索；无搜索时刷新在线游戏库与账号状态"},
                });
 
@@ -4157,6 +4160,259 @@ void LevelUpLobbyActivity::openControlsGuideModal() {
                    {"键鼠 / 触控", "桌面端透传键鼠操作；触屏设备支持点击/滑动，屏幕上方轻触可呼出悬浮按钮"},
                });
 #endif
+
+    scroll->setContentView(list);
+    panel->addView(scroll);
+
+    auto closed = std::make_shared<std::atomic<bool>>(false);
+    auto closeModal = [closed]() {
+        if (!closed->exchange(true)) {
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+
+    auto* bottomRow = new brls::Box(brls::Axis::ROW);
+    bottomRow->setMarginTop(12.0f);
+    bottomRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+    bottomRow->setAlignItems(brls::AlignItems::CENTER);
+
+    auto* scrollHint = new brls::Label();
+    scrollHint->setText("方向键 / 摇杆上下滚动浏览 · 触屏可上下滑动");
+    scrollHint->setFontSize(13.0f);
+    scrollHint->setTextColor(pal.inkTertiary);
+    bottomRow->addView(scrollHint);
+
+    auto* closeBtn = new ApplePillButton("知道了 (B 返回)", AppleButtonTone::Primary, pal, 42.0f, 12.0f);
+    closeBtn->setMinWidth(168.0f);
+    closeBtn->registerClickAction([closeModal](brls::View*) {
+        closeModal();
+        return true;
+    });
+    bottomRow->addView(closeBtn);
+    panel->addView(bottomRow);
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [closeModal](brls::View*) {
+            closeModal();
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(new TranslucentModalActivity(backdrop),
+                                    brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(firstFocusRow ? firstFocusRow : static_cast<brls::View*>(closeBtn));
+}
+
+void LevelUpLobbyActivity::openFaqModal() {
+    const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(840.0f);
+    panel->setHeight(616.0f);
+    panel->setPadding(24.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 32.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* headerRow = new brls::Box(brls::Axis::ROW);
+    headerRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+    headerRow->setAlignItems(brls::AlignItems::CENTER);
+    headerRow->setMarginBottom(6.0f);
+
+    auto* titleLeft = new brls::Box(brls::Axis::ROW);
+    titleLeft->setAlignItems(brls::AlignItems::CENTER);
+    auto* faqIcon = new VectorIconView(VectorIconKind::Guide, 24.0f, pal.accent);
+    faqIcon->setMarginRight(10.0f);
+    titleLeft->addView(faqIcon);
+
+    auto* title = new brls::Label();
+    title->setText("常见问题");
+    title->setFontSize(23.0f);
+    title->setTextColor(pal.inkPrimary);
+    titleLeft->addView(title);
+    headerRow->addView(titleLeft);
+
+    auto* escPill = new StyledSurfaceBox(brls::Axis::ROW);
+    escPill->setPadding(4.0f, 10.0f, 4.0f, 10.0f);
+    escPill->setSurfaceRadius(10.0f);
+    escPill->setSurfaceColors(pal.modalSurface, pal.hairline);
+    escPill->setSurfaceBorderWidth(1.0f);
+    auto* escLbl = new brls::Label();
+    escLbl->setText("按 B 返回");
+    escLbl->setFontSize(12.5f);
+    escLbl->setTextColor(pal.inkSecondary);
+    escPill->addView(escLbl);
+    headerRow->addView(escPill);
+    panel->addView(headerRow);
+
+    auto* subtitle = new brls::Label();
+    subtitle->setText("按报错弹窗第二行提示查找对应条目；多数偶发中断先点「重试」或切换网络即可恢复");
+    subtitle->setFontSize(13.5f);
+    subtitle->setTextColor(pal.inkSecondary);
+    subtitle->setMarginBottom(12.0f);
+    panel->addView(subtitle);
+
+    auto* scroll = new AppleScrollingFrame(m_isDarkTheme);
+    scroll->setGrow(1.0f);
+    scroll->setEdgeFocusScrollEnabled(true);
+
+    auto* list = new brls::Box(brls::Axis::COLUMN);
+    list->setHeight(brls::View::AUTO);
+    list->setPadding(4.0f, 12.0f, 6.0f, 12.0f);
+    list->setAlignItems(brls::AlignItems::STRETCH);
+
+    struct FaqEntry {
+        const char* titleText;
+        const char* causeText;
+        const char* fixText;
+    };
+
+    brls::View* firstFocusRow = nullptr;
+
+    auto addSection = [&](const std::string& secTitle, const std::vector<FaqEntry>& entries) {
+        auto* secHeader = new brls::Label();
+        secHeader->setText(secTitle);
+        secHeader->setFontSize(15.0f);
+        secHeader->setTextColor(pal.accentText);
+        secHeader->setMargins(4.0f, 4.0f, 6.0f, 4.0f);
+        list->addView(secHeader);
+
+        auto* card = new StyledSurfaceBox(brls::Axis::COLUMN);
+        card->setPadding(4.0f, 10.0f, 4.0f, 10.0f);
+        card->setMarginBottom(14.0f);
+        card->setSurfaceRadius(14.0f);
+        card->setSurfaceColors(pal.modalSurface, pal.hairline);
+        card->setSurfaceBorderWidth(1.0f);
+        card->setAlignItems(brls::AlignItems::STRETCH);
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            auto* row = new StyledSurfaceBox(brls::Axis::COLUMN);
+            row->setPadding(9.0f, 10.0f, 9.0f, 10.0f);
+            row->setMarginBottom(i + 1 < entries.size() ? 6.0f : 0.0f);
+            row->setAlignItems(brls::AlignItems::STRETCH);
+            row->setSurfaceRadius(10.0f);
+            row->setSurfaceColors(nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 0), pal.cardBorderFocused);
+            row->setFocusBackgroundColor(pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
+            row->setSurfaceBorderWidth(1.0f);
+            row->setFocusable(true);
+            row->setHideHighlight(true);
+
+            auto* itemTitle = new brls::Label();
+            itemTitle->setText(entries[i].titleText);
+            itemTitle->setFontSize(15.0f);
+            itemTitle->setSingleLine(false);
+            itemTitle->setTextColor(pal.accentText);
+            itemTitle->setMarginBottom(4.0f);
+            row->addView(itemTitle);
+
+            auto* causeLbl = new brls::Label();
+            causeLbl->setText(std::string("原因：") + entries[i].causeText);
+            causeLbl->setFontSize(13.5f);
+            causeLbl->setSingleLine(false);
+            causeLbl->setTextColor(pal.inkSecondary);
+            causeLbl->setMarginBottom(3.0f);
+            row->addView(causeLbl);
+
+            auto* fixLbl = new brls::Label();
+            fixLbl->setText(std::string("解决：") + entries[i].fixText);
+            fixLbl->setFontSize(13.5f);
+            fixLbl->setSingleLine(false);
+            fixLbl->setTextColor(pal.inkPrimary);
+            row->addView(fixLbl);
+
+            if (!firstFocusRow) {
+                firstFocusRow = row;
+            }
+            card->addView(row);
+        }
+
+        list->addView(card);
+    };
+
+    addSection("一 · 连接中断（玩到一半或刚进画面弹出）",
+               {
+                   {"WebRTC PeerConnection closed",
+                    "云端与 Switch 之间的实时传输通道被关闭。最常见是云端游戏崩溃、容器重启或被平台回收；其次是同一账号在其它手机/电脑/Switch 上启动游戏把本局顶下线；也可能是 Wi-Fi 瞬断、休眠唤醒后网络未恢复，或路由器/校园网拦截了 UDP 传输。",
+                    "先点「重试」；反复出现时，在 Switch 设置里重连 Wi-Fi（优先 5GHz 并靠近路由器），确认没有其它设备同时用本账号开游戏，并检查剩余时长是否已耗尽。"},
+                   {"WebRTC PeerConnection disconnected / failed",
+                    "网络链路中断或 NAT 打洞失败。多发生在 Wi-Fi 信号弱、隔墙干扰大、路由器 UDP 会话超时、网络切换或休眠唤醒之后。",
+                    "靠近路由器或换用 5GHz Wi-Fi，避免复杂的校园网/公司网/公共热点；在 Switch「设置 → 互联网」重连网络后重试。"},
+                   {"视频流已中断 (Xs 无 RTP)",
+                    "连接还没完全断开，但连续十几秒收不到云端画面数据。常见于网络丢包严重、带宽被下载任务占满，或云端渲染进程卡死。",
+                    "暂停本机或其它设备的下载/大流量视频，改善 Wi-Fi 信号后重试；仍频繁出现可降到低一档画质。"},
+                   {"边缘信令 WebSocket 已断开",
+                    "画面出来之前与云端信令通道断开，多因连接初期网络抖动或边缘节点繁忙主动断开（画面已建立后短暂掉信令一般会自动重连，不会立刻弹错）。",
+                    "直接点「重试」；连续失败可切换手机热点测试是否为当前宽带线路问题。"},
+               });
+
+    addSection("二 · 网络与登录类报错",
+               {
+                   {"网络未连接 / Switch 网络尚未恢复",
+                    "Switch 未连 Wi-Fi，或从休眠唤醒后系统网络模块还没就绪，也可能伴随 DNS 异常。",
+                    "在 Switch 系统设置确认 Wi-Fi 已连接；刚唤醒机器时在大厅等十几秒再启动；仍不行可重启路由器或更换 DNS。"},
+                   {"curl 英文错误（Could not resolve host / Timeout / Failed to connect / Connection reset 等）",
+                    "域名解析失败或访问服务器超时，多为本地网络、DNS 或路由器问题，少数为平台接口临时波动。",
+                    "确认 Switch 能正常联网；重启路由器、切换手机热点对比测试。热点能用而宽带不行，通常是宽带线路或 DNS 问题。"},
+                   {"API error（登录态失效 / 鉴权失败类提示）或大厅刷新失败",
+                    "登录凭证过期，或在官方 App/网页改密、重新登录导致本机保存的旧凭证失效；偶发网络超时也会导致大厅刷新失败。",
+                    "按 + 打开快捷菜单进入「账号管理」重新扫码登录；普通刷新失败可按 - 键手动重刷在线游戏库与账号状态。"},
+               });
+
+    addSection("三 · 时长、实例与排队类报错",
+               {
+                   {"剩余游戏时长不足 / 余额不足（16001，续费通知）",
+                    "当前计费档位对应的 HP/MP 或可玩时长已用完。注意「1080p 准原生 (1.5x)」按 1.5 倍费率消耗，时长掉得更快。",
+                    "在账号管理里查看/充值时长，或在设置中心改用更低费率的画质档位后再启动。"},
+                   {"申请实例失败含 1001 / 运行中 / running，或云端已有游戏在运行",
+                    "上次异常退出、断电或崩溃导致云端旧实例还没释放；或同一账号正在另一台设备上运行游戏。",
+                    "客户端启动时会自动清理残留实例并重试一次；若仍失败，先退出其它设备上的游戏，或等 1–2 分钟让平台回收旧实例后再启动。"},
+                   {"画质配置同步失败",
+                    "启动前把画质档位同步到账号的接口请求失败，通常是网络瞬断或接口超时，并不是画质文件损坏。",
+                    "确认网络稳定后点「重试」；只在固定某档出现时可先在设置中心换一档画质再启动。"},
+                   {"调度申请失败（union apply failed ... / HTTP 错误）",
+                    "区域调度接口返回失败，常见于目标机房满载、排队人数较多或调度服务短暂繁忙。",
+                    "稍后几分钟再重试；避开晚间高峰，或切到较低画质档位试试。"},
+                   {"BE 连接失败 / 发送 LaunchGame 失败 / 等待边缘资源失败",
+                    "连不上机房接入网关（timeout、WebSocket closed），或分配后 40 秒内没拿到边缘节点资源（等待边缘节点资源超时）、机房资源紧张排队或残留实例占用。",
+                    "等 1–2 分钟再重试，重试会重新走调度；若长时间所有游戏都卡在这一步，可能是区域机房维护或满载，可留意平台官方公告。"},
+                   {"边缘容器启动失败（edge /launch HTTP ... 或超时）",
+                    "已分到机器，但云端游戏容器/桌面启动超时或返回错误，常见于该台机器负载过高或个别节点故障。",
+                    "直接点「重试」，通常会换一台边缘容器；连续多次失败建议隔 10–15 分钟再试，或换别的游戏确认是不是单个游戏故障。"},
+                   {"WebRTC 信令连接失败（signaling WebSocket connect timeout/failed）",
+                    "容器已启动，但 Switch 连不上它的 WebRTC 信令端口。多为路由器 NAT 过严、安全过滤/防火墙拦截，或边缘节点刚启动尚未就绪。",
+                    "先重试一次；若家里路由器开了严格 NAT、家长控制或安全过滤可尝试关闭，或用手机热点验证是否为宽带网络限制。"},
+               });
+
+    addSection("四 · 画面、声音与手柄问题（不弹报错但影响体验）",
+               {
+                   {"画面卡顿、掉帧、音画不同步",
+                    "Wi-Fi 信号弱或干扰大、带宽不够，或高画质（尤其 1080p 准原生）码率超出当前无线承载能力。",
+                    "优先用 5GHz Wi-Fi 并靠近路由器；在设置中心降到「1080p 超清」或「720p」对比；游玩时暂停其它设备的大流量下载。"},
+                   {"黑屏、画面卡住但声音还在",
+                    "网络瞬间丢包导致画面参考帧损坏、解码端在等下一个关键帧，或云端渲染短暂卡住。",
+                    "游戏内同时按 L + R + - + +（或长按 - + +）呼出「串流菜单」，点「强制刷新关键帧」；频繁发生请检查 Wi-Fi 或降低画质档位。"},
+                   {"手柄 A/B、X/Y 位置不对，或按键无反应",
+                    "Switch 原生布局与 Xbox 布局的确认/取消键位置相反；部分情况是在输入法、弹窗或鼠标锁定模式下操作未传给游戏。",
+                    "在设置中心或串流菜单切换「按键布局」（NS 布局 / 游戏 Xbox / 全 Xbox）；确认已关闭不需要的弹窗；无效时退出游戏重进以重新分配虚拟手柄。"},
+                   {"安装到 Switch 桌面后打不开 / OTA 更新失败",
+                    "桌面图标方式启动依赖大气层签名补丁（sys-patch 等），补丁失效时无法启动；OTA 失败多为下载节点网络不通。",
+                    "确保签名补丁已启用，或直接通过相册进入 hbmenu 启动 LevelUp-NX；OTA 失败可切换网络重试，或手动下载带版本号的 .nro 覆盖到 SD 卡 switch 目录。"},
+               });
 
     scroll->setContentView(list);
     panel->addView(scroll);

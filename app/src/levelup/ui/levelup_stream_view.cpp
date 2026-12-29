@@ -259,6 +259,97 @@ bool isBalanceInsufficientError(const std::string& err) {
            err.find("余额不足") != std::string::npos;
 }
 
+struct FailureAdvice {
+    std::string cause;
+    std::string solution;
+};
+
+bool containsAny(const std::string& haystack, std::initializer_list<const char*> needles) {
+    for (const char* needle : needles) {
+        if (haystack.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FailureAdvice classifyFailureAdvice(const std::string& stageText, const std::string& errText) {
+    if (containsAny(errText, {"WebRTC PeerConnection closed"})) {
+        return {
+            "云端游戏崩溃退出、容器重启或被平台回收（含闲置/异常回收）；也可能是本机 Wi-Fi 瞬断、休眠唤醒后网络未恢复、路由器 UDP 超时或限制 UDP，少数为时长耗尽或会话到期断开。",
+            "先点「重试」。反复出现时重连 5GHz Wi-Fi 并靠近路由器，检查剩余时长；若每次固定玩一段时间就断，多为平台单局时长或闲置策略限制。"};
+    }
+    if (containsAny(errText, {"WebRTC PeerConnection disconnected", "WebRTC PeerConnection failed"})) {
+        return {
+            "网络链路中断或 NAT 打洞失败，常见于 Wi-Fi 信号弱、隔墙干扰大、路由器 UDP 会话超时、切换网络或休眠唤醒之后。",
+            "靠近路由器并优先用 5GHz Wi-Fi，避免复杂的校园网/公司网；在 Switch「设置 → 互联网」重连网络后再点「重试」。"};
+    }
+    if (containsAny(errText, {"无 RTP"}) || containsAny(stageText, {"视频流已中断"})) {
+        return {
+            "连接还没完全断开，但连续十几秒收不到云端画面数据，常见于网络丢包严重、下载占满带宽或云端渲染进程卡死。",
+            "暂停本机和其它设备的下载/大流量视频，改善 Wi-Fi 信号后重试；仍频繁出现可在设置中心降低一档画质。"};
+    }
+    if (containsAny(errText, {"边缘信令 WebSocket 已断开"})) {
+        return {
+            "画面建立之前的信令通道断开，多为连接初期网络抖动或边缘节点繁忙主动断开。",
+            "直接点「重试」；连续失败可切换手机热点测试，判断是否为当前宽带线路问题。"};
+    }
+    if (containsAny(stageText, {"网络未连接"}) || containsAny(errText, {"网络尚未恢复"})) {
+        return {
+            "Switch 未连接 Wi-Fi，或从休眠唤醒后系统网络模块还没就绪，也可能伴随 DNS 异常。",
+            "在 Switch「设置 → 互联网」确认 Wi-Fi 已连接；刚唤醒机器可在大厅等十几秒再启动；仍不行可重启路由器或更换 DNS。"};
+    }
+    if (containsAny(stageText, {"画质配置同步失败"})) {
+        return {
+            "启动前把画质档位同步到账号的接口请求失败，通常是网络瞬断或接口超时，不是画质文件损坏。",
+            "确认网络稳定后点「重试」；只在固定某档画质出现，可回大厅在设置中心换一档画质再启动。"};
+    }
+    if (containsAny(stageText, {"申请实例失败"})) {
+        if (containsAny(errText, {"1001", "运行中", "running", "another game running"})) {
+            return {
+                "平台同一账号只允许一个客户端游玩：另一台设备正在连接/游玩时，第二个客户端会被拒绝进入；若没人在玩，则是上次异常退出残留的云端实例未释放。",
+                "若是第二台设备被拦属于正常限制，请在正在玩的那台继续；若是无人在玩的残留占用，等 1–2 分钟让平台回收旧实例后再启动。"};
+        }
+        if (containsAny(errText, {"resolve", "timed out", "Timeout", "timeout", "connect", "reset", "SSL", "curl", "HTTP 5"})) {
+            return {
+                "访问平台实例接口超时或连接失败，多为本地网络/DNS 波动或平台接口短暂繁忙。",
+                "确认 Switch 网络正常后点「重试」；可重启路由器或切换手机热点对比，热点正常则多为宽带或 DNS 线路问题。"};
+        }
+        return {
+            "平台返回申请实例失败，可能是账号状态/资格限制、接口返回的业务错误或网络波动。",
+            "参考上方原始报错：若提示登录/鉴权失效，回大厅快捷菜单「账号管理」重新扫码登录；其它情况稍后重试或换个游戏测试。"};
+    }
+    if (containsAny(stageText, {"调度申请失败"})) {
+        return {
+            "区域调度接口返回失败，常见于目标机房满载、排队人数较多或调度服务短暂繁忙。",
+            "稍后几分钟再点「重试」，避开晚间高峰，或切到较低画质档位试试。"};
+    }
+    if (containsAny(stageText, {"BE 连接失败", "发送 LaunchGame 失败", "等待边缘资源失败"})) {
+        return {
+            "连不上机房接入网关（超时或连接被关），或分配后 40 秒内没拿到边缘机器（机房资源紧张排队、网关维护或旧实例占用）。",
+            "等 1–2 分钟再点「重试」，重试会重新走调度；若长时间所有游戏都卡在这步，可能区域机房维护或满载，留意平台公告。"};
+    }
+    if (containsAny(stageText, {"边缘容器启动失败"})) {
+        return {
+            "已分到机器，但云端游戏容器/桌面启动超时或返回错误，常见于该台机器负载过高或个别节点故障。",
+            "直接点「重试」，通常会换一台边缘容器；连续多次失败建议隔 10–15 分钟再试，或换别的游戏测试是否为单个游戏故障。"};
+    }
+    if (containsAny(stageText, {"WebRTC 信令连接失败"}) ||
+        containsAny(errText, {"signaling WebSocket"})) {
+        return {
+            "容器已启动，但 Switch 连不上它的 WebRTC 信令端口，多为路由器 NAT 过严、安全过滤/防火墙拦截或边缘节点刚启动尚未就绪。",
+            "先点「重试」；若家里路由器开了严格 NAT、家长控制或安全过滤可尝试关闭，或用手机热点验证是否为宽带网络限制。"};
+    }
+    if (containsAny(stageText, {"连接中断"})) {
+        return {
+            "与云端的实时连接断开，多为网络抖动、运营商路由波动或云端实例异常结束。",
+            "点「重试」重新连接；反复出现可改善 Wi-Fi 信号、检查剩余时长，或切换手机热点对比测试。"};
+    }
+    return {
+        "多为本地网络波动、云端资源繁忙或实例状态异常，少数与登录态或画质档位有关。",
+        "先点「重试」；持续失败可重连 5GHz Wi-Fi、切换手机热点、检查剩余时长，或回大厅重新登录后再启动。"};
+}
+
 } // namespace
 
 LevelUpStreamView::LevelUpStreamView(GameEntry game,
@@ -2593,6 +2684,7 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     if (!errText.empty()) {
         msg += "\n" + errText;
     }
+    const FailureAdvice advice = classifyFailureAdvice(stageText, errText);
 
     const bool isDark = syncSystemDarkTheme();
     const LobbyPalette& pal = currentLobbyPalette(isDark);
@@ -2604,9 +2696,12 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
 
     const float cw =
         brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
     auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(std::min(560.0f, cw * 0.92f));
-    panel->setPadding(26.0f, 28.0f, 24.0f, 28.0f);
+    panel->setWidth(std::min(640.0f, cw * 0.94f));
+    panel->setHeight(std::min(600.0f, ch * 0.92f));
+    panel->setPadding(20.0f, 26.0f, 20.0f, 26.0f);
     panel->setSurfaceRadius(20.0f);
     panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
     panel->setSurfaceBorderWidth(1.0f);
@@ -2621,14 +2716,56 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     title->setMarginBottom(12.0f);
     panel->addView(title);
 
-    auto* msgLabel = new brls::Label();
-    msgLabel->setText(msg);
-    msgLabel->setFontSize(16.0f);
-    msgLabel->setSingleLine(false);
-    msgLabel->setTextColor(pal.inkSecondary);
-    msgLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    msgLabel->setMarginBottom(20.0f);
-    panel->addView(msgLabel);
+    auto* scroll = new AppleScrollingFrame(isDark);
+    scroll->setGrow(1.0f);
+    scroll->setShrink(1.0f);
+    scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+
+    auto* content = new brls::Box(brls::Axis::COLUMN);
+    content->setHeight(brls::View::AUTO);
+    content->setPadding(2.0f, 8.0f, 4.0f, 4.0f);
+    content->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto addInfoCard = [&](const char* cardTitle,
+                           const std::string& bodyText,
+                           float fontSize,
+                           NVGcolor bodyColor,
+                           bool isLast) {
+        auto* card = new StyledSurfaceBox(brls::Axis::COLUMN);
+        card->setPadding(10.0f, 14.0f, 10.0f, 14.0f);
+        card->setMarginBottom(isLast ? 0.0f : 10.0f);
+        card->setAlignItems(brls::AlignItems::STRETCH);
+        card->setSurfaceRadius(12.0f);
+        card->setSurfaceColors(pal.modalSurface, pal.hairline, pal.cardBorderFocused);
+        card->setFocusBackgroundColor(isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255));
+        card->setSurfaceBorderWidth(1.0f);
+        card->setFocusable(true);
+        card->setHideHighlight(true);
+        card->setFocusElevation(true, 0.0f, 1.0f, 1.2f, nvgRGBA(0, 0, 0, 0));
+
+        auto* headLbl = new brls::Label();
+        headLbl->setText(cardTitle);
+        headLbl->setFontSize(14.0f);
+        headLbl->setTextColor(pal.accentText);
+        headLbl->setMarginBottom(4.0f);
+        card->addView(headLbl);
+
+        auto* bodyLbl = new brls::Label();
+        bodyLbl->setText(bodyText);
+        bodyLbl->setFontSize(fontSize);
+        bodyLbl->setSingleLine(false);
+        bodyLbl->setTextColor(bodyColor);
+        card->addView(bodyLbl);
+
+        content->addView(card);
+    };
+
+    addInfoCard("错误信息", msg, 14.5f, pal.inkSecondary, false);
+    addInfoCard("可能原因", advice.cause, 14.5f, pal.inkSecondary, false);
+    addInfoCard("解决方法", advice.solution, 14.5f, pal.inkPrimary, true);
+
+    scroll->setContentView(content);
+    panel->addView(scroll);
 
     LevelUpStreamView* self = this;
     std::shared_ptr<std::atomic<bool>> alive = m_alive;
@@ -2645,6 +2782,7 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     };
 
     auto* retryBtn = new ApplePillButton("重试", AppleButtonTone::Primary, pal, 46.0f, 13.0f);
+    retryBtn->setMarginTop(14.0f);
     retryBtn->setMarginBottom(8.0f);
     retryBtn->registerClickAction([self, alive, closeFailureOverlay](brls::View*) {
         closeFailureOverlay([self, alive]() {

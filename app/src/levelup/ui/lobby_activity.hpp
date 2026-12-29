@@ -87,6 +87,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     void applyVideoProfile(int profile);
     void syncVideoProfileAsync();
     void openControlsGuideModal();
+    void openFaqModal();
     void checkForUpdatesAsync(bool userInitiated);
     void openUpdateModal(const updater::UpdateManifest& manifest);
     void openGizletUpdateModal(const updater::UpdateManifest& manifest);
