@@ -46,6 +46,8 @@ struct SessionLaunchConfig {
     input::GyroMode gyroMode = input::GyroMode::Off;
     input::GyroTarget gyroTarget = input::GyroTarget::RightStick;
     int gyroSensitivityPercent = 100;
+    int gyroAntiDeadzonePercent = 40;
+    bool gyroInvertX = false;
     bool gyroInvertY = false;
     bool dualPadAuto = true;
 };
@@ -79,6 +81,7 @@ struct SessionStatsSnapshot {
     int maxVpadNum = 0;
     video::PipelineStatsSnapshot video{};
     net::RtcStatsSnapshot rtc{};
+    input::InputPerfSnapshot inputPerf{};
     uint64_t audioDecoded = 0;
     uint64_t audioDropped = 0;
     uint64_t audioConcealed = 0;
@@ -121,6 +124,8 @@ class SessionOrchestrator {
     void setGyroMode(input::GyroMode mode);
     void setGyroTarget(input::GyroTarget target);
     void setGyroSensitivityPercent(int percent);
+    void setGyroAntiDeadzonePercent(int percent);
+    void setGyroInvertX(bool invert);
     void setGyroInvertY(bool invert);
     void setDualPadAuto(bool enabled);
     void setOverlayButtonRects(bool visible, input::TouchHitRect leftBtn, input::TouchHitRect rightBtn);

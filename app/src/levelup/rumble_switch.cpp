@@ -533,10 +533,6 @@ std::atomic<int> g_sessionOverlayOpen{0};
 
 } // namespace
 
-void setSessionRumbleActive(bool active) {
-    g_sessionRumbleActive.store(active ? 1 : 0);
-}
-
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 namespace {
 
@@ -572,8 +568,8 @@ UiHapticScheduler g_uiHaptic;
 
 constexpr int kStartupBurstMs = 3000;
 constexpr int kStyleChangeBurstMs = 1000;
-constexpr int kBurstIntervalMs = 16;  // ~60Hz
-constexpr int kSteadyIntervalMs = 250; // 4Hz
+constexpr int kBurstIntervalMs = 16;   // ~60Hz
+constexpr int kSteadyIntervalMs = 1000; // 1Hz steady-state guard
 
 u32 resolveWirelessUiStyleTag(u32 styleSet) {
     if (styleSet & HidNpadStyleTag_NpadFullKey) {
@@ -637,11 +633,13 @@ void sendToActiveUiControllers(const HidVibrationValue& val) {
 void idleGuardTick(int64_t nowMs) {
     auto& st = g_guardState;
 
+    bool fpChanged = false;
     const u32 fp = npadStyleFingerprint();
     if (!st.fingerprintKnown || fp != st.fingerprint) {
         const bool reinit = st.fingerprintKnown;
         st.fingerprintKnown = true;
         st.fingerprint = fp;
+        fpChanged = true;
         if (reinit) {
             // style 变化 = Horizon 重新枚举了震动设备，句柄要重新激活（borealis 的
             // clearVibration 也正是在这些时刻误写 amp=320 的）。
@@ -655,7 +653,10 @@ void idleGuardTick(int64_t nowMs) {
         st.nextReadbackMs = nowMs + 200;
     }
 
-    const int ok = sweepZeros(st.slots, kSweepSlotCount);
+    int ok = 0;
+    if (fpChanged || nowMs < st.burstUntilMs) {
+        ok = sweepZeros(st.slots, kSweepSlotCount);
+    }
 
     // 闭环回读：设备还在被驱动就说明有别的代码（borealis clearVibration / 上一局的残留幅值）
     // 又写了非零值 —— 立刻再补一轮零，并把现场打进日志。
@@ -663,7 +664,7 @@ void idleGuardTick(int64_t nowMs) {
         st.nextReadbackMs = nowMs + 1000;
         const int noisy = logNonZeroActualValues(st.slots, kSweepSlotCount, "guard-readback");
         if (noisy > 0) {
-            sweepZeros(st.slots, kSweepSlotCount);
+            ok = sweepZeros(st.slots, kSweepSlotCount);
             logWarn("[Rumble] guard found " + std::to_string(noisy) +
                     " driven device(s); re-zeroed (sent=" + std::to_string(ok) + "/" +
                     std::to_string(kSweepSlotCount) + ")");
@@ -708,11 +709,17 @@ void idleGuardLoop() {
                 waitMs = (wallMs < g_guardState.burstUntilMs) ? kBurstIntervalMs : kSteadyIntervalMs;
             }
         } else {
-            // 串流游戏中（无暂停浮层）：释放硬件给 RumbleSwitch，不往控制器写零。
+            // 串流游戏中（无暂停浮层）：释放硬件给 RumbleSwitch，不往控制器写零；阻塞等待实现 0Hz 唤醒。
             if (g_uiHaptic.isDriving()) {
                 g_uiHaptic.reset();
             }
             g_guardState.fingerprintKnown = false; // 会话结束后重新建一遍句柄
+            g_guardCv.wait(lock, []() {
+                return g_guardStop ||
+                       (g_sessionRumbleActive.load() == 0) ||
+                       (g_sessionOverlayOpen.load() != 0);
+            });
+            continue;
         }
         g_guardCv.wait_for(lock, std::chrono::milliseconds(waitMs));
     }
@@ -720,6 +727,16 @@ void idleGuardLoop() {
 
 } // namespace
 #endif
+
+void setSessionRumbleActive(bool active) {
+    g_sessionRumbleActive.store(active ? 1 : 0);
+#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+    {
+        std::lock_guard lock(g_guardMu);
+        g_guardCv.notify_all();
+    }
+#endif
+}
 
 void setSessionOverlayOpen(bool open) {
     const int next = open ? 1 : 0;
@@ -839,8 +856,11 @@ void RumbleSwitch::start() {
 }
 
 void RumbleSwitch::stop() {
-    m_running.store(false);
-    m_overlayPaused.store(false);
+    {
+        std::lock_guard lock(m_mu);
+        m_running.store(false);
+        m_overlayPaused.store(false);
+    }
     // 会话结束：先关闭浮层态并恢复空闲看门狗（borealis 的 clearVibration 会在 style 变化时误发满幅）。
     setSessionOverlayOpen(false);
     setSessionRumbleActive(false);
@@ -903,7 +923,12 @@ void RumbleSwitch::setOverlayPaused(bool paused) {
         setSessionOverlayOpen(true);
     } else {
         setSessionOverlayOpen(false);
-        if (m_overlayPaused.exchange(false)) {
+        bool wasPaused = false;
+        {
+            std::lock_guard lock(m_mu);
+            wasPaused = m_overlayPaused.exchange(false);
+        }
+        if (wasPaused) {
             m_cv.notify_all();
         }
     }
@@ -948,8 +973,9 @@ void RumbleSwitch::workerLoop() {
         if (overlayPaused) {
             wasOverlayPaused = true;
             std::unique_lock lock(m_mu);
-            if (!m_running.load()) break;
-            m_cv.wait_for(lock, std::chrono::milliseconds(50));
+            m_cv.wait(lock, [this]() {
+                return !m_running.load() || !m_overlayPaused.load();
+            });
             continue;
         }
         if (wasOverlayPaused) {
@@ -993,9 +1019,10 @@ void RumbleSwitch::workerLoop() {
                 m_lastLowSent[i] = low[i];
                 m_lastHighSent[i] = high[i];
                 m_lastResendMs[i] = nowAfterTick;
-            } else if (m_lastResendMs[i] > 0 &&
+            } else if ((m_lastLowSent[i] > 0.0f || m_lastHighSent[i] > 0.0f) &&
+                       m_lastResendMs[i] > 0 &&
                        nowAfterTick - m_lastResendMs[i] >= 250) {
-                // 每 250ms 重放一次最近写入的幅值。
+                // 仅在非零震动持续输出时每 250ms 重放保活；幅值为 0 时不再重复下发。
                 applyHardwareVibration(i, m_lastLowSent[i], m_lastHighSent[i]);
                 m_lastResendMs[i] = nowAfterTick;
             }

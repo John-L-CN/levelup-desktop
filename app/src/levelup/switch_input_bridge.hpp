@@ -78,6 +78,8 @@ enum class GyroMode : uint8_t {
 enum class GyroTarget : uint8_t {
     RightStick = 0,
     RelativeMouse = 1,
+    LeftStick = 2,
+    FlightStick = 3, // Roll+Pitch -> LeftStick, Yaw left/right -> LB/RB
 };
 
 struct GyroSample {
@@ -92,20 +94,77 @@ struct GyroSample {
 struct GyroAimOutput {
     int32_t stickDx = 0;
     int32_t stickDy = 0;
+    float stickNormX = 0.0f; // pre-anti-deadzone normalized stick vector [-1, 1]
+    float stickNormY = 0.0f;
     int16_t mouseDx = 0;
     int16_t mouseDy = 0;
+    bool rudderLeft = false;  // FlightStick yaw left -> LB
+    bool rudderRight = false; // FlightStick yaw right -> RB
 };
 
-/// Compute gyro aim delta for right stick or relative mouse from Switch six-axis sample.
+/// Official 2.0.3 / DS4Windows-style One-Euro adaptive gyro smoother with reversal reset.
+class GyroSmoothing {
+  public:
+    static constexpr float kMinHz = 8.0f;
+    static constexpr float kDerivativeHz = 4.0f;
+    static constexpr float kBeta = 6.0f;
+
+    void reset();
+    void update(float dtSec, float inputX, float inputY);
+
+    float x() const { return m_x; }
+    float y() const { return m_y; }
+
+  private:
+    bool m_initialized = false;
+    float m_rawX = 0.0f;
+    float m_rawY = 0.0f;
+    float m_derivativeX = 0.0f;
+    float m_derivativeY = 0.0f;
+    float m_x = 0.0f;
+    float m_y = 0.0f;
+};
+
+/// Official 2.0.3 / DS4Windows-style circular anti-deadzone right-stick + gyro mixer.
+class RightStickMixer {
+  public:
+    static constexpr float kHalfAxisStep = 1.5259255e-5f; // 0.5 / 32767
+
+    void mix(float stickX, float stickY, float gyroX, float gyroY, int antiDeadzonePercent);
+
+    float x() const { return m_x; }
+    float y() const { return m_y; }
+
+  private:
+    float m_x = 0.0f;
+    float m_y = 0.0f;
+};
+
+/// Convert normalized [-1, 1] axis to int16_t matching GameControllerInput.toAxis().
+int16_t normalizedAxisToInt16(float value);
+
+/// Mix physical right stick (int16) with normalized gyro vector [-1, 1] and circular anti-deadzone.
+void mixRightStickWithGyro(int16_t stickRx,
+                           int16_t stickRy,
+                           float gyroX,
+                           float gyroY,
+                           int antiDeadzonePercent,
+                           int16_t& outRx,
+                           int16_t& outRy);
+
+/// Compute gyro aim delta for stick, relative mouse, or flight mode from Switch six-axis sample.
 GyroAimOutput computeGyroAim(const GyroSample& sample,
                              GyroTarget target,
                              int sensitivityPercent,
                              bool invertY,
                              float dtSec,
                              float& mouseAccumX,
-                             float& mouseAccumY);
+                             float& mouseAccumY,
+                             int antiDeadzonePercent = 40,
+                             bool invertX = false);
 
-/// Stateful TotK-style World/Player Space gyro processor with gravity LPF and stationary bias tracking.
+/// Stateful TotK-style World/Player Space gyro processor with gravity LPF,
+/// stationary bias tracking, and official 2.0.3 DS4Windows-style stick smoothing.
 class GyroAimProcessor {
   public:
     void resetAim();
@@ -116,7 +175,9 @@ class GyroAimProcessor {
                                 GyroTarget target,
                                 int sensitivityPercent,
                                 bool invertY,
-                                float dtSec);
+                                float dtSec,
+                                int antiDeadzonePercent = 40,
+                                bool invertX = false);
 
     void debugState(float& upX,
                     float& upY,
@@ -148,9 +209,15 @@ class GyroAimProcessor {
     float m_mouseAccumX = 0.0f;
     float m_mouseAccumY = 0.0f;
 
-    // Adaptive velocity low-pass filter state.
+    // Adaptive velocity low-pass filter state (RelativeMouse mode).
     float m_filtYawRight = 0.0f;
     float m_filtPitchUp = 0.0f;
+
+    // Official 2.0.3 One-Euro smoother (stick modes).
+    GyroSmoothing m_stickSmoothing;
+
+    // FlightStick rudder hysteresis state (-1 = LB, 0 = neutral, +1 = RB).
+    int8_t m_rudderDir = 0;
 
     // Latest filtered angular rates for diagnostics.
     float m_lastYawRight = 0.0f;
@@ -229,9 +296,20 @@ class TouchMouseProcessor {
     int64_t m_downTimeMs = 0;
 };
 
+struct InputPerfSnapshot {
+    uint32_t pollIntervalUs = 0;
+    uint32_t inputToSendUs = 0;
+    uint32_t maxPollGapUs = 0;
+    uint64_t packetsSent = 0;
+#ifdef LEVELUP_RX_PROFILE
+    uint32_t padRoute = 0, padChanges = 0, padPressed = 0;
+#endif
+};
+
 class SwitchInputBridge {
   public:
     using SendPacketFn = std::function<bool(const std::vector<uint8_t>& pkt)>;
+    using SendBytesFn = std::function<bool(const uint8_t* data, size_t len)>;
     using OverlayComboFn = std::function<void()>;
     using Player2PresenceFn = std::function<void(bool connected)>;
     using RoutingChangedFn = std::function<void(const DualPadRouting& routing)>;
@@ -243,6 +321,7 @@ class SwitchInputBridge {
     SwitchInputBridge& operator=(const SwitchInputBridge&) = delete;
 
     void setSendCallback(SendPacketFn fn);
+    void setSendBytesCallback(SendBytesFn fn);
     void setOverlayComboCallback(OverlayComboFn fn);
     void setPlayer2PresenceCallback(Player2PresenceFn fn);
     void setRoutingChangedCallback(RoutingChangedFn fn);
@@ -251,6 +330,7 @@ class SwitchInputBridge {
     void stop();
 
     void setPaused(bool paused);
+    void setBackgroundPowerSave(bool enabled);
     void setVPadId(uint16_t vpadId);
     void setPlayerVPadId(size_t playerIndex, uint16_t vpadId);
     void setDualPadAuto(bool enabled);
@@ -260,6 +340,8 @@ class SwitchInputBridge {
     void setGyroMode(GyroMode mode);
     void setGyroTarget(GyroTarget target);
     void setGyroSensitivityPercent(int percent);
+    void setGyroAntiDeadzonePercent(int percent);
+    void setGyroInvertX(bool invert);
     void setGyroInvertY(bool invert);
     void setOverlayButtonRects(bool visible, TouchHitRect leftBtn, TouchHitRect rightBtn);
     void processExternalTouches(const TouchPoint* touches,
@@ -281,18 +363,21 @@ class SwitchInputBridge {
     bool swapAbXy() const { return m_swapAbXy.load(); }
     TouchMouseMode touchMouseMode() const { return m_touchMouseMode.load(); }
     uint32_t nextSeq() { return m_seq.fetch_add(1) + 1; }
+    InputPerfSnapshot perfStats() const;
 
   private:
     void workerLoop();
 
     mutable std::mutex m_cbMu;
     SendPacketFn m_sendFn;
+    SendBytesFn m_sendBytesFn;
     OverlayComboFn m_overlayCb;
     Player2PresenceFn m_p2PresenceCb;
     RoutingChangedFn m_routingCb;
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_paused{false};
+    std::atomic<bool> m_bgPowerSave{false};
     std::atomic<uint16_t> m_vpadId{1};  // P1 controller (default 1 until assigned)
     std::atomic<uint16_t> m_vpadId2{0}; // P2 controller (0 until 2nd vPad is allocated)
     std::atomic<bool> m_p2Connected{false};
@@ -303,10 +388,20 @@ class SwitchInputBridge {
     std::atomic<GyroMode> m_gyroMode{GyroMode::Off};
     std::atomic<GyroTarget> m_gyroTarget{GyroTarget::RightStick};
     std::atomic<int> m_gyroSensitivityPercent{100};
+    std::atomic<int> m_gyroAntiDeadzonePercent{40};
+    std::atomic<bool> m_gyroInvertX{false};
     std::atomic<bool> m_gyroInvertY{false};
     std::atomic<uint32_t> m_seq{0};
+    std::atomic<uint32_t> m_pollIntervalUs{0};
+    std::atomic<uint32_t> m_inputToSendUs{0};
+    std::atomic<uint32_t> m_maxPollGapUs{0};
+    std::atomic<uint64_t> m_packetsSent{0};
+#ifdef LEVELUP_RX_PROFILE
+    std::atomic<uint32_t> m_padRoute{0}, m_padChanges{0}, m_padPressed{0};
+#endif
 
     std::mutex m_overlayRectMu;
+    std::atomic<bool> m_overlayRectDirty{true};
     bool m_overlayButtonsVisible = false;
     TouchHitRect m_overlayLeftBtn{};
     TouchHitRect m_overlayRightBtn{};

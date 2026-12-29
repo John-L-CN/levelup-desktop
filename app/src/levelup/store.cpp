@@ -547,7 +547,9 @@ int normalizeGyroMode(int mode) {
 }
 
 int normalizeGyroTarget(int target) {
-    if (target == AppConfig::kGyroTargetMouse) {
+    if (target == AppConfig::kGyroTargetMouse ||
+        target == AppConfig::kGyroTargetLeftStick ||
+        target == AppConfig::kGyroTargetFlight) {
         return target;
     }
     return AppConfig::kGyroTargetStick;
@@ -555,6 +557,10 @@ int normalizeGyroTarget(int target) {
 
 int normalizeGyroSensitivity(int percent) {
     return std::clamp(percent, 25, 300);
+}
+
+int normalizeGyroAntiDeadzone(int percent) {
+    return std::clamp(percent, 0, AppConfig::kGyroAntiDeadzoneMax);
 }
 
 int normalizeUiScalePercent(int percent) {
@@ -743,6 +749,7 @@ std::string Store::defaultLibraryPath() {
 #endif
 }
 
+
 Store::Store(std::string rootDir, std::string romfsLibraryPath)
     : m_rootDir(std::move(rootDir)),
       m_romfsLibraryPath(std::move(romfsLibraryPath)) {
@@ -882,6 +889,7 @@ AppConfig Store::loadConfig() const {
                     cfg.abxyLayoutMode = AppConfig::kAbxySwitch;
                 }
                 cfg.showStatsHud = j.value("showStatsHud", false);
+                cfg.lowLatencyMode = j.value("lowLatencyMode", true);
                 cfg.audioVolume = std::clamp(j.value("audioVolume", 100), 0, 100);
                 int tmMode = AppConfig::kTouchMouseClick;
                 if (j.contains("touchMouseMode") && j["touchMouseMode"].is_number_integer()) {
@@ -891,6 +899,9 @@ AppConfig Store::loadConfig() const {
                 cfg.gyroMode = normalizeGyroMode(j.value("gyroMode", AppConfig::kGyroOff));
                 cfg.gyroTarget = normalizeGyroTarget(j.value("gyroTarget", AppConfig::kGyroTargetStick));
                 cfg.gyroSensitivity = normalizeGyroSensitivity(j.value("gyroSensitivity", 100));
+                cfg.gyroAntiDeadzone = normalizeGyroAntiDeadzone(
+                    j.value("gyroAntiDeadzone", AppConfig::kGyroAntiDeadzoneDefault));
+                cfg.gyroInvertX = j.value("gyroInvertX", false);
                 cfg.gyroInvertY = j.value("gyroInvertY", false);
                 cfg.dualPadAuto = j.value("dualPadAuto", true);
                 cfg.autoCheckUpdate = j.value("autoCheckUpdate", true);
@@ -936,11 +947,14 @@ bool Store::saveConfig(const AppConfig& cfg) const {
         {"abxyLayoutMode", normalizeAbxyLayoutMode(cfg.abxyLayoutMode)},
         {"swapAbXy", isGameXboxAbxy(cfg.abxyLayoutMode)},
         {"showStatsHud", cfg.showStatsHud},
+        {"lowLatencyMode", cfg.lowLatencyMode},
         {"audioVolume", std::clamp(cfg.audioVolume, 0, 100)},
         {"touchMouseMode", normalizeTouchMouseMode(cfg.touchMouseMode)},
         {"gyroMode", normalizeGyroMode(cfg.gyroMode)},
         {"gyroTarget", normalizeGyroTarget(cfg.gyroTarget)},
         {"gyroSensitivity", normalizeGyroSensitivity(cfg.gyroSensitivity)},
+        {"gyroAntiDeadzone", normalizeGyroAntiDeadzone(cfg.gyroAntiDeadzone)},
+        {"gyroInvertX", cfg.gyroInvertX},
         {"gyroInvertY", cfg.gyroInvertY},
         {"dualPadAuto", cfg.dualPadAuto},
         {"autoCheckUpdate", cfg.autoCheckUpdate},

@@ -62,9 +62,14 @@ struct AppConfig {
     static constexpr int kGyroOff = 0;
     static constexpr int kGyroOnZL = 1;
     static constexpr int kGyroAlways = 2;
-    /// 陀螺仪输出目标：0=叠加到右摇杆，1=相对鼠标移动。
+    /// 陀螺仪输出目标：0=叠加到右摇杆，1=相对鼠标移动，2=叠加到左摇杆，3=飞行模式（翻转/俯仰->左摇杆，偏航->LB/RB）。
     static constexpr int kGyroTargetStick = 0;
     static constexpr int kGyroTargetMouse = 1;
+    static constexpr int kGyroTargetLeftStick = 2;
+    static constexpr int kGyroTargetFlight = 3;
+    /// 陀螺仪去死区百分比（参考官方 2.0.3 / DS4Windows，0..50，默认 40）。
+    static constexpr int kGyroAntiDeadzoneDefault = 40;
+    static constexpr int kGyroAntiDeadzoneMax = 50;
 
     std::string deviceId;
     api::Credentials cred;
@@ -87,6 +92,8 @@ struct AppConfig {
     int gyroMode = kGyroOff;
     int gyroTarget = kGyroTargetStick;
     int gyroSensitivity = 100;   // 25..300 (%)
+    int gyroAntiDeadzone = kGyroAntiDeadzoneDefault; // 0..50 (%)
+    bool gyroInvertX = false;
     bool gyroInvertY = false;
     bool dualPadAuto = true;       // true=自动双手柄(双无线或掌机+外接自动分1P/2P), false=单人(全合并为1P)
     bool autoCheckUpdate = true;
@@ -111,7 +118,7 @@ int normalizeAbxyLayoutMode(int mode);
 /// 归一化陀螺仪辅助瞄准模式（0=关闭 / 1=按住ZL激活 / 2=常开，其余值回落为 0）。
 int normalizeGyroMode(int mode);
 
-/// 归一化陀螺仪输出目标（0=右摇杆 / 1=相对鼠标，其余值回落为 0）。
+/// 归一化陀螺仪输出目标（0=右摇杆 / 1=相对鼠标 / 2=左摇杆 / 3=飞行模式，其余值回落为 0）。
 int normalizeGyroTarget(int target);
 
 /// 归一化陀螺仪灵敏度百分比（限制在 25..300）。
@@ -119,6 +126,8 @@ int normalizeGyroSensitivity(int percent);
 
 /// 归一化 UI 缩放百分比（0=自动，非零限制在 75..200）。
 int normalizeUiScalePercent(int percent);
+/// 归一化陀螺仪去死区百分比（限制在 0..50）。
+int normalizeGyroAntiDeadzone(int percent);
 
 inline bool isGameXboxAbxy(int mode) {
     return normalizeAbxyLayoutMode(mode) != AppConfig::kAbxySwitch;
@@ -228,3 +237,4 @@ class Store {
 };
 
 } // namespace levelup
+

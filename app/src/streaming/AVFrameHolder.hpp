@@ -1,9 +1,12 @@
 #pragma once
 
 #include "Singleton.hpp"
+#include "av_pacing.hpp"
 #include <chrono>
 #include <functional>
+#ifndef LEVELUP_ENABLE_WEBRTC
 #include "Settings.hpp"
+#endif
 #include <mutex>
 #include <queue>
 
@@ -23,11 +26,14 @@ public:
     void recycleWriteFrame(AVFrame*& frame);
     void configure(size_t queueLimit, int streamFps, bool transferOwnershipEnabled, size_t capacityLimit = 0);
     void setLowLatencyMode(bool enabled);
+    [[nodiscard]] const char* pacingModeName() const;
     static size_t capacityFor(size_t configuredQueueSize);
 
     [[nodiscard]] size_t size() const;
     [[nodiscard]] size_t targetDepth() const;
     [[nodiscard]] size_t capacity() const;
+    [[nodiscard]] uint32_t getRenderQueueWaitUs() const;
+    [[nodiscard]] bool isLowLatencyMode() const;
     [[nodiscard]] size_t getFakeFrameUsage() const;
     [[nodiscard]] size_t getFramesDropStat() const;
     [[nodiscard]] size_t getEmptyQueueStat() const;
@@ -39,7 +45,6 @@ public:
     [[nodiscard]] size_t getLocalClockPacedFrameStat() const;
     [[nodiscard]] size_t getPlayoutResyncStat() const;
     [[nodiscard]] double getEstimatedSourceFps() const;
-    [[nodiscard]] uint64_t getRenderQueueWaitEmaUs() const;
 
     void cleanup();
 
@@ -50,6 +55,7 @@ private:
     void recordArrivalLocked(std::chrono::steady_clock::time_point now);
     void resetArrivalRateEstimatorLocked();
     void trimToPlayoutWindowLocked();
+    size_t llKeepFramesLocked() const;
     size_t limit = 0;
     std::queue<AVFrame*> queue;
     std::queue<std::chrono::steady_clock::time_point> enqueueTimes;
@@ -57,8 +63,11 @@ private:
     AVFrame* bufferFrame = nullptr;
     bool transferOwnership = false;
     bool lowLatencyLatestWins = false;
+    levelup::av::LlMode llPacingMode = levelup::av::LlMode::Legacy;
     size_t targetBufferedFrames = 0;
     size_t consecutiveBacklogPops = 0;
+    levelup::av::LlReservePolicy reservePolicy;
+    levelup::av::EagerDropPolicy eagerPolicy;
     uint64_t renderQueueWaitEmaUs = 0;
     int streamFps = 0;
     std::chrono::nanoseconds adaptiveFrameInterval{0};
@@ -114,14 +123,23 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
         m_frame_queue.recycleWriteFrame(frame);
     }
 
+#ifdef LEVELUP_ENABLE_WEBRTC
     void prepare(int streamFps,
                  bool transferOwnership = false,
                  size_t capacityLimit = 0,
-                 bool lowLatencyLatestWins = false)
+                 bool lowLatencyLatestWins = false,
+                 size_t queueSize = 1)
     {
-        m_frame_queue.configure(Settings::instance().frames_queue_size(), streamFps, transferOwnership, capacityLimit);
+        m_frame_queue.configure(queueSize, streamFps, transferOwnership, capacityLimit);
         m_frame_queue.setLowLatencyMode(lowLatencyLatestWins);
     }
+#else
+    void prepare(int streamFps, bool transferOwnership = false, size_t capacityLimit = 0, bool lowLatencyLatestWins = false, size_t queueSize = 0)
+    {
+        m_frame_queue.configure(queueSize > 0 ? queueSize : Settings::instance().frames_queue_size(), streamFps, transferOwnership, capacityLimit);
+        m_frame_queue.setLowLatencyMode(lowLatencyLatestWins);
+    }
+#endif
 
     void setLowLatencyMode(bool enabled) {
         m_frame_queue.setLowLatencyMode(enabled);
@@ -130,6 +148,10 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     void cleanup() {
         m_frame_queue.cleanup();
     }
+
+    [[nodiscard]] uint32_t getRenderQueueWaitUs() const { return m_frame_queue.getRenderQueueWaitUs(); }
+    [[nodiscard]] bool isLowLatencyMode() const { return m_frame_queue.isLowLatencyMode(); }
+    [[nodiscard]] const char* pacingModeName() const { return m_frame_queue.pacingModeName(); }
 
     [[nodiscard]] size_t getFakeFrameStat() const { return m_frame_queue.getFakeFrameUsage(); }
     [[nodiscard]] size_t getFrameDropStat() const { return m_frame_queue.getFramesDropStat(); }
@@ -145,7 +167,6 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getFrameQueueLocalClockPacedFrameStat() const { return m_frame_queue.getLocalClockPacedFrameStat(); }
     [[nodiscard]] size_t getFrameQueuePlayoutResyncStat() const { return m_frame_queue.getPlayoutResyncStat(); }
     [[nodiscard]] double getFrameQueueEstimatedSourceFps() const { return m_frame_queue.getEstimatedSourceFps(); }
-    [[nodiscard]] uint64_t getRenderQueueWaitEmaUs() const { return m_frame_queue.getRenderQueueWaitEmaUs(); }
 
   private:
     AVFrameQueue m_frame_queue;

@@ -133,34 +133,55 @@ int main() {
         assert(jb.take(0, out) == JitterBuffer::Take::Packet && out[0] == 7);
     }
 
-    // 9. Optional playout delay holds packets after arrival for jitter smoothing
+    // 9. nextActionDelayMs covers empty, ready, waiting-for-gap, and PLC-ready states
     {
         JitterBuffer jb;
-        pushTag(jb, 700, 7, 100);
+        jb.setGapWaitMs(18);
+        // Empty / uninitialized -> -1
+        assert(jb.nextActionDelayMs(100) == -1);
+
+        // Ready to play (lead == 0) -> 0
+        pushTag(jb, 700, 1, 100);
+        assert(jb.nextActionDelayMs(100) == 0);
+
         std::vector<uint8_t> out;
-        assert(jb.take(129, out, 30) == JitterBuffer::Take::None);
-        assert(jb.take(130, out, 30) == JitterBuffer::Take::Packet && out[0] == 7);
-        assert(jb.dropped() == 0 && jb.concealed() == 0);
+        assert(jb.take(100, out) == JitterBuffer::Take::Packet && out[0] == 1);
+        assert(jb.nextActionDelayMs(100) == -1);
+
+        // Out-of-order gap (expect 701, got 702 at t=100) -> waiting remaining time
+        pushTag(jb, 702, 3, 100);
+        assert(jb.nextActionDelayMs(100) == 18);
+        assert(jb.nextActionDelayMs(107) == 11);
+
+        // Timeout reached/exceeded -> 0 (ready to trigger PLC)
+        assert(jb.nextActionDelayMs(118) == 0);
+        assert(jb.nextActionDelayMs(125) == 0);
+        assert(jb.take(118, out) == JitterBuffer::Take::Conceal);
+        assert(jb.nextActionDelayMs(118) == 0);
+        assert(jb.take(118, out) == JitterBuffer::Take::Packet && out[0] == 3);
+        assert(jb.nextActionDelayMs(118) == -1);
+
+        // Huge gap (lead > maxGap) -> 0 (immediate resync)
+        pushTag(jb, 800, 9, 200);
+        assert(jb.nextActionDelayMs(200) == 0);
     }
 
-    // 10. nextWaitMs reports exact wait budget so feeder never busy-spins
+    // 8. Fixed-pool JitterBuffer reuses caller buffer without reallocation
     {
         JitterBuffer jb;
-        jb.setGapWaitMs(28);
-        assert(jb.nextWaitMs(100) == -1); // empty
-
-        pushTag(jb, 800, 1, 100);
-        assert(jb.nextWaitMs(100, 0) == 0);   // in-order ready immediately
-        assert(jb.nextWaitMs(110, 30) == 20); // releaseDelayMs still has 20ms left
         std::vector<uint8_t> out;
-        assert(jb.take(100, out) == JitterBuffer::Take::Packet);
-
-        // Missing 801, received 802 at t=200 -> wait remainder of gapWaitMs=28
-        pushTag(jb, 802, 3, 200);
-        assert(jb.take(205, out) == JitterBuffer::Take::None);
-        assert(jb.nextWaitMs(205) == 23);
-        assert(jb.nextWaitMs(228) == 0);
-        assert(jb.take(228, out) == JitterBuffer::Take::Conceal);
+        out.reserve(JitterBuffer::kMaxSlotBytes);
+        const uint8_t* const origPtr = out.data();
+        const size_t origCap = out.capacity();
+        for (uint16_t s = 1000; s < 1050; ++s) {
+            uint8_t payload[64];
+            std::memset(payload, static_cast<int>(s & 0xFF), sizeof(payload));
+            assert(jb.push(s, payload, sizeof(payload), static_cast<int64_t>(s) * 10));
+            assert(jb.take(static_cast<int64_t>(s) * 10, out) == JitterBuffer::Take::Packet);
+            assert(out.size() == sizeof(payload));
+            assert(out[0] == static_cast<uint8_t>(s & 0xFF));
+            assert(out.data() == origPtr && out.capacity() == origCap);
+        }
     }
 
     std::cout << "test_m6_audio_jitter: ALL PASSED\n";
