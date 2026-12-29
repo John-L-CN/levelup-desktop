@@ -30,6 +30,8 @@ class DKVideoRenderer : public IVideoRenderer {
     void updateFrameMapping(AVFrame* frame);
     void updateFrameLayouts();
     void recordStaticCommands(AVFrame* frame);
+    DkCmdList recordDirectDecodeCmdList(int lumaSlot, int chromaSlot);
+    void releaseFrameMappings();
     [[nodiscard]] bool shouldUseUpscaling() const;
 #ifdef SUPPORT_UPSCALING
     [[nodiscard]] bool shouldUseDithering() const;
@@ -103,10 +105,19 @@ class DKVideoRenderer : public IVideoRenderer {
         dk::Image chroma;
         dk::ImageDescriptor lumaDesc;
         dk::ImageDescriptor chromaDesc;
+        int lumaSlot = -1;
+        int chromaSlot = -1;
+        DkCmdList drawCmdList = 0;
     };
 
     std::vector<FrameMapping> frameMappings;
     int currentMappingIndex = -1;
+    bool m_has_cached_transform = false;
+    float m_cached_yuvmat_col0[4] = {};
+    float m_cached_yuvmat_col1[4] = {};
+    float m_cached_yuvmat_col2[4] = {};
+    float m_cached_offset[4] = {};
+    float m_cached_uv_data[4] = {};
 
     int lumaTextureId = -1;
     int chromaTextureId = -1;

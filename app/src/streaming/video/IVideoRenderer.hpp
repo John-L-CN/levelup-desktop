@@ -1,11 +1,32 @@
 #pragma once
 
+#ifdef LEVELUP_ENABLE_WEBRTC
+#include <cstdint>
+#ifndef COLORSPACE_REC_601
+#define COLORSPACE_REC_601 0
+#endif
+#ifndef COLORSPACE_REC_709
+#define COLORSPACE_REC_709 1
+#endif
+#ifndef COLORSPACE_REC_2020
+#define COLORSPACE_REC_2020 2
+#endif
+#ifndef COLOR_RANGE_LIMITED
+#define COLOR_RANGE_LIMITED 0
+#endif
+#ifndef COLOR_RANGE_FULL
+#define COLOR_RANGE_FULL 1
+#endif
+#else
 #include <Limelight.h>
+#endif
 #include <nanovg.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#ifndef LEVELUP_ENABLE_WEBRTC
 #include <libavformat/avformat.h>
+#endif
 }
 
 struct VideoRenderStats {

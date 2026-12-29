@@ -501,6 +501,101 @@ int main() {
                 }
             }
         }
+
+        // 9h. Official 2.0.3 DS4Windows GyroSmoothing + RightStickMixer anti-deadzone
+        {
+            // GyroSmoothing: converges toward input & resets immediately on direction reversal
+            GyroSmoothing sm;
+            sm.update(0.01f, 0.05f, 0.0f);
+            assert(sm.x() > 0.0f && sm.x() <= 0.05f);
+            sm.update(0.01f, -0.05f, 0.0f); // dot < 0 -> reversal reset
+            assert(sm.x() < 0.0f);
+            sm.update(0.01f, 0.0f, 0.0f);
+            assert(sm.x() == 0.0f && sm.y() == 0.0f);
+
+            // RightStickMixer: zero gyro passes physical stick through untouched
+            RightStickMixer mixer;
+            mixer.mix(0.25f, -0.15f, 0.0f, 0.0f, 40);
+            assert(std::fabs(mixer.x() - 0.25f) < 1e-6f);
+            assert(std::fabs(mixer.y() - (-0.15f)) < 1e-6f);
+
+            // RightStickMixer: tiny gyro lifts radially past 40% anti-deadzone floor
+            mixer.mix(0.0f, 0.0f, 0.05f, 0.05f, 40);
+            const float diagMag = std::hypot(mixer.x(), mixer.y());
+            assert(diagMag > 0.40f && diagMag < 0.50f);
+            assert(std::fabs(mixer.x() - mixer.y()) < 1e-5f); // isotropic diagonal
+
+            // RightStickMixer: 0% anti-deadzone leaves gyro unboosted
+            mixer.mix(0.0f, 0.0f, 0.10f, 0.0f, 0);
+            assert(std::fabs(mixer.x() - 0.10f) < 1e-5f);
+
+            // mixRightStickWithGyro int16 wrapper
+            int16_t rx = 0, ry = 0;
+            mixRightStickWithGyro(0, 0, 0.10f, 0.0f, 40, rx, ry);
+            // 0.40 + 0.60 * 0.10 = 0.46 -> ~15073
+            assert(rx >= 15000 && rx <= 15150 && ry == 0);
+        }
+
+        // 9i. LeftStick gyro target uses the same stick pipeline as RightStick
+        {
+            const GyroSample turnRight{0.0f, 0.0f, -0.10f, 0.0f, 0.0f, -1.0f};
+            float ax = 0.0f, ay = 0.0f;
+            const auto rs = computeGyroAim(turnRight, GyroTarget::RightStick, 100, false, 0.008f, ax, ay, 40);
+            const auto ls = computeGyroAim(turnRight, GyroTarget::LeftStick, 100, false, 0.008f, ax, ay, 40);
+            assert(ls.stickDx == rs.stickDx && ls.stickDy == rs.stickDy);
+            assert(ls.stickDx > 0 && ls.mouseDx == 0 && ls.mouseDy == 0);
+
+            GyroAimProcessor procR, procL;
+            const auto pr = procR.processSample(turnRight, true, GyroTarget::RightStick, 100, false, 0.008f, 40);
+            const auto pl = procL.processSample(turnRight, true, GyroTarget::LeftStick, 100, false, 0.008f, 40);
+            assert(pl.stickDx == pr.stickDx && pl.stickDy == pr.stickDy);
+            assert(std::fabs(pl.stickNormX - pr.stickNormX) < 1e-6f);
+            assert(std::fabs(pl.stickNormY - pr.stickNormY) < 1e-6f);
+
+            // invertX flips horizontal output for RightStick / LeftStick / RelativeMouse
+            const auto lsInvX = computeGyroAim(turnRight, GyroTarget::LeftStick, 100, false, 0.008f, ax, ay, 40, true);
+            assert(lsInvX.stickDx == -ls.stickDx && lsInvX.stickDx < 0);
+            float mx1 = 0.0f, my1 = 0.0f, mx2 = 0.0f, my2 = 0.0f;
+            const auto msNorm = computeGyroAim(turnRight, GyroTarget::RelativeMouse, 100, false, 0.016f, mx1, my1, 40, false);
+            const auto msInvX = computeGyroAim(turnRight, GyroTarget::RelativeMouse, 100, false, 0.016f, mx2, my2, 40, true);
+            assert(msNorm.mouseDx > 0 && msInvX.mouseDx == -msNorm.mouseDx);
+        }
+
+        // 9j. FlightStick (Ace Combat) mode: orthogonal Roll+Pitch -> LeftStick, Yaw -> LB/RB
+        {
+            constexpr float invSqrt2 = 0.70710678f;
+            float ax = 0.0f, ay = 0.0f;
+
+            // Handheld 45-deg posture: pure right roll (clockwise around view axis)
+            // Switch native w = (0, +wMag*invSqrt2, -wMag*invSqrt2) -> worldRollRight > 0, worldYawRight == 0
+            const GyroSample rollRightHH{0.0f, 0.12f * invSqrt2, -0.12f * invSqrt2, 0.0f, -invSqrt2, -invSqrt2};
+            const GyroSample rollLeftHH{0.0f, -0.12f * invSqrt2, 0.12f * invSqrt2, 0.0f, -invSqrt2, -invSqrt2};
+            const auto fr = computeGyroAim(rollRightHH, GyroTarget::FlightStick, 100, false, 0.008f, ax, ay, 40, false);
+            const auto fl = computeGyroAim(rollLeftHH, GyroTarget::FlightStick, 100, false, 0.008f, ax, ay, 40, false);
+            const auto frInvX = computeGyroAim(rollRightHH, GyroTarget::FlightStick, 100, false, 0.008f, ax, ay, 40, true);
+            assert(fr.stickDx > 10000 && fl.stickDx == -fr.stickDx);
+            assert(frInvX.stickDx == -fr.stickDx);
+            assert(!fr.rudderLeft && !fr.rudderRight && !fl.rudderLeft && !fl.rudderRight);
+
+            // Pure yaw left/right in 45-deg posture -> triggers LB/RB without rolling LeftStick X
+            const GyroSample yawRightHH{0.0f, -0.12f * invSqrt2, -0.12f * invSqrt2, 0.0f, -invSqrt2, -invSqrt2};
+            const GyroSample yawLeftHH{0.0f, 0.12f * invSqrt2, 0.12f * invSqrt2, 0.0f, -invSqrt2, -invSqrt2};
+            const auto yr = computeGyroAim(yawRightHH, GyroTarget::FlightStick, 100, false, 0.008f, ax, ay, 40, false);
+            const auto yl = computeGyroAim(yawLeftHH, GyroTarget::FlightStick, 100, false, 0.008f, ax, ay, 40, false);
+            assert(yr.rudderRight && !yr.rudderLeft && std::abs(yr.stickDx) == 0);
+            assert(yl.rudderLeft && !yl.rudderRight && std::abs(yl.stickDx) == 0);
+
+            // Hysteresis: stays engaged at 0.04 turns/s (> 0.03 release) and releases below 0.03
+            GyroAimProcessor fproc;
+            const GyroSample yawRightHold{0.0f, -0.04f * invSqrt2, -0.04f * invSqrt2, 0.0f, -invSqrt2, -invSqrt2};
+            const GyroSample yawZero{0.0f, 0.0f, 0.0f, 0.0f, -invSqrt2, -invSqrt2};
+            const auto f1 = fproc.processSample(yawRightHH, true, GyroTarget::FlightStick, 100, false, 0.008f, 40, false);
+            const auto f2 = fproc.processSample(yawRightHold, true, GyroTarget::FlightStick, 100, false, 0.008f, 40, false);
+            const auto f3 = fproc.processSample(yawZero, true, GyroTarget::FlightStick, 100, false, 0.008f, 40, false);
+            assert(f1.rudderRight && !f1.rudderLeft);
+            assert(f2.rudderRight && !f2.rudderLeft);
+            assert(!f3.rudderRight && !f3.rudderLeft);
+        }
     }
 
     // 10. Dual-gamepad packet activeControllerCount/vpadId & Switch multi-slot routing
@@ -671,6 +766,74 @@ int main() {
         proc.process(&center, 1, 2510, sendFn, seqFn);
         proc.process(nullptr, 0, 2540, sendFn, seqFn);
         assert(sent.empty());
+    }
+
+    // 13. Zero-alloc fillGamepadPacket matches buildGamepadPacket byte-for-byte
+    {
+        GamepadState st;
+        st.buttons = kPadA | kPadX | kPadLB | kPadDPadRight;
+        st.leftTrigger = 173;
+        st.rightTrigger = 255;
+        st.lx = -32768;
+        st.ly = 12345;
+        st.rx = 32767;
+        st.ry = -1024;
+
+        uint8_t raw[kGamepadPacketBytes]{};
+        fillGamepadPacket(raw, 0x12345678U, 0x0102030405060708ULL, 2, st, 2);
+        const auto vec = buildGamepadPacket(0x12345678U, 0x0102030405060708ULL, 2, st, 2);
+        assert(vec.size() == kGamepadPacketBytes);
+        assert(std::memcmp(raw, vec.data(), kGamepadPacketBytes) == 0);
+    }
+
+    // 13. SwitchInputBridge::start() must preserve pre-assigned vPad IDs (9012 regression:
+    //     pre-allocated P1 vPad id=4 was reset to 1 by start(), so id!=1 games ignored input)
+    {
+        std::vector<std::vector<uint8_t>> sent;
+        SwitchInputBridge bridge;
+        assert(bridge.vpadId() == 1);
+        assert(bridge.playerVPadId(1) == 0);
+
+        bridge.setPlayerVPadId(0, 4);
+        bridge.setPlayerVPadId(1, 5);
+        assert(bridge.vpadId() == 4);
+        assert(bridge.playerVPadId(1) == 5);
+
+        bridge.setSendCallback([&](const std::vector<uint8_t>& pkt) {
+            sent.push_back(pkt);
+            return true;
+        });
+
+        bridge.start();
+        assert(bridge.vpadId() == 4);
+        assert(bridge.playerVPadId(1) == 5);
+        bridge.stop();
+
+        bool sawP1Vpad4 = false;
+        bool sawP2Vpad5 = false;
+        for (const auto& pkt : sent) {
+            if (pkt.size() != 54) continue;
+            const uint16_t vpad = readU16LE(pkt.data() + 20);
+            const uint16_t count = readU16LE(pkt.data() + 18);
+
+            if (vpad == 4 && count == 1) sawP1Vpad4 = true;
+            if (vpad == 5 && count == 1) sawP2Vpad5 = true;
+        }
+        assert(sawP1Vpad4);
+        assert(sawP2Vpad5);
+    }
+
+    // Exercise the controller stack buffer with unequal count and ID.
+    for (uint16_t id : {1, 3, 4}) {
+        for (uint16_t count : {1, 2}) {
+            uint8_t bytes[kGamepadPacketBytes]{};
+            GamepadState pad{};
+            pad.buttons = kPadA;
+            fillGamepadPacket(bytes, 4, 8, id, pad, count);
+            const uint8_t expected[] = {26, 0, uint8_t(count), 0, uint8_t(id), 0, 20, 0};
+            assert(std::memcmp(bytes + 16, expected, sizeof(expected)) == 0);
+            assert(readU16LE(bytes + 24) == kPadA);
+        }
     }
 
     std::cout << "test_m4_input_rumble: ALL PASSED\n";

@@ -13,6 +13,9 @@
 using namespace brls::literals;
 
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
+#ifdef LEVELUP_ENABLE_WEBRTC
+#include "levelup/runtime_paths.hpp"
+#else
 #include <Settings.hpp>
 
 #include "BoxArtManager.hpp"
@@ -61,6 +64,7 @@ std::string buildForwarderArgs(const Host& host, const App& app) {
 }
 
 } // namespace
+#endif
 #endif
 
 #if defined(PLATFORM_IOS)
@@ -1201,12 +1205,35 @@ Result invalidateApplicationControlCache(u64 tid) {
 }
 
 std::vector<u8> readFileBytes(const std::string& path) {
+#ifdef LEVELUP_ENABLE_WEBRTC
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        return {};
+    }
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        std::fclose(f);
+        return {};
+    }
+    const long sz = std::ftell(f);
+    if (sz <= 0 || std::fseek(f, 0, SEEK_SET) != 0) {
+        std::fclose(f);
+        return {};
+    }
+    std::vector<u8> out(static_cast<size_t>(sz));
+    const size_t nread = std::fread(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    if (nread != out.size()) {
+        return {};
+    }
+    return out;
+#else
     Data data = Data::read_from_file(path);
     if (data.is_empty()) {
         return {};
     }
 
     return {data.bytes(), data.bytes() + data.size()};
+#endif
 }
 
 std::string formatNroPathForForwarder(std::string path) {
@@ -1423,6 +1450,7 @@ std::vector<u8> normalizeForwarderIcon(std::span<const u8> bytes, bool add_moonl
     return {bytes.begin(), bytes.end()};
 }
 
+#ifndef LEVELUP_ENABLE_WEBRTC
 std::vector<u8> resolveForwarderIcon(const App& app, bool add_moonlight_logo) {
     auto icon = readFileBytes(BoxArtManager::get_texture_path(app.app_id));
     if (!icon.empty()) {
@@ -1436,6 +1464,7 @@ std::vector<u8> resolveForwarderIcon(const App& app, bool add_moonlight_logo) {
 
     return {};
 }
+#endif
 
 NacpStruct getBaseNacp() {
     NacpStruct nacp{};
@@ -1774,6 +1803,7 @@ Result installForwarderImpl(const std::string& raw_nro_path,
 
 } // namespace
 
+#ifndef LEVELUP_ENABLE_WEBRTC
 int makeForwarder(const Host& host, const App& app, bool add_moonlight_logo) {
     return static_cast<int>(installForwarderImpl(
         Settings::instance().launch_path(),
@@ -1782,9 +1812,14 @@ int makeForwarder(const Host& host, const App& app, bool add_moonlight_logo) {
         host.hostname.empty() ? "Moonlight" : host.hostname,
         resolveForwarderIcon(app, add_moonlight_logo)));
 }
+#endif
 
 int makeAppForwarder(const std::string& appName, const std::string& author) {
+#ifdef LEVELUP_ENABLE_WEBRTC
+    std::string launch_path = levelup::launchPath();
+#else
     std::string launch_path = Settings::instance().launch_path();
+#endif
     if (launch_path.empty()) {
         launch_path = "/switch/LevelUp-NX/LevelUp-NX.nro";
     }
@@ -1816,6 +1851,7 @@ void syncLevelUpLauncherOnStartup(const std::string& launchPath) {
 
 #elif defined(PLATFORM_IOS)
 
+#ifndef LEVELUP_ENABLE_WEBRTC
 int makeForwarder(const Host& host, const App& app, bool add_moonlight_logo) {
     (void)host;
     (void)app;
@@ -1823,6 +1859,7 @@ int makeForwarder(const Host& host, const App& app, bool add_moonlight_logo) {
     showShortcutsAlert();
     return EXIT_SUCCESS;
 }
+#endif
 
 int makeAppForwarder(const std::string&, const std::string&) {
     return EXIT_FAILURE;
@@ -1832,12 +1869,14 @@ void syncLevelUpLauncherOnStartup(const std::string&) {}
 
 #else
 
+#ifndef LEVELUP_ENABLE_WEBRTC
 int makeForwarder(const Host& host, const App& app, bool add_moonlight_logo) {
     (void)host;
     (void)app;
     (void)add_moonlight_logo;
     return EXIT_FAILURE;
 }
+#endif
 
 int makeAppForwarder(const std::string&, const std::string&) {
     return EXIT_FAILURE;

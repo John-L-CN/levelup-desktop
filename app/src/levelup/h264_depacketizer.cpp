@@ -324,6 +324,10 @@ bool parseH264SpsDimensions(const uint8_t* sps, size_t len, int& widthOut, int& 
 
 void H264Depacketizer::reset() {
     std::lock_guard lock(m_mu);
+    resetUnlocked();
+}
+
+void H264Depacketizer::resetUnlocked() {
     m_frame.clear();
     m_started = false;
     m_fuOpen = false;
@@ -337,8 +341,19 @@ void H264Depacketizer::reset() {
 
 void H264Depacketizer::markLoss() {
     std::lock_guard lock(m_mu);
+    markLossUnlocked();
+}
+
+void H264Depacketizer::markLossUnlocked() {
     m_frameDropped = true;
     m_lostPending = true;
+}
+
+void H264Depacketizer::donateBufferUnlocked(std::vector<uint8_t>&& buf) {
+    if (m_frame.empty() && buf.capacity() > m_frame.capacity()) {
+        buf.clear();
+        m_frame = std::move(buf);
+    }
 }
 
 void H264Depacketizer::push(const uint8_t* payload,
@@ -348,6 +363,18 @@ void H264Depacketizer::push(const uint8_t* payload,
                             uint16_t seq,
                             const FrameCallback& onFrame) {
     std::lock_guard lock(m_mu);
+    pushUnlocked(payload, len, marker, ts, seq, onFrame);
+}
+
+void H264Depacketizer::pushUnlocked(const uint8_t* payload,
+                                    size_t len,
+                                    bool marker,
+                                    uint32_t ts,
+                                    uint16_t seq,
+                                    const FrameCallback& onFrame) {
+    if (m_frame.capacity() == 0) {
+        m_frame.reserve(128 * 1024);
+    }
 
     if (!m_started) {
         m_started = true;
@@ -582,19 +609,156 @@ int H264Depacketizer::droppedCount() const {
 
 // ---------------- RtpReorderBuffer ----------------
 
+namespace {
+
+inline int countTrailingZeroBits(uint64_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(v);
+#else
+    int n = 0;
+    while ((v & 1ULL) == 0) {
+        v >>= 1U;
+        ++n;
+    }
+    return n;
+#endif
+}
+
+} // namespace
+
 RtpReorderBuffer::RtpReorderBuffer(size_t limit, int64_t waitMs)
-    : m_limit(limit == 0 ? kDefaultLimit : limit),
-      m_waitMs(waitMs <= 0 ? kDefaultWaitMs : waitMs) {}
+    : m_limit(limit == 0 ? kDefaultLimit : std::min<size_t>(limit, kRingSize)),
+      m_waitMs(waitMs <= 0 ? kDefaultWaitMs : waitMs),
+      m_payloads(std::make_unique<std::array<PayloadBuf, kRingSize>>()) {
+    m_nackScratch.reserve(kMaxNackPerBatch);
+}
+
+int64_t RtpReorderBuffer::recomputeOldestArrivedMs() const {
+    int64_t oldestMs = -1;
+    for (size_t w = 0; w < m_occupiedBits.size(); ++w) {
+        uint64_t bits = m_occupiedBits[w];
+        while (bits != 0) {
+            const int bit = countTrailingZeroBits(bits);
+            const size_t idx = (w << 6U) + static_cast<size_t>(bit);
+            const int64_t arrivedMs = m_ringMeta[idx].arrivedMs;
+            if (oldestMs < 0 || arrivedMs < oldestMs) {
+                oldestMs = arrivedMs;
+            }
+            bits &= (bits - 1ULL);
+        }
+    }
+    return oldestMs;
+}
+
+void RtpReorderBuffer::clearNackTrackForSeq(uint16_t seq) {
+    NackTrack& track = m_nackTrack[seq & kRingMask];
+    if (track.seq == seq) {
+        track.sentMs = 0;
+    }
+}
+
+void RtpReorderBuffer::clearPending() {
+    m_occupiedBits.fill(0);
+    m_pendingCount = 0;
+    m_oldestArrivedMs = -1;
+    m_nackTrack.fill(NackTrack{});
+    m_nackScratch.clear();
+}
 
 void RtpReorderBuffer::reset() {
     m_started = false;
     m_expect = 0;
     m_lastSeq = 0;
     m_lastNackMs = 0;
-    m_pending.clear();
+    clearPending();
     m_packetsReceived = 0;
     m_outOfOrder = 0;
     m_gaps = 0;
+}
+
+void RtpReorderBuffer::deliverContiguous(const ReorderCallbacks& cb) {
+    while (m_pendingCount > 0) {
+        const size_t idx = m_expect & kRingMask;
+        if (!isOccupied(idx)) {
+            break;
+        }
+        SlotMeta& meta = m_ringMeta[idx];
+        if (meta.seq != m_expect) {
+            break;
+        }
+
+        // Snapshot metadata & deliver directly from the cold payload before clearing (re-entrancy safe:
+        // VideoPipeline serializes push() under m_rtpMu and deliver never recurses into push()).
+        PayloadBuf& payload = (*m_payloads)[idx];
+        const bool useOverflow = (meta.flags & kFlagOverflow) != 0;
+        const uint8_t* data = useOverflow ? payload.overflowPayload.data() : payload.inlinePayload.data();
+        const size_t size = useOverflow ? payload.overflowPayload.size() : static_cast<size_t>(meta.len);
+        const bool marker = (meta.flags & kFlagMarker) != 0;
+        const uint32_t ts = meta.ts;
+        const uint16_t seq = meta.seq;
+        const uint8_t pt = meta.pt;
+        const int64_t arrivedMs = meta.arrivedMs;
+
+        clearOccupied(idx);
+        meta.flags = 0;
+        meta.len = 0;
+        if (arrivedMs == m_oldestArrivedMs) {
+            m_oldestArrivedMs = -1;
+        }
+        m_pendingCount--;
+        m_expect = static_cast<uint16_t>(m_expect + 1U);
+        clearNackTrackForSeq(seq);
+        if (cb.deliver) {
+            cb.deliver(data, size, marker, ts, seq, pt);
+        }
+        if (useOverflow) {
+            payload.overflowPayload.clear();
+        }
+    }
+}
+
+void RtpReorderBuffer::flushOldestGap(const ReorderCallbacks& cb) {
+    uint16_t minDiff = 0;
+    bool found = false;
+    for (size_t w = 0; w < m_occupiedBits.size(); ++w) {
+        uint64_t bits = m_occupiedBits[w];
+        while (bits != 0) {
+            const int bit = countTrailingZeroBits(bits);
+            const size_t idx = (w << 6U) + static_cast<size_t>(bit);
+            bits &= (bits - 1ULL);
+            SlotMeta& meta = m_ringMeta[idx];
+            const uint16_t seq = meta.seq;
+            const uint16_t d = static_cast<uint16_t>(seq - m_expect);
+            if (d >= 32768U) {
+                const int64_t arrivedMs = meta.arrivedMs;
+                clearOccupied(idx);
+                meta.flags = 0;
+                meta.len = 0;
+                m_pendingCount--;
+                if (arrivedMs == m_oldestArrivedMs) {
+                    m_oldestArrivedMs = -1;
+                }
+                clearNackTrackForSeq(seq);
+                continue;
+            }
+            if (d > 0 && (!found || d < minDiff)) {
+                minDiff = d;
+                found = true;
+            }
+        }
+    }
+
+    if (!found) {
+        return;
+    }
+
+    m_gaps++;
+    m_expect = static_cast<uint16_t>(m_expect + minDiff);
+    if (cb.onGap) {
+        cb.onGap("RTP seq gap (" + std::to_string(minDiff) + " pkts)", minDiff);
+    }
+
+    deliverContiguous(cb);
 }
 
 void RtpReorderBuffer::push(uint16_t seq,
@@ -618,26 +782,29 @@ void RtpReorderBuffer::push(uint16_t seq,
     }
     m_lastSeq = seq;
 
-    const int16_t diff = static_cast<int16_t>(seq - m_expect);
+    int16_t diff = static_cast<int16_t>(seq - m_expect);
     if (diff < 0) {
         // Stale / already-skipped packet: drop immediately to prevent 65535 wraparound pollution.
         m_outOfOrder++;
+        clearNackTrackForSeq(seq);
         return;
     }
 
     if (diff > 2000) {
         // Huge jump: reset sequence baseline and request recovery IDR.
-        m_pending.clear();
+        clearPending();
         m_expect = seq;
         m_lastSeq = static_cast<uint16_t>(seq - 1U);
         m_gaps++;
         if (cb.onGap) {
             cb.onGap("RTP seq jump (" + std::to_string(diff) + ")", static_cast<uint16_t>(diff));
         }
+        diff = 0;
     }
 
     // Zero-copy fast path for in-order packets when no reorder backlog exists.
-    if (diff == 0 && m_pending.empty()) {
+    if (diff == 0 && m_pendingCount == 0) {
+        clearNackTrackForSeq(seq);
         m_expect = static_cast<uint16_t>(m_expect + 1U);
         if (cb.deliver) {
             cb.deliver(payload, len, marker, ts, seq, pt);
@@ -645,68 +812,136 @@ void RtpReorderBuffer::push(uint16_t seq,
         return;
     }
 
-    if (m_pending.find(seq) != m_pending.end()) {
+    // Ensure ring slot does not collide with an older buffered seq (diff >= kRingSize).
+    while (static_cast<uint16_t>(seq - m_expect) >= kRingSize && m_pendingCount > 0) {
+        flushOldestGap(cb);
+    }
+    if (static_cast<uint16_t>(seq - m_expect) >= kRingSize) {
+        // Pending became empty after flushing, yet seq is still far ahead of m_expect.
+        const uint16_t jump = static_cast<uint16_t>(seq - m_expect);
+        m_gaps++;
+        m_expect = seq;
+        if (cb.onGap) {
+            cb.onGap("RTP seq gap (" + std::to_string(jump) + " pkts)", jump);
+        }
+        clearNackTrackForSeq(seq);
+        m_expect = static_cast<uint16_t>(m_expect + 1U);
+        if (cb.deliver) {
+            cb.deliver(payload, len, marker, ts, seq, pt);
+        }
         return;
     }
 
-    Item item;
-    if (payload && len > 0) {
-        item.payload.assign(payload, payload + len);
+    const size_t idx = seq & kRingMask;
+    if (isOccupied(idx)) {
+        SlotMeta& oldMeta = m_ringMeta[idx];
+        if (oldMeta.seq == seq) {
+            clearNackTrackForSeq(seq);
+            return; // duplicate
+        }
+        // Should not happen after diff < kRingSize check, but guard defensively.
+        const int64_t oldArrivedMs = oldMeta.arrivedMs;
+        const uint16_t oldSeq = oldMeta.seq;
+        clearOccupied(idx);
+        oldMeta.flags = 0;
+        oldMeta.len = 0;
+        m_pendingCount--;
+        if (oldArrivedMs == m_oldestArrivedMs) {
+            m_oldestArrivedMs = -1;
+        }
+        clearNackTrackForSeq(oldSeq);
     }
-    item.marker = marker;
-    item.ts = ts;
-    item.seq = seq;
-    item.pt = pt;
-    item.arrivedMs = nowMs;
-    m_pending.emplace(seq, std::move(item));
+
+    // If a prior removal invalidated the cache while older slots remain, rebuild it before
+    // inserting the new arrival so nowMs cannot mask an earlier pending packet.
+    if (m_oldestArrivedMs < 0 && m_pendingCount > 0) {
+        m_oldestArrivedMs = recomputeOldestArrivedMs();
+    }
+
+    SlotMeta& meta = m_ringMeta[idx];
+    PayloadBuf& payloadBuf = (*m_payloads)[idx];
+    uint8_t flags = marker ? kFlagMarker : 0;
+    if (payload && len > 0) {
+        if (len <= kInlinePayloadBytes) {
+            std::memcpy(payloadBuf.inlinePayload.data(), payload, len);
+            meta.len = static_cast<uint16_t>(len);
+        } else {
+            payloadBuf.overflowPayload.assign(payload, payload + len);
+            meta.len = 0;
+            flags |= kFlagOverflow;
+        }
+    } else {
+        meta.len = 0;
+    }
+    meta.ts = ts;
+    meta.seq = seq;
+    meta.pt = pt;
+    meta.arrivedMs = nowMs;
+    meta.flags = flags | kFlagOccupied;
+    setOccupied(idx);
+    m_pendingCount++;
+    clearNackTrackForSeq(seq);
+    if (m_oldestArrivedMs < 0 || nowMs < m_oldestArrivedMs) {
+        m_oldestArrivedMs = nowMs;
+    }
 
     // Deliver all contiguous ready packets from m_expect.
-    while (true) {
-        auto it = m_pending.find(m_expect);
-        if (it == m_pending.end()) break;
-        Item ready = std::move(it->second);
-        m_pending.erase(it);
-        m_expect = static_cast<uint16_t>(m_expect + 1U);
-        if (cb.deliver) {
-            cb.deliver(ready.payload.data(), ready.payload.size(), ready.marker, ready.ts, ready.seq, ready.pt);
-        }
-    }
+    deliverContiguous(cb);
 
-    if (m_pending.empty()) {
+    if (m_pendingCount == 0) {
         return;
     }
 
     // Trigger RTCP NACK for currently missing sequence numbers between m_expect and highest pending seq
-    if (cb.onNackNeeded && (m_lastNackMs == 0 || nowMs - m_lastNackMs >= 5)) {
-        std::vector<uint16_t> missing;
+    if (cb.onNackNeeded && (m_lastNackMs == 0 || nowMs - m_lastNackMs >= kNackBatchIntervalMs)) {
+        m_nackScratch.clear();
         uint16_t maxDist = 0;
-        for (const auto& [pseq, _] : m_pending) {
-            const uint16_t d = static_cast<uint16_t>(pseq - m_expect);
-            if (d < 32768U && d > maxDist) {
-                maxDist = d;
+        for (size_t w = 0; w < m_occupiedBits.size(); ++w) {
+            uint64_t bits = m_occupiedBits[w];
+            while (bits != 0) {
+                const int bit = countTrailingZeroBits(bits);
+                const size_t occupiedIdx = (w << 6U) + static_cast<size_t>(bit);
+                bits &= (bits - 1ULL);
+                const uint16_t d = static_cast<uint16_t>(m_ringMeta[occupiedIdx].seq - m_expect);
+                if (d < 32768U && d > maxDist) {
+                    maxDist = d;
+                }
             }
         }
         const uint16_t scanMax = std::min<uint16_t>(maxDist, 64);
         for (uint16_t d = 0; d < scanMax; ++d) {
-            const uint16_t candidate = static_cast<uint16_t>(m_expect + d);
-            if (m_pending.find(candidate) == m_pending.end()) {
-                missing.push_back(candidate);
+            if (m_nackScratch.size() >= kMaxNackPerBatch) {
+                break;
             }
+            const uint16_t candidate = static_cast<uint16_t>(m_expect + d);
+            const size_t candidateIdx = candidate & kRingMask;
+            const bool present = isOccupied(candidateIdx) && m_ringMeta[candidateIdx].seq == candidate;
+            if (present) {
+                continue;
+            }
+            const NackTrack& track = m_nackTrack[candidateIdx];
+            if (track.sentMs != 0 && track.seq == candidate &&
+                (nowMs - track.sentMs) < kNackSeqCooldownMs) {
+                continue;
+            }
+            m_nackScratch.push_back(candidate);
         }
-        if (!missing.empty()) {
+        if (!m_nackScratch.empty()) {
             m_lastNackMs = nowMs;
-            cb.onNackNeeded(missing);
+            for (uint16_t s : m_nackScratch) {
+                m_nackTrack[s & kRingMask] = NackTrack{nowMs, s};
+            }
+            cb.onNackNeeded(m_nackScratch);
         }
     }
 
     // Check overflow (> m_limit) or earliest hole wait > m_waitMs.
-    bool flushGap = m_pending.size() > m_limit;
+    bool flushGap = m_pendingCount > m_limit;
     if (!flushGap) {
-        int64_t oldestMs = -1;
-        for (const auto& [_, it] : m_pending) {
-            if (oldestMs < 0 || it.arrivedMs < oldestMs) {
-                oldestMs = it.arrivedMs;
-            }
+        int64_t oldestMs = m_oldestArrivedMs;
+        if (oldestMs < 0) {
+            oldestMs = recomputeOldestArrivedMs();
+            m_oldestArrivedMs = oldestMs;
         }
         if (oldestMs >= 0 && (nowMs - oldestMs) >= m_waitMs) {
             flushGap = true;
@@ -717,41 +952,7 @@ void RtpReorderBuffer::push(uint16_t seq,
         return;
     }
 
-    uint16_t minDiff = 0;
-    bool found = false;
-    for (auto it = m_pending.begin(); it != m_pending.end();) {
-        const uint16_t d = static_cast<uint16_t>(it->first - m_expect);
-        if (d >= 32768U) {
-            it = m_pending.erase(it);
-            continue;
-        }
-        if (d > 0 && (!found || d < minDiff)) {
-            minDiff = d;
-            found = true;
-        }
-        ++it;
-    }
-
-    if (!found) {
-        return;
-    }
-
-    m_gaps++;
-    m_expect = static_cast<uint16_t>(m_expect + minDiff);
-    if (cb.onGap) {
-        cb.onGap("RTP seq gap (" + std::to_string(minDiff) + " pkts)", minDiff);
-    }
-
-    while (true) {
-        auto it = m_pending.find(m_expect);
-        if (it == m_pending.end()) break;
-        Item ready = std::move(it->second);
-        m_pending.erase(it);
-        m_expect = static_cast<uint16_t>(m_expect + 1U);
-        if (cb.deliver) {
-            cb.deliver(ready.payload.data(), ready.payload.size(), ready.marker, ready.ts, ready.seq, ready.pt);
-        }
-    }
+    flushOldestGap(cb);
 }
 
 // ---------------- SelfHealPolicy ----------------

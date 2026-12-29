@@ -56,7 +56,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     void stopCoverWorker();
     void coverWorkerLoop();
     void enqueueCover(const GameEntry& game, uint64_t gen, brls::Image* target, int texMaxW, int texMaxH);
-    void flushReadyCovers(size_t maxPerFrame);
+    size_t flushReadyCovers(size_t maxPerFrame);
 
     void syncThemeFromSystem(bool forceRebuild);
     void applyChromeTheme();
@@ -223,6 +223,8 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::VoidEvent::Subscription m_runLoopSub;
     bool m_runLoopSubValid = false;
     std::chrono::steady_clock::time_point m_lastThemePollTime{};
+    std::chrono::steady_clock::time_point m_lastLobbyActivity{std::chrono::steady_clock::now()};
+    bool m_lobbyIdleApplied = false;
     std::atomic<bool> m_lobbyCancel{false};
     uint64_t m_seenResumeEpoch = 0;
     int64_t m_lastPollWallMs = 0;

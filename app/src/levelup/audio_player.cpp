@@ -80,9 +80,12 @@ struct AudioPlayer::Impl {
     mutable std::mutex qmu;
     std::condition_variable qcv;
     JitterBuffer jitter;
+    uint64_t pushSeq = 0;
     uint64_t audrenDrops = 0;
 
     std::atomic<bool> feederRunning{false};
+    std::atomic<bool> feederNeedsWake{false};
+    int64_t lastAudrvUpdateMs = 0;
     std::thread feeder;
 
     /// caller must hold qmu
@@ -139,8 +142,11 @@ struct AudioPlayer::Impl {
             return;
         }
 
-        audrvUpdate(drv);
-        const int idx = findFreeWavebuf();
+        int idx = findFreeWavebuf();
+        if (idx < 0) {
+            audrvUpdate(drv);
+            idx = findFreeWavebuf();
+        }
         if (idx < 0) {
             std::lock_guard lock(qmu);
             audrenDrops++;
@@ -161,6 +167,7 @@ struct AudioPlayer::Impl {
             audrvVoiceStart(drv, SwitchAudrenHub::kStreamVoiceId);
         }
         audrvUpdate(drv);
+        lastAudrvUpdateMs = steadyMs();
 
         if (owner) owner->m_latencyMs.store(queuedMs(), std::memory_order_relaxed);
     }
@@ -172,10 +179,12 @@ struct AudioPlayer::Impl {
         while (feederRunning.load(std::memory_order_relaxed)) {
             if (owner && owner->m_paused.load(std::memory_order_relaxed)) {
                 std::unique_lock lock(qmu);
+                feederNeedsWake.store(true, std::memory_order_release);
                 qcv.wait(lock, [this]() {
                     return !feederRunning.load(std::memory_order_relaxed) ||
                            !owner->m_paused.load(std::memory_order_relaxed);
                 });
+                feederNeedsWake.store(false, std::memory_order_relaxed);
                 continue;
             }
 
@@ -184,7 +193,11 @@ struct AudioPlayer::Impl {
                 auto& hub = SwitchAudrenHub::instance();
                 std::lock_guard hubLock(hub.mutex());
                 if (AudioDriver* drv = hub.driverLocked()) {
-                    audrvUpdate(drv);
+                    const int64_t nowMs = steadyMs();
+                    if (lastAudrvUpdateMs == 0 || (nowMs - lastAudrvUpdateMs) >= 8) {
+                        audrvUpdate(drv);
+                        lastAudrvUpdateMs = nowMs;
+                    }
                     curQueuedMs = queuedMs();
                 }
             }
@@ -196,9 +209,11 @@ struct AudioPlayer::Impl {
             }
 
             if (curQueuedMs >= kTargetQueuedMs) {
+                const int waitMs = std::clamp(curQueuedMs - kTargetQueuedMs + 8, 8, 20);
                 std::unique_lock lock(qmu);
-                qcv.wait_for(lock, std::chrono::milliseconds(kFeederQueueFullWaitMs), [this]() {
-                    return !feederRunning.load(std::memory_order_relaxed);
+                qcv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]() {
+                    return !feederRunning.load(std::memory_order_relaxed) ||
+                           (owner && owner->m_paused.load(std::memory_order_relaxed));
                 });
                 continue;
             }
@@ -209,19 +224,26 @@ struct AudioPlayer::Impl {
                 const int64_t nowMs = steadyMs();
                 action = jitter.take(nowMs, payload);
                 if (action == JitterBuffer::Take::None) {
-                    const int64_t waitMs = jitter.nextWaitMs(nowMs);
-                    if (waitMs < 0) {
-                        qcv.wait_for(lock, std::chrono::milliseconds(kFeederEmptyWaitMs), [this]() {
-                            return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;
-                        });
-                    } else {
-                        const size_t prevSize = jitter.size();
-                        const int64_t sleepMs = std::clamp<int64_t>(waitMs, 1, kFeederEmptyWaitMs);
-                        qcv.wait_for(lock, std::chrono::milliseconds(sleepMs), [this, prevSize]() {
+                    const uint64_t seenPush = pushSeq;
+                    const int64_t delayMs = jitter.nextActionDelayMs(nowMs);
+                    feederNeedsWake.store(true, std::memory_order_release);
+                    if (delayMs < 0) {
+                        qcv.wait_for(lock, std::chrono::milliseconds(50), [this, seenPush]() {
                             return !feederRunning.load(std::memory_order_relaxed) ||
-                                   jitter.size() != prevSize;
+                                   (owner && owner->m_paused.load(std::memory_order_relaxed)) ||
+                                   pushSeq != seenPush;
                         });
+                    } else if (delayMs > 0) {
+                        qcv.wait_for(
+                            lock,
+                            std::chrono::milliseconds(std::min<int64_t>(delayMs, 20)),
+                            [this, seenPush]() {
+                                return !feederRunning.load(std::memory_order_relaxed) ||
+                                       (owner && owner->m_paused.load(std::memory_order_relaxed)) ||
+                                       pushSeq != seenPush;
+                            });
                     }
+                    feederNeedsWake.store(false, std::memory_order_relaxed);
                     continue;
                 }
             }
@@ -443,12 +465,18 @@ void AudioPlayer::pushOpusPacket(const uint8_t* data, size_t len, uint16_t rtpSe
     if (len > kMaxPayloadBytes) {
         return;
     }
+    bool shouldWake = false;
     {
         std::lock_guard ringLock(impl->qmu);
-        impl->jitter.push(rtpSeq, data, len, steadyMs());
+        if (impl->jitter.push(rtpSeq, data, len, steadyMs())) {
+            ++impl->pushSeq;
+        }
         impl->syncCountersLocked();
+        shouldWake = impl->feederNeedsWake.load(std::memory_order_relaxed);
     }
-    impl->qcv.notify_one();
+    if (shouldWake) {
+        impl->qcv.notify_one();
+    }
 }
 
 #else
@@ -462,7 +490,6 @@ constexpr size_t kDesktopMaxPayloadBytes = 1500;
 constexpr int kDesktopPrebufferMs = 60;
 constexpr int kDesktopTargetQueuedMs = 75;
 constexpr int kDesktopMaxQueuedMs = 180;
-constexpr int64_t kDesktopJitterReleaseMs = 0;
 constexpr int64_t kDesktopGapWaitMs = 28;
 
 int64_t desktopSteadyMs() {
@@ -531,10 +558,10 @@ struct AudioPlayer::Impl {
             {
                 std::unique_lock lk(qmu);
                 const int64_t nowMs = desktopSteadyMs();
-                action = jitter.take(nowMs, payload, kDesktopJitterReleaseMs);
+                action = jitter.take(nowMs, payload);
                 syncCountersLocked();
                 if (action == JitterBuffer::Take::None) {
-                    const int64_t waitMs = jitter.nextWaitMs(nowMs, kDesktopJitterReleaseMs);
+                    const int64_t waitMs = jitter.nextActionDelayMs(nowMs);
                     if (waitMs < 0) {
                         qcv.wait_for(lk, std::chrono::milliseconds(10), [&]() {
                             return !feederRunning.load(std::memory_order_relaxed) || jitter.size() > 0;

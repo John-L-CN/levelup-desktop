@@ -13,7 +13,7 @@
 #include "levelup/ui_feedback.hpp"
 #include "levelup/ytcx_client.hpp"
 
-#include <Settings.hpp>
+#include "levelup/runtime_paths.hpp"
 #include <borealis/core/touch/tap_gesture.hpp>
 #include "levelup/ui/image_utils.hpp"
 
@@ -1082,6 +1082,8 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     // 兜底轮询：在 SuspendHomeSleep 或部分引导环境下，从系统设置切回前台时
     // OnFocusState 事件可能未触发或被合并；仅在前台大厅时每 500ms 检查一次系统主题。
     m_lastThemePollTime = std::chrono::steady_clock::now();
+    m_lastLobbyActivity = m_lastThemePollTime;
+    m_lobbyIdleApplied = false;
     m_seenResumeEpoch = resumeEpoch();
     m_lastPollWallMs = unixMillisNow();
     m_lastPollSteadyMs = steadyMillisNow();
@@ -1089,8 +1091,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
         if (!alive->load()) {
             return;
         }
+        if (!levelup::isBackgroundSuspendAllowed()) {
+            return;
+        }
         if (isForegroundActivity()) {
-            flushReadyCovers(2);
             // 标签栏重建 / 换分辨率后要等一帧布局才知道药丸的真实宽度，所以放到这里做。
             if (m_categoryScrollPending) {
                 scrollCategoryStripToSelected(false);
@@ -1100,6 +1104,53 @@ brls::View* LevelUpLobbyActivity::createContentView() {
             return;
         }
         const auto now = std::chrono::steady_clock::now();
+        const bool fg = isForegroundActivity();
+        size_t flushedCovers = 0;
+        bool hasPendingCovers = false;
+        if (fg) {
+            flushedCovers = flushReadyCovers(2);
+            {
+                std::lock_guard lock(m_readyCoverMu);
+                hasPendingCovers = !m_readyCoverQueue.empty();
+            }
+        }
+
+        // 大厅空闲自适应帧率：交互/封面刷新瞬间恢复 60fps，持续空闲 2.5s 后降至 20fps
+        // （进入 LevelUpStreamView 后由 setBackgroundSuspendAllowed(false) 自动接管 60fps）
+        bool hasLobbyActivity = (flushedCovers > 0) || hasPendingCovers ||
+                                !brls::Application::currentTouchState.empty();
+        if (!hasLobbyActivity) {
+            const auto& cs = brls::Application::getControllerState();
+            for (size_t i = 0; i < brls::_BUTTON_MAX; ++i) {
+                if (cs.buttons[i]) {
+                    hasLobbyActivity = true;
+                    break;
+                }
+            }
+            if (!hasLobbyActivity) {
+                for (size_t i = 0; i < brls::_AXES_MAX; ++i) {
+                    if (std::fabs(cs.axes[i]) > 0.15f) {
+                        hasLobbyActivity = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hasLobbyActivity) {
+            m_lastLobbyActivity = now;
+            if (m_lobbyIdleApplied) {
+                m_lobbyIdleApplied = false;
+                levelup::setLobbyIdleFrameLimit(false);
+            }
+        } else if (!m_lobbyIdleApplied &&
+                   (now - m_lastLobbyActivity) >= std::chrono::milliseconds(2500)) {
+            m_lobbyIdleApplied = true;
+            levelup::setLobbyIdleFrameLimit(true);
+        }
+
+        if (!fg) {
+            return;
+        }
         if (now - m_lastThemePollTime < std::chrono::milliseconds(500)) {
             return;
         }
@@ -1126,6 +1177,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
         if (wokeNow) {
             m_seenResumeEpoch = resumeEpoch();
             m_nextUserInfoRefreshAllowed = now + std::chrono::seconds(4);
+            m_lastLobbyActivity = now;
+            m_lobbyIdleApplied = false;
+            levelup::setBackgroundSuspendAllowed(true);
+            levelup::syncFrameLimiter();
             logInfo("[Lobby] system wake detected (epoch=" + std::to_string(m_seenResumeEpoch) +
                     "), deferring background poll 4s");
             input::zeroAllVibrationDevices("lobby-wake");
@@ -1402,6 +1457,12 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
 }
 
 void LevelUpLobbyActivity::onResume() {
+    // 回到大厅时确保恢复 SuspendHomeSleep 与 vsync，防止长休眠唤醒丢失焦点事件后卡在 2fps。
+    m_lobbyIdleApplied = false;
+    m_lastLobbyActivity = std::chrono::steady_clock::now();
+    levelup::setLobbyIdleFrameLimit(false);
+    levelup::setBackgroundSuspendAllowed(true);
+    levelup::syncFrameLimiter();
     // 回到大厅时把震动归零一次：上一局串流的强度、或 borealis clearVibration() 在
     // 手柄 style 变化时误写的满幅，都会让手柄在大厅里一直震。
     input::zeroAllVibrationDevices("lobby-resume");
@@ -1587,8 +1648,9 @@ void LevelUpLobbyActivity::coverWorkerLoop() {
     }
 }
 
-void LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
+size_t LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
     const uint64_t currentGen = m_gridGeneration.load();
+    size_t flushed = 0;
     for (size_t i = 0; i < maxPerFrame; ++i) {
         ReadyCoverTask ready;
         {
@@ -1597,15 +1659,17 @@ void LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
                 m_readyCoverQueue.pop_front();
             }
             if (m_readyCoverQueue.empty()) {
-                return;
+                return flushed;
             }
             ready = std::move(m_readyCoverQueue.front());
             m_readyCoverQueue.pop_front();
         }
         if (ready.generation == m_gridGeneration.load() && ready.target) {
             applyRgbaTexture(ready.target, ready.rgba, ready.imgW, ready.imgH);
+            ++flushed;
         }
     }
+    return flushed;
 }
 
 void LevelUpLobbyActivity::enqueueCover(
@@ -2901,6 +2965,9 @@ void LevelUpLobbyActivity::openGameDetailModal(const GameEntry& game) {
 }
 
 void LevelUpLobbyActivity::launchGame(const GameEntry& game) {
+    m_lobbyIdleApplied = false;
+    m_lastLobbyActivity = std::chrono::steady_clock::now();
+    levelup::setLobbyIdleFrameLimit(false);
     if (m_prewarmCancel) {
         m_prewarmCancel->store(true);
     }
@@ -4858,7 +4925,7 @@ void LevelUpLobbyActivity::openSettingsModal() {
 
     auto* gyroTargetCell = new AppleSelectorRow(
         "陀螺仪输出模式",
-        {"右摇杆（通用兼容）", "相对鼠标（FPS 精准）"},
+        {"右摇杆（通用兼容）", "相对鼠标（FPS 精准）", "左摇杆（飞行/驾驶）", "皇牌空战（翻转左摇杆+LB/RB）"},
         normalizeGyroTarget(m_cfg.gyroTarget),
         pal,
         [this](int idx) {
@@ -4880,6 +4947,30 @@ void LevelUpLobbyActivity::openSettingsModal() {
             m_store.saveConfig(m_cfg);
         });
     list->addView(gyroSensCell);
+
+    auto* gyroAntiDeadzoneCell = new AppleSliderRow(
+        "陀螺仪去死区",
+        0,
+        AppConfig::kGyroAntiDeadzoneMax,
+        5,
+        normalizeGyroAntiDeadzone(m_cfg.gyroAntiDeadzone),
+        "%",
+        pal,
+        [this](int val) {
+            m_cfg.gyroAntiDeadzone = normalizeGyroAntiDeadzone(val);
+            m_store.saveConfig(m_cfg);
+        });
+    list->addView(gyroAntiDeadzoneCell);
+
+    auto* gyroInvertXCell = new AppleToggleRow(
+        "陀螺仪反转 X 轴",
+        m_cfg.gyroInvertX,
+        pal,
+        [this](bool on) {
+            m_cfg.gyroInvertX = on;
+            m_store.saveConfig(m_cfg);
+        });
+    list->addView(gyroInvertXCell);
 
     auto* gyroInvertCell = new AppleToggleRow(
         "陀螺仪反转 Y 轴",
@@ -5010,6 +5101,148 @@ void LevelUpLobbyActivity::openVideoProfileConfirmModal(int nextProfile,
     body->setText(
         "选择 1080p 准原生后，本账号将按 1.5 倍费率计费。\n"
         "其余档位均按 1 倍费率计费。\n"
+        "切换后作用于后续启动的云游戏，是否继续？");
+    body->setFontSize(14.5f);
+    body->setSingleLine(false);
+    body->setTextColor(pal.inkSecondary);
+    body->setMarginBottom(18.0f);
+    panel->addView(body);
+
+    auto* btnRow = new brls::Box(brls::Axis::ROW);
+    btnRow->setJustifyContent(brls::JustifyContent::FLEX_END);
+    btnRow->setAlignItems(brls::AlignItems::CENTER);
+
+    auto closed = std::make_shared<std::atomic<bool>>(false);
+    auto close = [closed]() {
+        if (!closed->exchange(true)) {
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+    auto cancelFn = std::make_shared<std::function<void()>>(std::move(onCancel));
+
+    auto* cancelBtn = new ApplePillButton(
+        "取消", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
+    cancelBtn->setMinWidth(116.0f);
+    cancelBtn->setMarginRight(12.0f);
+    cancelBtn->registerClickAction([close, cancelFn](brls::View*) {
+        close();
+        if (cancelFn && *cancelFn) {
+            (*cancelFn)();
+        }
+        return true;
+    });
+    btnRow->addView(cancelBtn);
+
+    auto* confirmBtn = new ApplePillButton(
+        "确认切换 (1.5x)", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
+    confirmBtn->setMinWidth(180.0f);
+    confirmBtn->registerClickAction([this, close, nextProfile](brls::View*) {
+        close();
+        applyVideoProfile(nextProfile);
+        return true;
+    });
+    btnRow->addView(confirmBtn);
+    panel->addView(btnRow);
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [close, cancelFn](brls::View*) {
+            close();
+            if (cancelFn && *cancelFn) {
+                (*cancelFn)();
+            }
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(
+        new TranslucentModalActivity(backdrop), brls::TransitionAnimation::NONE);
+    brls::Application::giveFocus(cancelBtn);
+}
+
+void LevelUpLobbyActivity::applyVideoProfile(int profile) {
+    const int normalized = normalizeVideoProfile(profile);
+    m_cfg.videoProfile = normalized;
+    m_store.saveConfig(m_cfg);
+    updateHeaderUi();
+    logInfo("[Lobby] video profile=" + std::to_string(normalized));
+    syncVideoProfileAsync();
+}
+
+void LevelUpLobbyActivity::syncVideoProfileAsync() {
+    if (m_cfg.cred.sessionKey.empty()) {
+        return;
+    }
+    if (m_qualitySyncBusy.exchange(true)) {
+        return;
+    }
+    if (m_qualitySyncThread.joinable()) {
+        m_qualitySyncThread.join();
+    }
+
+    const std::string deviceId = m_cfg.deviceId;
+    const api::Credentials cred = m_cfg.cred;
+    const int choose = videoProfileBillingTier(m_cfg.videoProfile);
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    m_qualitySyncThread = std::thread([this, alive, deviceId, cred, choose]() {
+        api::Client client(deviceId, cred);
+        std::string err;
+        const bool ok = client.setUserConfig(0, choose, &err, &m_lobbyCancel);
+        if (!ok) {
+            logWarn("[Lobby] video profile sync failed: " + err);
+        }
+        m_qualitySyncBusy.store(false);
+        if (!alive->load()) {
+            return;
+        }
+        brls::sync([alive, ok]() {
+            if (!alive->load()) {
+                return;
+            }
+            if (!ok) {
+                brls::Application::notify("画质设置同步失败，启动游戏时会重试");
+            }
+        });
+    });
+}
+
+void LevelUpLobbyActivity::openVideoProfileConfirmModal(int nextProfile,
+                                                        std::function<void()> onCancel) {
+    const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
+
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(pal.modalBackdrop);
+
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(560.0f);
+    panel->setHeight(brls::View::AUTO);
+    panel->setPadding(24.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* title = new brls::Label();
+    title->setText("1080p 准原生 · 计费提示");
+    title->setFontSize(20.0f);
+    title->setTextColor(pal.inkPrimary);
+    title->setMarginBottom(10.0f);
+    panel->addView(title);
+
+    auto* body = new brls::Label();
+    body->setText(
+        "选择 1080p 准原生后，本账号将按 1.5 倍费率计费。\n"
+        "其余三档均按 1 倍费率计费。\n"
         "切换后作用于后续启动的云游戏，是否继续？");
     body->setFontSize(14.5f);
     body->setSingleLine(false);
@@ -5739,7 +5972,7 @@ void LevelUpLobbyActivity::openUpdateModal(const updater::UpdateManifest& manife
         laterBtn->setEnabled(true);
         brls::Application::giveFocus(laterBtn);
 
-        const std::string launchPath = Settings::instance().launch_path();
+        const std::string launchPath = levelup::launchPath();
         const std::string dataDir = m_store.rootDir();
 
         m_updateDownloadThread = std::thread([this,
