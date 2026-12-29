@@ -412,6 +412,7 @@ void SessionOrchestrator::stop() {
     m_video.setNackRequester(nullptr);
     m_video.setFirstFrameCallback(nullptr);
     m_input.setSendCallback(nullptr);
+    m_input.setSendBytesCallback(nullptr);
 
     m_active.store(false);
     SessionPhase curPhase;
@@ -622,21 +623,15 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         m_tid = startInfo.tid;
     }
     writePendingRelease(cfg.gameId, startInfo.pkgName);
+    // startGame's `resolution` is an informational server-side marker, not the
+    // user's billing choice: 720p 准原生 (1x) can report 1 as well. The account
+    // config was already synced through setUserConfig above, so never abort the
+    // session solely because this marker differs from billingTier.
     const int actualTier = startInfo.resolution == 1 ? 1 : 0;
     if (actualTier != (cfg.billingTier == 1 ? 1 : 0)) {
-        logWarn("[Session] startGame tier mismatch expected=" +
+        logWarn("[Session] startGame resolution marker differs expected=" +
                 std::to_string(cfg.billingTier) + " got=" + std::to_string(actualTier) +
-                " resolution=" + std::to_string(startInfo.resolution));
-        std::string stopErr;
-        const bool released =
-            localApi->stopGame(cfg.gameId, &stopErr, &m_stopRequested, 10L, false);
-        if (released) {
-            m_gameStarted.store(false);
-            clearPendingRelease();
-        }
-        setPhase(SessionPhase::Failed, "画质档位校验失败",
-                 "云端返回的档位与所选画质不一致，请重试");
-        return;
+                " resolution=" + std::to_string(startInfo.resolution) + " (continuing)");
     }
     logInfo("[Session] startGame OK pkg=" + std::to_string(startInfo.pkgName) +
             " user=" + startInfo.userId + " tier=" + std::to_string(actualTier) +
@@ -1030,16 +1025,24 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
     m_input.setGyroMode(cfg.gyroMode);
     m_input.setGyroTarget(cfg.gyroTarget);
     m_input.setGyroSensitivityPercent(cfg.gyroSensitivityPercent);
+    m_input.setGyroAntiDeadzonePercent(cfg.gyroAntiDeadzonePercent);
+    m_input.setGyroInvertX(cfg.gyroInvertX);
     m_input.setGyroInvertY(cfg.gyroInvertY);
     m_input.setRoutingChangedCallback([this](const input::DualPadRouting& routing) {
         m_rumble.setPadRouting(routing.p1HasHandheld, routing.p1WirelessSlot, routing.p2WirelessSlot);
     });
     m_input.setPlayer2PresenceCallback([this](bool connected) {
         logInfo(std::string("[Input] P2 controller ") + (connected ? "connected" : "disconnected"));
+        {
+            std::lock_guard lock(m_stateMu);
+        }
         m_stopCv.notify_all();
     });
     m_input.setSendCallback([&rtcPtr = *rtcSess](const std::vector<uint8_t>& pkt) {
         return rtcPtr.sendControlPacket(pkt);
+    });
+    m_input.setSendBytesCallback([&rtcPtr = *rtcSess](const uint8_t* data, size_t len) {
+        return rtcPtr.sendControlPacket(data, len);
     });
     m_input.setOverlayComboCallback([this]() {
         OverlayComboCallback cb;
@@ -1313,28 +1316,44 @@ void SessionOrchestrator::runLifecycle(SessionLaunchConfig cfg) {
         monitorTicks++;
         if ((monitorTicks % 60) == 0 && m_firstFrame.load()) {
             const auto vst = m_video.stats();
+            const auto ip = m_input.perfStats();
             std::string perf = "[Perf] aud(dec=" + std::to_string(m_audio.decodedPackets()) +
                                " drop=" + std::to_string(m_audio.droppedPackets()) +
                                " plc=" + std::to_string(m_audio.concealedPackets()) +
                                " trim=" + std::to_string(m_audio.trimmedPackets()) +
                                " lat=" + std::to_string(m_audio.latencyMs()) +
-                               "ms) vid(rtp=" + std::to_string(vst.rtpPackets) +
+                               "ms) in(poll=" + std::to_string(ip.pollIntervalUs) +
+                               "us max=" + std::to_string(ip.maxPollGapUs) +
+                               "us send=" + std::to_string(ip.inputToSendUs) +
+                               "us pkts=" + std::to_string(ip.packetsSent) +
+                               ") vid(rtp=" + std::to_string(vst.rtpPackets) +
                                " gaps=" + std::to_string(vst.rtpGaps) +
                                " oob=" + std::to_string(vst.rtpOutOfOrder) +
                                " depack=" + std::to_string(vst.framesDepacked) +
                                " dec=" + std::to_string(vst.decodedFrames) +
+                               " decUs=" + std::to_string(vst.decodeTimeUs) +
+                               " dqUs=" + std::to_string(vst.decodeQueueWaitUs) +
                                " skip=" + std::to_string(vst.skippedFrames) +
                                " err=" + std::to_string(vst.decodeErrors) + ")";
 #if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
             auto& avh = AVFrameHolder::instance();
             perf += " avq(sz=" + std::to_string(avh.getFrameQueueSize()) +
+                    " ll=" + std::string(avh.isLowLatencyMode() ? "1" : "0") +
+                    " qwaitUs=" + std::to_string(avh.getRenderQueueWaitUs()) +
                     " drop=" + std::to_string(avh.getFrameDropStat()) +
                     " empty=" + std::to_string(avh.getFrameQueueEmptyStat()) +
                     " resync=" + std::to_string(avh.getFrameQueuePlayoutResyncStat()) +
                     " ovf=" + std::to_string(avh.getFrameQueueOverflowDropStat()) +
                     " pskip=" + std::to_string(avh.getFrameQueuePacingSkipStat()) +
+                    " hold=" + std::to_string(avh.getFrameQueueScheduledHoldStat()) +
                     " burst=" + std::to_string(avh.getFrameQueueMaxPushBurstStat()) +
                     " fps=" + std::to_string(static_cast<int>(avh.getFrameQueueEstimatedSourceFps() + 0.5)) + ")";
+#endif
+#ifdef LEVELUP_RX_PROFILE
+            perf += " pad(count=" + std::to_string(ip.padRoute & 0xffff) +
+                    " id=" + std::to_string(ip.padRoute >> 16) +
+                    " changes=" + std::to_string(ip.padChanges) +
+                    " pressedPkts=" + std::to_string(ip.padPressed) + ")";
 #endif
             logInfo(perf);
         }
@@ -1368,11 +1387,13 @@ void SessionOrchestrator::setPausedForOverlay(bool paused) {
 void SessionOrchestrator::setBackgroundPowerSave(bool enabled) {
     m_video.setPaused(enabled);
     m_audio.setPaused(enabled);
+    m_input.setBackgroundPowerSave(enabled);
 }
 
 void SessionOrchestrator::setLowLatencyMode(bool enabled) {
     m_video.setLowLatencyMode(enabled);
 }
+
 
 void SessionOrchestrator::setRumbleEnabled(bool enabled) {
     m_rumble.setEnabled(enabled);
@@ -1408,6 +1429,14 @@ void SessionOrchestrator::setGyroTarget(input::GyroTarget target) {
 
 void SessionOrchestrator::setGyroSensitivityPercent(int percent) {
     m_input.setGyroSensitivityPercent(percent);
+}
+
+void SessionOrchestrator::setGyroAntiDeadzonePercent(int percent) {
+    m_input.setGyroAntiDeadzonePercent(percent);
+}
+
+void SessionOrchestrator::setGyroInvertX(bool invert) {
+    m_input.setGyroInvertX(invert);
 }
 
 void SessionOrchestrator::setGyroInvertY(bool invert) {
@@ -1567,6 +1596,7 @@ SessionStatsSnapshot SessionOrchestrator::stats() const {
     snap.maxVpadNum = m_maxVpadNum.load();
     snap.rumbleActive = m_rumble.isActive();
     snap.video = m_video.stats();
+    snap.inputPerf = m_input.perfStats();
     snap.audioDecoded = m_audio.decodedPackets();
     snap.audioDropped = m_audio.droppedPackets();
     snap.audioConcealed = m_audio.concealedPackets();

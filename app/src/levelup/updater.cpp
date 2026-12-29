@@ -724,7 +724,6 @@ bool parseEncoding(std::string_view enc, Encoding& out) {
 
 std::vector<std::string> defaultManifestUrls() {
     return {
-        "https://levelup.niujuyan.de5.net/update.json",
         "https://gh-proxy.com/https://raw.githubusercontent.com/John-L-CN/levelup-switch/main/update.json",
         "https://cdn.jsdelivr.net/gh/John-L-CN/levelup-switch@main/update.json",
         "https://raw.githubusercontent.com/John-L-CN/levelup-switch/main/update.json",

@@ -43,7 +43,7 @@ int main() {
         const std::string devId = "0123456789abcdef0123456789abcdef";
         const std::string ci = buildClientInfoJson(devId);
         const std::string expectedPrefix =
-            R"({"screen":"3040*1904","os":"16","sdkVersion":36,"deviceId":"0123456789abcdef0123456789abcdef")";
+            R"({"screen":"1280*720","os":"16","sdkVersion":36,"deviceId":"0123456789abcdef0123456789abcdef")";
         assert(ci.rfind(expectedPrefix, 0) == 0);
         assert(ci.find(R"("ipAddressIpv4":"","ipAddress":""})") != std::string::npos);
         // 设备报文里的 model / device 必须是本客户端的机型标识 dxlinuxtv
@@ -57,13 +57,14 @@ int main() {
         // 公共参数 + 固定密钥参与签名：基准向量（改动任何公共参数都会让它失配）
         const auto params = buildSignedParams(
             nlohmann::json{{"gameId", "2zkaqmg1"}}, devId, cred, 1700000000123LL);
-        assert(params.at("sig") == "cda194359bd9ee90c130f32a2c0715ed");
+        assert(params.at("sig") == "cb03cbec874fc7cd65b76947540bfaea");
+        assert(params.at("channelCode") == "daxia");
 
         const auto payloadJson = nlohmann::json::parse(
             buildSignedPayloadJson(nlohmann::json{{"gameId", "2zkaqmg1"}}, devId, cred, 1700000000123LL));
         assert(payloadJson.at("apiKey") == kApiKey);
         assert(payloadJson.at("appVer") == kAppVer);
-        assert(payloadJson.at("sig") == "cda194359bd9ee90c130f32a2c0715ed");
+        assert(payloadJson.at("sig") == "cb03cbec874fc7cd65b76947540bfaea");
 
         const std::map<std::string, std::string> prefixCase = {{"a", "9"}, {"a2", "1"}};
         assert(signParams(prefixCase) == "5515236751bece33f340b4e28ed5673a");
@@ -84,6 +85,104 @@ int main() {
         assert(parseUserInfoEnvelope(envData, ui));
         assert(ui.hpMinutes() == 60);
         assert(ui.mpMinutes() == 15);
+
+        // 闲时/忙时 + 类原生 ×1.5 的当前时段折算分钟
+        UserInfo power;
+        power.idleTime = true;
+        power.hpPower = 200;
+        power.hpPowerDuration = 1200;
+        power.mpPower = 6000;
+        power.mpPowerDuration = 36000;
+        auto mins = convertPowerToPeriodMinutes(power, 0);
+        assert(mins.hp == 20 && mins.mp == 600);
+        power.idleTime = false;
+        mins = convertPowerToPeriodMinutes(power, 0);
+        assert(mins.hp == 10 && mins.mp == 300);
+        mins = convertPowerToPeriodMinutes(power, 1);
+        assert(mins.hp == 6 && mins.mp == 200);
+        power.idleTime = true;
+        mins = convertPowerToPeriodMinutes(power, 1);
+        assert(mins.hp == 13 && mins.mp == 400);
+        power.hpPowerDuration = 0;
+        power.idleTime = true;
+        mins = convertPowerToPeriodMinutes(power, 0);
+        assert(mins.hp == 20);
+        power.hpPower = 0;
+        power.idleTime = false;
+        mins = convertPowerToPeriodMinutes(power, 0);
+        assert(mins.hp == 0);
+    }
+
+    // 3b. startGame resolution + userconfig choose parsing
+    {
+        std::string err;
+        GameStartInfo si;
+        nlohmann::json startData = {
+            {"proData", "opaque"},
+            {"gameName", "Test Game"},
+            {"resolution", 1},
+            {"tid", "tid-123"},
+            {"gameDuration", {{"remainDuration", 59700}, {"remainPower", "1234"}}},
+            {"platformInfo", {{"userId", "u1"}, {"pkgName", 274}}},
+        };
+        assert(parseGameStartEnvelope(startData, startData.dump(), si, &err));
+        assert(si.resolution == 1);
+        assert(si.pkgName == 274 && si.userId == "u1");
+        assert(si.tid == "tid-123");
+        assert(si.remainDuration == 59700);
+        assert(si.remainPower == 1234);
+
+        auto legacyData = startData;
+        legacyData.erase("resolution");
+        GameStartInfo legacy;
+        assert(parseGameStartEnvelope(legacyData, "", legacy, &err));
+        assert(legacy.resolution == 0);
+
+        nlohmann::json cfgData;
+        cfgData["configList"] = nlohmann::json::array();
+        cfgData["configList"].push_back({{"configId", 0}, {"choose", 1}});
+        int choose = -1;
+        assert(parseUserConfigEnvelope(cfgData, 0, choose, &err));
+        assert(choose == 1);
+
+        cfgData["configList"][0]["choose"] = 0;
+        assert(parseUserConfigEnvelope(cfgData, 0, choose, &err));
+        assert(choose == 0);
+
+        assert(!parseUserConfigEnvelope(nlohmann::json::object(), 0, choose, &err));
+        assert(!parseUserConfigEnvelope(cfgData, 1, choose, &err));
+    }
+
+    // 3c. consumeData / rechargeQRCode parsing (官方游戏内菜单与续费弹窗数据源)
+    {
+        ConsumeDataInfo consume;
+        nlohmann::json consumeJson = {
+            {"duration", "3725"},
+            {"power", 40},
+            {"hpPower", "0"},
+            {"mpPower", 120},
+            {"desc", "本次游玩"},
+        };
+        assert(parseConsumeDataEnvelope(consumeJson, consume));
+        assert(consume.duration == 3725);
+        assert(consume.power == 40);
+        assert(consume.hpPower == 0);
+        assert(consume.mpPower == 120);
+        assert(consume.desc == "本次游玩");
+        std::string err;
+        assert(!parseConsumeDataEnvelope(nlohmann::json(nullptr), consume, &err));
+
+        RechargeQRCodeResult qr;
+        nlohmann::json qrJson = {
+            {"type", 1},
+            {"codeId", "abc"},
+            {"buffer", "aGVsbG8="},
+            {"msg", "ok"},
+        };
+        assert(parseRechargeQRCodeEnvelope(qrJson, qr));
+        assert(qr.type == 1 && qr.codeId == "abc" && qr.buffer == "aGVsbG8=");
+        qrJson["buffer"] = "";
+        assert(!parseRechargeQRCodeEnvelope(qrJson, qr));
     }
 
     // 4. ProtoLite CGMessage + BuildLaunchGameProto + GameResource + AllocVPad + HeartbeatRsp
@@ -116,6 +215,25 @@ int main() {
         assert(getFieldString(lf, 7) == devJson);
         assert(getFieldString(lf, 8) == stJson);
         assert(getFieldU64(lf, 10) == 65535ULL);
+
+        // BE cmd=29 CGNtfGameCharge 余额提醒字段解析（field4=left、6=event、7=used、8=oldLeft）
+        std::vector<uint8_t> chargePb;
+        appendVarintField(chargePb, 2, 202905);
+        appendVarintField(chargePb, 3, 274);
+        appendVarintField(chargePb, 4, 300);
+        appendVarintField(chargePb, 5, 1700000000000LL);
+        appendVarintField(chargePb, 6, 0);
+        appendVarintField(chargePb, 7, 120);
+        appendVarintField(chargePb, 8, 420);
+        GameChargeNotify charge;
+        assert(parseGameChargeNotify(chargePb.data(), chargePb.size(), charge));
+        assert(charge.uid == 202905);
+        assert(charge.gid == 274);
+        assert(charge.leftDuration == 300);
+        assert(charge.effectTimestamp == 1700000000000LL);
+        assert(charge.chargeEvent == 0);
+        assert(charge.usedDuration == 120);
+        assert(charge.oldLeftDuration == 420);
 
         // Synthetic GameResource: ipv4="203.0.113.10", portBase=123 -> basePort=12300,
         // plus field 9 domain, repeated field 18 spareResourceAddress, and field 23 region

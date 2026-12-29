@@ -48,6 +48,43 @@
 #undef ABSOLUTE
 #endif
 
+namespace {
+
+std::atomic<bool> g_fastStreamingInput{false};
+std::atomic<bool> g_skipBackgroundClear{false};
+std::atomic<bool> g_pureVideoFrame{false};
+std::atomic<bool> g_lowLatencyVsync{false};
+
+} // namespace
+
+extern "C" {
+
+bool levelupSwitchUseOnDemandSensors() {
+    return true;
+}
+
+bool levelupSwitchDisableSystemButtonThread() {
+    return true;
+}
+
+bool levelupSwitchFastStreamingInput() {
+    return g_fastStreamingInput.load(std::memory_order_relaxed);
+}
+
+bool levelupSwitchSkipBackgroundClear() {
+    return g_skipBackgroundClear.load(std::memory_order_relaxed);
+}
+
+bool levelupSwitchPureVideoFrame() {
+    return g_pureVideoFrame.load(std::memory_order_relaxed);
+}
+
+bool levelupSwitchLowLatencyVsync() {
+    return g_lowLatencyVsync.load(std::memory_order_relaxed);
+}
+
+} // extern "C"
+
 namespace levelup::ui {
 
 namespace {
@@ -202,9 +239,16 @@ input::GyroMode toInputGyroMode(int cfgMode) {
 }
 
 input::GyroTarget toInputGyroTarget(int cfgTarget) {
-    return normalizeGyroTarget(cfgTarget) == AppConfig::kGyroTargetMouse
-               ? input::GyroTarget::RelativeMouse
-               : input::GyroTarget::RightStick;
+    switch (normalizeGyroTarget(cfgTarget)) {
+    case AppConfig::kGyroTargetMouse:
+        return input::GyroTarget::RelativeMouse;
+    case AppConfig::kGyroTargetLeftStick:
+        return input::GyroTarget::LeftStick;
+    case AppConfig::kGyroTargetFlight:
+        return input::GyroTarget::FlightStick;
+    default:
+        return input::GyroTarget::RightStick;
+    }
 }
 
 const char* gyroModeShortLabel(int cfgMode) {
@@ -219,7 +263,16 @@ const char* gyroModeShortLabel(int cfgMode) {
 }
 
 const char* gyroTargetShortLabel(int cfgTarget) {
-    return normalizeGyroTarget(cfgTarget) == AppConfig::kGyroTargetMouse ? "鼠标" : "右摇杆";
+    switch (normalizeGyroTarget(cfgTarget)) {
+    case AppConfig::kGyroTargetMouse:
+        return "鼠标";
+    case AppConfig::kGyroTargetLeftStick:
+        return "左摇杆";
+    case AppConfig::kGyroTargetFlight:
+        return "皇牌空战";
+    default:
+        return "右摇杆";
+    }
 }
 
 int nextGyroSensitivityPreset(int current) {
@@ -385,6 +438,7 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
             updateSessionInfoTick();
             updateLowBalanceNotice();
         }
+        updateBorealisPowerHooks();
         if (m_windowFocused || m_exiting || m_popRequested) {
             return;
         }
@@ -656,6 +710,10 @@ LevelUpStreamView::LevelUpStreamView(GameEntry game,
 }
 
 LevelUpStreamView::~LevelUpStreamView() {
+    g_fastStreamingInput.store(false, std::memory_order_relaxed);
+    g_skipBackgroundClear.store(false, std::memory_order_relaxed);
+    g_pureVideoFrame.store(false, std::memory_order_relaxed);
+    g_lowLatencyVsync.store(false, std::memory_order_relaxed);
     m_alive->store(false);
     m_exiting = true;
     m_stopping->store(true);
@@ -728,6 +786,12 @@ void LevelUpStreamView::pollDockOperationMode() {
     if (m_exiting || m_popRequested) {
         return;
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (m_lastDockPollTime != std::chrono::steady_clock::time_point{} &&
+        now - m_lastDockPollTime < std::chrono::milliseconds(500)) {
+        return;
+    }
+    m_lastDockPollTime = now;
     const bool docked = (appletGetOperationMode() == AppletOperationMode_Console);
     if (docked == m_lastDocked) {
         return;
@@ -791,6 +855,12 @@ void LevelUpStreamView::startSession() {
     m_recentPacketsLost = 0;
     m_recentPacketsRecv = 0;
     m_hudLine.clear();
+    m_renewalDialogOpen = false;
+    m_sessionDurationSynced = false;
+    m_sessionBaseDurationSec = 0;
+    m_sessionBaseAt = {};
+    m_sessionShownTotalSec = -1;
+    hideLowBalanceNotice();
     setBorealisInputsBlocked(false);
 
     SessionLaunchConfig lcfg;
@@ -827,6 +897,8 @@ void LevelUpStreamView::startSession() {
     lcfg.gyroMode = toInputGyroMode(m_cfg.gyroMode);
     lcfg.gyroTarget = toInputGyroTarget(m_cfg.gyroTarget);
     lcfg.gyroSensitivityPercent = normalizeGyroSensitivity(m_cfg.gyroSensitivity);
+    lcfg.gyroAntiDeadzonePercent = normalizeGyroAntiDeadzone(m_cfg.gyroAntiDeadzone);
+    lcfg.gyroInvertX = m_cfg.gyroInvertX;
     lcfg.gyroInvertY = m_cfg.gyroInvertY;
     lcfg.dualPadAuto = m_cfg.dualPadAuto;
 
@@ -840,6 +912,9 @@ void LevelUpStreamView::startSession() {
     m_modeToastTime = {};
     m_orchestrator.setOverlayButtonRects(false, {}, {});
 
+#ifdef LEVELUP_RX_PROFILE
+    m_drawWindow = {};
+#endif
     m_orchestrator.start(lcfg);
 }
 
@@ -959,11 +1034,66 @@ void LevelUpStreamView::onFocusLost() {
     setBorealisInputsBlocked(false);
 }
 
+void LevelUpStreamView::updateBorealisPowerHooks() {
+    const bool lowBalanceVisible =
+        m_lowBalanceBox && m_lowBalanceBox->getVisibility() == brls::Visibility::VISIBLE;
+    const bool fastInput =
+        !m_exiting && !m_popRequested && m_windowFocused &&
+        m_uiPhase == SessionPhase::Streaming &&
+        !m_overlayOpen && !m_errorDialogOpen && !m_renewalDialogOpen &&
+        !m_swkbdOpen && !m_virtualKeyboard.isOpen() && !lowBalanceVisible;
+    g_fastStreamingInput.store(fastInput, std::memory_order_relaxed);
+
+    const bool firstFrameDecoded = m_orchestrator.hasFirstFrameDecoded();
+    const int vw = m_lastVideoFrameW > 0 ? m_lastVideoFrameW : m_targetWidth;
+    int vh = m_lastVideoFrameH > 0 ? m_lastVideoFrameH : m_targetHeight;
+    if (vw == 1920 && vh == 1088) {
+        vh = 1080;
+    }
+    const int sw = m_videoSurfaceW > 0 ? m_videoSurfaceW : 1280;
+    const int sh = m_videoSurfaceH > 0 ? m_videoSurfaceH : 720;
+    const float visAspect =
+        (vw > 0 && vh > 0) ? (static_cast<float>(vh) / static_cast<float>(vw)) : 0.0f;
+    const float screenAspect =
+        (sw > 0 && sh > 0) ? (static_cast<float>(sh) / static_cast<float>(sw)) : 0.0f;
+    const bool fullScreenVideoCoversViewport =
+        visAspect > 0.0f && screenAspect > 0.0f &&
+        std::fabs(visAspect - screenAspect) < 0.005f;
+    const bool skipClear =
+        firstFrameDecoded && m_uiPhase == SessionPhase::Streaming &&
+        m_windowFocused && !m_exiting && !m_popRequested && fullScreenVideoCoversViewport;
+    g_skipBackgroundClear.store(skipClear, std::memory_order_relaxed);
+
+    const bool modeToastVisible =
+        !m_modeToastText.empty() &&
+        m_modeToastTime != std::chrono::steady_clock::time_point{} &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_modeToastTime).count() < 1900;
+    const bool pureVideoFrame =
+        skipClear &&
+        !m_cfg.showStatsHud &&
+        !m_touchControlsVisible &&
+        !m_virtualKeyboard.isOpen() &&
+        !m_overlayOpen && !m_errorDialogOpen && !m_renewalDialogOpen &&
+        !m_swkbdOpen && !lowBalanceVisible &&
+        !modeToastVisible;
+    g_pureVideoFrame.store(pureVideoFrame, std::memory_order_relaxed);
+
+    const bool lowLatencyVsync =
+        m_cfg.lowLatencyMode && firstFrameDecoded &&
+        m_uiPhase == SessionPhase::Streaming &&
+        m_windowFocused && !m_exiting && !m_popRequested &&
+        !m_overlayOpen && !m_errorDialogOpen && !m_renewalDialogOpen &&
+        !m_swkbdOpen && !m_virtualKeyboard.isOpen();
+    g_lowLatencyVsync.store(lowLatencyVsync, std::memory_order_relaxed);
+}
+
 void LevelUpStreamView::onWindowFocusChanged(bool focused) {
     if (m_windowFocused == focused) {
         return;
     }
     m_windowFocused = focused;
+    updateBorealisPowerHooks();
     logInfo(std::string("[StreamView] window focus ") + (focused ? "gained" : "lost"));
 
     if (!focused) {
@@ -1138,12 +1268,31 @@ void LevelUpStreamView::draw(NVGcontext* vg,
         glClear(GL_COLOR_BUFFER_BIT);
     }
 #endif
+    bool freshFrame = false;
     AVFrameHolder::instance().get([this, vg, surfaceWidth, surfaceHeight](AVFrame* frame) {
+        if (frame && frame->width > 0 && frame->height > 0) {
+            m_lastVideoFrameW = frame->width;
+            m_lastVideoFrameH = frame->height;
+        }
         if (m_renderer) {
             m_renderer->draw(vg, surfaceWidth, surfaceHeight, frame, 0);
         }
-    });
+    }, &freshFrame);
+#ifdef LEVELUP_RX_PROFILE
+    const auto drawUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (m_drawWindow.record(drawUs, freshFrame)) {
+        logInfo("[Draw] ms=" + std::to_string((drawUs - m_drawWindow.start) / 1000) +
+                " fresh=" + std::to_string(m_drawWindow.fresh) +
+                " draws=" + std::to_string(m_drawWindow.draws) +
+                " maxGapUs=" + std::to_string(m_drawWindow.maxGap) +
+                " gaps100ms=" + std::to_string(m_drawWindow.stalls));
+        m_drawWindow.advance(drawUs);
+    }
 #endif
+#endif
+
+    updateBorealisPowerHooks();
 
     const bool firstFrameDecoded = m_orchestrator.hasFirstFrameDecoded();
     if (m_uiPhase == SessionPhase::Streaming && firstFrameDecoded) {
@@ -1723,7 +1872,7 @@ void LevelUpStreamView::toggleTouchMouseMode() {
 }
 
 void LevelUpStreamView::openPauseOverlay() {
-    if (m_overlayOpen || m_exiting || m_errorDialogOpen) {
+    if (m_overlayOpen || m_exiting || m_errorDialogOpen || m_renewalDialogOpen) {
         return;
     }
     if (m_virtualKeyboard.isOpen()) {
@@ -1773,6 +1922,12 @@ void LevelUpStreamView::openPauseOverlay() {
     title->setTextColor(pal.inkPrimary);
     titleRow->addView(title);
     panel->addView(titleRow);
+
+    m_overlayAlive = std::make_shared<std::atomic<bool>>(true);
+    m_sessionDurationSynced = false;
+    m_sessionBaseDurationSec = 0;
+    m_sessionBaseAt = {};
+    m_sessionShownTotalSec = -1;
 
     const auto snap = m_orchestrator.stats();
     const int subW = snap.video.width > 0 ? snap.video.width : m_targetWidth;
@@ -1884,6 +2039,7 @@ void LevelUpStreamView::openPauseOverlay() {
             }
             self->m_cfg.lowLatencyMode = on;
             self->m_orchestrator.setLowLatencyMode(on);
+            self->updateBorealisPowerHooks();
             self->m_store.saveConfig(self->m_cfg);
             if (self->m_onConfigChanged) {
                 self->m_onConfigChanged(self->m_cfg);
@@ -2073,7 +2229,7 @@ void LevelUpStreamView::openPauseOverlay() {
 
     auto* gyroTargetRow = new AppleSelectorRow(
         "陀螺仪映射",
-        {"右摇杆", "相对鼠标"},
+        {"右摇杆", "相对鼠标", "左摇杆", "皇牌空战"},
         normalizeGyroTarget(m_cfg.gyroTarget),
         pal,
         [self, alive](int idx) {
@@ -2113,6 +2269,47 @@ void LevelUpStreamView::openPauseOverlay() {
         },
         62.0f);
     list->addView(gyroSensRow);
+
+    auto* gyroAntiDeadzoneRow = new AppleSliderRow(
+        "陀螺仪去死区",
+        0,
+        AppConfig::kGyroAntiDeadzoneMax,
+        5,
+        normalizeGyroAntiDeadzone(m_cfg.gyroAntiDeadzone),
+        "%",
+        pal,
+        [self, alive](int val) {
+            if (!alive->load()) {
+                return;
+            }
+            const int clamped = normalizeGyroAntiDeadzone(val);
+            self->m_cfg.gyroAntiDeadzone = clamped;
+            self->m_orchestrator.setGyroAntiDeadzonePercent(clamped);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        62.0f);
+    list->addView(gyroAntiDeadzoneRow);
+
+    auto* gyroInvertXRow = new AppleToggleRow(
+        "陀螺仪 X 轴反转",
+        m_cfg.gyroInvertX,
+        pal,
+        [self, alive](bool on) {
+            if (!alive->load()) {
+                return;
+            }
+            self->m_cfg.gyroInvertX = on;
+            self->m_orchestrator.setGyroInvertX(on);
+            self->m_store.saveConfig(self->m_cfg);
+            if (self->m_onConfigChanged) {
+                self->m_onConfigChanged(self->m_cfg);
+            }
+        },
+        46.0f);
+    list->addView(gyroInvertXRow);
 
     auto* gyroInvertRow = new AppleToggleRow(
         "陀螺仪 Y 轴反转",
@@ -2566,6 +2763,7 @@ void LevelUpStreamView::showRenewalNoticeDialog() {
         return;
     }
     if (m_overlayOpen) {
+        // 暂停菜单本身是一个 Activity，必须先收起，否则关闭续费弹窗后 exitStream 会只弹掉暂停菜单。
         dismissPauseOverlay(false, false, /*keepPaused=*/true);
     }
     hideLowBalanceNotice();
@@ -2657,6 +2855,51 @@ void LevelUpStreamView::showRenewalNoticeDialog() {
     panel->addView(exitBtn);
 
     backdrop->addView(panel);
+
+    // 官方 2.0.3 同款左下角游玩时长/消耗胶囊（从菜单移出，固定显示在左下角）
+    const NVGcolor limeAccent = nvgRGB(204, 255, 0); // @color/color_ccff00
+    const NVGcolor pillWhite = nvgRGB(255, 255, 255);
+    auto* playSummaryPill = new StyledSurfaceBox(brls::Axis::ROW);
+    playSummaryPill->setPositionType(brls::PositionType::ABSOLUTE);
+    playSummaryPill->setPositionLeft(24.0f);
+    playSummaryPill->setPositionBottom(16.0f);
+    playSummaryPill->setHeight(34.0f);
+    playSummaryPill->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
+    playSummaryPill->setAlignItems(brls::AlignItems::CENTER);
+    playSummaryPill->setSurfaceRadius(17.0f);
+    playSummaryPill->setSurfaceColors(nvgRGBA(53, 53, 53, 232), nvgRGBA(255, 255, 255, 41));
+    playSummaryPill->setSurfaceBorderWidth(1.0f);
+    playSummaryPill->setHideHighlight(true);
+    playSummaryPill->setFocusable(false);
+
+    auto* timerIcon = new VectorIconView(VectorIconKind::Timer, 16.0f, limeAccent);
+    timerIcon->setMarginRight(8.0f);
+    playSummaryPill->addView(timerIcon);
+
+    auto makePillLabel = [](const std::string& text, NVGcolor color, float marginRight = 0.0f) {
+        auto* lbl = new brls::Label();
+        lbl->setText(text);
+        lbl->setFontSize(13.0f);
+        lbl->setSingleLine(true);
+        lbl->setTextColor(color);
+        if (marginRight > 0.0f) {
+            lbl->setMarginRight(marginRight);
+        }
+        return lbl;
+    };
+
+    playSummaryPill->addView(makePillLabel("游玩时长", pillWhite, 6.0f));
+    m_sessionTimeValue = makePillLabel("--:--:--", pillWhite, 16.0f);
+    playSummaryPill->addView(m_sessionTimeValue);
+    playSummaryPill->addView(makePillLabel("游玩消耗", pillWhite, 6.0f));
+    playSummaryPill->addView(makePillLabel("HP", limeAccent, 4.0f));
+    m_sessionHpValue = makePillLabel("--", pillWhite, 10.0f);
+    playSummaryPill->addView(m_sessionHpValue);
+    playSummaryPill->addView(makePillLabel("MP", limeAccent, 4.0f));
+    m_sessionMpValue = makePillLabel("--", pillWhite, 0.0f);
+    playSummaryPill->addView(m_sessionMpValue);
+    backdrop->addView(playSummaryPill);
+
     backdrop->registerAction(
         "返回",
         brls::BUTTON_B,
@@ -2812,6 +3055,51 @@ void LevelUpStreamView::showFailureDialog(const std::string& stageText, const st
     panel->addView(backBtn);
 
     backdrop->addView(panel);
+
+    // 官方 2.0.3 同款左下角游玩时长/消耗胶囊（从菜单移出，固定显示在左下角）
+    const NVGcolor limeAccent = nvgRGB(204, 255, 0); // @color/color_ccff00
+    const NVGcolor pillWhite = nvgRGB(255, 255, 255);
+    auto* playSummaryPill = new StyledSurfaceBox(brls::Axis::ROW);
+    playSummaryPill->setPositionType(brls::PositionType::ABSOLUTE);
+    playSummaryPill->setPositionLeft(24.0f);
+    playSummaryPill->setPositionBottom(16.0f);
+    playSummaryPill->setHeight(34.0f);
+    playSummaryPill->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
+    playSummaryPill->setAlignItems(brls::AlignItems::CENTER);
+    playSummaryPill->setSurfaceRadius(17.0f);
+    playSummaryPill->setSurfaceColors(nvgRGBA(53, 53, 53, 232), nvgRGBA(255, 255, 255, 41));
+    playSummaryPill->setSurfaceBorderWidth(1.0f);
+    playSummaryPill->setHideHighlight(true);
+    playSummaryPill->setFocusable(false);
+
+    auto* timerIcon = new VectorIconView(VectorIconKind::Timer, 16.0f, limeAccent);
+    timerIcon->setMarginRight(8.0f);
+    playSummaryPill->addView(timerIcon);
+
+    auto makePillLabel = [](const std::string& text, NVGcolor color, float marginRight = 0.0f) {
+        auto* lbl = new brls::Label();
+        lbl->setText(text);
+        lbl->setFontSize(13.0f);
+        lbl->setSingleLine(true);
+        lbl->setTextColor(color);
+        if (marginRight > 0.0f) {
+            lbl->setMarginRight(marginRight);
+        }
+        return lbl;
+    };
+
+    playSummaryPill->addView(makePillLabel("游玩时长", pillWhite, 6.0f));
+    m_sessionTimeValue = makePillLabel("--:--:--", pillWhite, 16.0f);
+    playSummaryPill->addView(m_sessionTimeValue);
+    playSummaryPill->addView(makePillLabel("游玩消耗", pillWhite, 6.0f));
+    playSummaryPill->addView(makePillLabel("HP", limeAccent, 4.0f));
+    m_sessionHpValue = makePillLabel("--", pillWhite, 10.0f);
+    playSummaryPill->addView(m_sessionHpValue);
+    playSummaryPill->addView(makePillLabel("MP", limeAccent, 4.0f));
+    m_sessionMpValue = makePillLabel("--", pillWhite, 0.0f);
+    playSummaryPill->addView(m_sessionMpValue);
+    backdrop->addView(playSummaryPill);
+
     backdrop->registerAction(
         "返回大厅",
         brls::BUTTON_B,

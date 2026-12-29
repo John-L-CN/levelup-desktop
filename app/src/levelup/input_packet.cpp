@@ -111,62 +111,69 @@ std::vector<uint8_t> buildHeartbeatPacket(uint64_t tsMs) {
     return wrapPacket(inner, kTypeBeat);
 }
 
+void fillGamepadPacket(uint8_t out[kGamepadPacketBytes],
+                       uint32_t seq,
+                       uint64_t tsMs,
+                       uint16_t vpadId,
+                       const GamepadState& st,
+                       uint16_t activeControllerCount) {
+    // 8-byte wrapPacket header (kTypeControl, innerLen=46) + 46-byte inner = 54 bytes total.
+    // Matches Android PacketCreator.a(short s=activeControllerCount, short s2=vpadId, ...):
+    //   inner[10..11] = activeControllerCount (1 for solo, 2 for dual-pad)
+    //   inner[12..13] = vpadId (assigned per pad: 1 for P1, 2 for P2, ...)
+    putU16LE(out + 0, kTypeControl);
+    putU16LE(out + 2, 50U); // inner.size() + 4
+    putU32LE(out + 4, 46U); // inner.size()
+
+    uint8_t* inner = out + 8;
+    inner[0] = 0x00;
+    inner[1] = 0x00;
+    inner[2] = 0x00;
+    inner[3] = 0x1E;
+
+    inner[4] = 12;
+    inner[5] = 0;
+    inner[6] = 0;
+    inner[7] = 0;
+
+    inner[8] = 26;
+    inner[9] = 0;
+
+    putU16LE(inner + 10, activeControllerCount);
+    putU16LE(inner + 12, vpadId);
+
+    inner[14] = 20;
+    inner[15] = 0;
+
+    putU16LE(inner + 16, st.buttons);
+    inner[18] = st.leftTrigger;
+    inner[19] = st.rightTrigger;
+
+    putU16LE(inner + 20, static_cast<uint16_t>(st.lx));
+    putU16LE(inner + 22, static_cast<uint16_t>(st.ly));
+    putU16LE(inner + 24, static_cast<uint16_t>(st.rx));
+    putU16LE(inner + 26, static_cast<uint16_t>(st.ry));
+
+    inner[28] = 156;
+    inner[29] = 0;
+    inner[30] = 0;
+    inner[31] = 0;
+
+    inner[32] = 85;
+    inner[33] = 0;
+
+    putU32LE(inner + 34, seq);
+    putU64LE(inner + 38, tsMs);
+}
+
 std::vector<uint8_t> buildGamepadPacket(uint32_t seq,
                                         uint64_t tsMs,
                                         uint16_t vpadId,
                                         const GamepadState& st,
                                         uint16_t activeControllerCount) {
-    // inner = 34 bytes before 12-byte tail -> 46 bytes total inside wrapPacket -> 54 bytes total with 8-byte header
-    // Matches Android PacketCreator.a(short s=activeControllerCount, short s2=vpadId, ...):
-    //   inner[10..11] = activeControllerCount (1 for solo, 2 for dual-pad)
-    //   inner[12..13] = vpadId (assigned per pad: 1 for P1, 2 for P2, ...)
-    std::vector<uint8_t> inner;
-    inner.reserve(46);
-
-    inner.push_back(0x00);
-    inner.push_back(0x00);
-    inner.push_back(0x00);
-    inner.push_back(0x1E);
-
-    inner.push_back(12);
-    inner.push_back(0);
-    inner.push_back(0);
-    inner.push_back(0);
-
-    inner.push_back(26);
-    inner.push_back(0);
-
-    inner.push_back(static_cast<uint8_t>(activeControllerCount & 0xFFU));
-    inner.push_back(static_cast<uint8_t>((activeControllerCount >> 8U) & 0xFFU));
-
-    inner.push_back(static_cast<uint8_t>(vpadId & 0xFFU));
-    inner.push_back(static_cast<uint8_t>((vpadId >> 8U) & 0xFFU));
-
-    inner.push_back(20);
-    inner.push_back(0);
-
-    inner.push_back(static_cast<uint8_t>(st.buttons & 0xFFU));
-    inner.push_back(static_cast<uint8_t>((st.buttons >> 8U) & 0xFFU));
-    inner.push_back(st.leftTrigger);
-    inner.push_back(st.rightTrigger);
-
-    const int16_t axes[4] = {st.lx, st.ly, st.rx, st.ry};
-    for (int16_t ax : axes) {
-        const uint16_t u = static_cast<uint16_t>(ax);
-        inner.push_back(static_cast<uint8_t>(u & 0xFFU));
-        inner.push_back(static_cast<uint8_t>((u >> 8U) & 0xFFU));
-    }
-
-    inner.push_back(156);
-    inner.push_back(0);
-    inner.push_back(0);
-    inner.push_back(0);
-
-    inner.push_back(85);
-    inner.push_back(0);
-
-    appendTail(inner, seq, tsMs);
-    return wrapPacket(inner, kTypeControl);
+    std::vector<uint8_t> out(kGamepadPacketBytes);
+    fillGamepadPacket(out.data(), seq, tsMs, vpadId, st, activeControllerCount);
+    return out;
 }
 
 std::vector<uint8_t> buildMouseMoveAbsolute(uint32_t seq, uint64_t tsMs, uint16_t x, uint16_t y) {

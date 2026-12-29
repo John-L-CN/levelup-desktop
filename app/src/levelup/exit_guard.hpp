@@ -84,11 +84,24 @@ void finishExitGuard();
 
 /// 失焦（后台）时把帧率压到 2 fps。这样在串流（NoSuspend）模式下 applet 消息（含退出请求）
 /// 仍能被及时处理，同时不会把 deko3d 的三缓冲全部写满后把主循环卡死在 presentImage 上。
+/// 在大厅（SuspendHomeSleep）模式下后台由系统直接挂起，始终保持 vsync（0），避免休眠唤醒
+/// 丢失 OnFocusState 事件后限帧卡死在 2 fps。
 void installBackgroundFrameLimiter();
 
 /// 控制 Horizon OS 在切到 HOME 桌面时是否允许直接挂起（冻结）本进程：
-///   - true（大厅）：AppletFocusHandlingMode_SuspendHomeSleep，后台零功耗零发热
+///   - true（大厅）：AppletFocusHandlingMode_SuspendHomeSleep，后台零功耗零发热，并恢复 vsync
 ///   - false（串流）：AppletFocusHandlingMode_NoSuspend，保持 WebRTC/心跳不断连
 void setBackgroundSuspendAllowed(bool allow);
+
+/// 查询当前是否处于大厅（SuspendHomeSleep）模式；串流（NoSuspend）模式下返回 false。
+bool isBackgroundSuspendAllowed();
+
+/// 控制大厅空闲自适应限帧：true 时大厅降至 20fps，交互瞬间恢复 vsync(0)；
+/// 串流（NoSuspend）模式下忽略此标志。
+void setLobbyIdleFrameLimit(bool idle);
+
+/// 按当前 suspend 模式与系统实际焦点状态（appletGetFocusState）校正限帧设置，
+/// 防止长休眠唤醒后回到大厅仍停留在后台 2 fps 限帧。
+void syncFrameLimiter();
 
 } // namespace levelup

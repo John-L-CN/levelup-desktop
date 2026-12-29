@@ -13,7 +13,7 @@
 #include "levelup/ui_feedback.hpp"
 #include "levelup/ytcx_client.hpp"
 
-#include <Settings.hpp>
+#include "levelup/runtime_paths.hpp"
 #include <borealis/core/touch/tap_gesture.hpp>
 #include "levelup/ui/image_utils.hpp"
 
@@ -1082,6 +1082,8 @@ brls::View* LevelUpLobbyActivity::createContentView() {
     // 兜底轮询：在 SuspendHomeSleep 或部分引导环境下，从系统设置切回前台时
     // OnFocusState 事件可能未触发或被合并；仅在前台大厅时每 500ms 检查一次系统主题。
     m_lastThemePollTime = std::chrono::steady_clock::now();
+    m_lastLobbyActivity = m_lastThemePollTime;
+    m_lobbyIdleApplied = false;
     m_seenResumeEpoch = resumeEpoch();
     m_lastPollWallMs = unixMillisNow();
     m_lastPollSteadyMs = steadyMillisNow();
@@ -1089,8 +1091,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
         if (!alive->load()) {
             return;
         }
+        if (!levelup::isBackgroundSuspendAllowed()) {
+            return;
+        }
         if (isForegroundActivity()) {
-            flushReadyCovers(2);
             // 标签栏重建 / 换分辨率后要等一帧布局才知道药丸的真实宽度，所以放到这里做。
             if (m_categoryScrollPending) {
                 scrollCategoryStripToSelected(false);
@@ -1100,6 +1104,53 @@ brls::View* LevelUpLobbyActivity::createContentView() {
             return;
         }
         const auto now = std::chrono::steady_clock::now();
+        const bool fg = isForegroundActivity();
+        size_t flushedCovers = 0;
+        bool hasPendingCovers = false;
+        if (fg) {
+            flushedCovers = flushReadyCovers(2);
+            {
+                std::lock_guard lock(m_readyCoverMu);
+                hasPendingCovers = !m_readyCoverQueue.empty();
+            }
+        }
+
+        // 大厅空闲自适应帧率：交互/封面刷新瞬间恢复 60fps，持续空闲 2.5s 后降至 20fps
+        // （进入 LevelUpStreamView 后由 setBackgroundSuspendAllowed(false) 自动接管 60fps）
+        bool hasLobbyActivity = (flushedCovers > 0) || hasPendingCovers ||
+                                !brls::Application::currentTouchState.empty();
+        if (!hasLobbyActivity) {
+            const auto& cs = brls::Application::getControllerState();
+            for (size_t i = 0; i < brls::_BUTTON_MAX; ++i) {
+                if (cs.buttons[i]) {
+                    hasLobbyActivity = true;
+                    break;
+                }
+            }
+            if (!hasLobbyActivity) {
+                for (size_t i = 0; i < brls::_AXES_MAX; ++i) {
+                    if (std::fabs(cs.axes[i]) > 0.15f) {
+                        hasLobbyActivity = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hasLobbyActivity) {
+            m_lastLobbyActivity = now;
+            if (m_lobbyIdleApplied) {
+                m_lobbyIdleApplied = false;
+                levelup::setLobbyIdleFrameLimit(false);
+            }
+        } else if (!m_lobbyIdleApplied &&
+                   (now - m_lastLobbyActivity) >= std::chrono::milliseconds(2500)) {
+            m_lobbyIdleApplied = true;
+            levelup::setLobbyIdleFrameLimit(true);
+        }
+
+        if (!fg) {
+            return;
+        }
         if (now - m_lastThemePollTime < std::chrono::milliseconds(500)) {
             return;
         }
@@ -1126,6 +1177,10 @@ brls::View* LevelUpLobbyActivity::createContentView() {
         if (wokeNow) {
             m_seenResumeEpoch = resumeEpoch();
             m_nextUserInfoRefreshAllowed = now + std::chrono::seconds(4);
+            m_lastLobbyActivity = now;
+            m_lobbyIdleApplied = false;
+            levelup::setBackgroundSuspendAllowed(true);
+            levelup::syncFrameLimiter();
             logInfo("[Lobby] system wake detected (epoch=" + std::to_string(m_seenResumeEpoch) +
                     "), deferring background poll 4s");
             input::zeroAllVibrationDevices("lobby-wake");
@@ -1402,6 +1457,12 @@ void LevelUpLobbyActivity::applyResponsiveLayout() {
 }
 
 void LevelUpLobbyActivity::onResume() {
+    // 回到大厅时确保恢复 SuspendHomeSleep 与 vsync，防止长休眠唤醒丢失焦点事件后卡在 2fps。
+    m_lobbyIdleApplied = false;
+    m_lastLobbyActivity = std::chrono::steady_clock::now();
+    levelup::setLobbyIdleFrameLimit(false);
+    levelup::setBackgroundSuspendAllowed(true);
+    levelup::syncFrameLimiter();
     // 回到大厅时把震动归零一次：上一局串流的强度、或 borealis clearVibration() 在
     // 手柄 style 变化时误写的满幅，都会让手柄在大厅里一直震。
     input::zeroAllVibrationDevices("lobby-resume");
@@ -1587,8 +1648,9 @@ void LevelUpLobbyActivity::coverWorkerLoop() {
     }
 }
 
-void LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
+size_t LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
     const uint64_t currentGen = m_gridGeneration.load();
+    size_t flushed = 0;
     for (size_t i = 0; i < maxPerFrame; ++i) {
         ReadyCoverTask ready;
         {
@@ -1597,15 +1659,17 @@ void LevelUpLobbyActivity::flushReadyCovers(size_t maxPerFrame) {
                 m_readyCoverQueue.pop_front();
             }
             if (m_readyCoverQueue.empty()) {
-                return;
+                return flushed;
             }
             ready = std::move(m_readyCoverQueue.front());
             m_readyCoverQueue.pop_front();
         }
         if (ready.generation == m_gridGeneration.load() && ready.target) {
             applyRgbaTexture(ready.target, ready.rgba, ready.imgW, ready.imgH);
+            ++flushed;
         }
     }
+    return flushed;
 }
 
 void LevelUpLobbyActivity::enqueueCover(
@@ -2901,6 +2965,9 @@ void LevelUpLobbyActivity::openGameDetailModal(const GameEntry& game) {
 }
 
 void LevelUpLobbyActivity::launchGame(const GameEntry& game) {
+    m_lobbyIdleApplied = false;
+    m_lastLobbyActivity = std::chrono::steady_clock::now();
+    levelup::setLobbyIdleFrameLimit(false);
     if (m_prewarmCancel) {
         m_prewarmCancel->store(true);
     }
@@ -4347,8 +4414,8 @@ void LevelUpLobbyActivity::openFaqModal() {
     addSection("一 · 连接中断（玩到一半或刚进画面弹出）",
                {
                    {"WebRTC PeerConnection closed",
-                    "云端与 Switch 之间的实时传输通道被关闭。最常见是云端游戏崩溃、容器重启或被平台回收；其次是同一账号在其它手机/电脑/Switch 上启动游戏把本局顶下线；也可能是 Wi-Fi 瞬断、休眠唤醒后网络未恢复，或路由器/校园网拦截了 UDP 传输。",
-                    "先点「重试」；反复出现时，在 Switch 设置里重连 Wi-Fi（优先 5GHz 并靠近路由器），确认没有其它设备同时用本账号开游戏，并检查剩余时长是否已耗尽。"},
+                    "云端与 Switch 之间的实时传输通道被关闭。最常见是云端游戏崩溃退出、容器重启或被平台回收（含闲置/异常回收）；也可能是本机 Wi-Fi 瞬断、休眠唤醒后网络未恢复、路由器 UDP 会话超时，或校园网/公司网限制 UDP，少数为剩余时长耗尽或平台会话到期主动断开。",
+                    "先点「重试」；反复出现时，在 Switch 设置里重连 Wi-Fi（优先 5GHz 并靠近路由器），检查账号剩余时长是否已耗尽；若每次固定玩一段时间后断，多为平台单局时长或闲置策略限制。"},
                    {"WebRTC PeerConnection disconnected / failed",
                     "网络链路中断或 NAT 打洞失败。多发生在 Wi-Fi 信号弱、隔墙干扰大、路由器 UDP 会话超时、网络切换或休眠唤醒之后。",
                     "靠近路由器或换用 5GHz Wi-Fi，避免复杂的校园网/公司网/公共热点；在 Switch「设置 → 互联网」重连网络后重试。"},
@@ -4379,8 +4446,8 @@ void LevelUpLobbyActivity::openFaqModal() {
                     "当前计费档位对应的 HP/MP 或可玩时长已用完。注意「1080p 准原生 (1.5x)」按 1.5 倍费率消耗，时长掉得更快。",
                     "在账号管理里查看/充值时长，或在设置中心改用更低费率的画质档位后再启动。"},
                    {"申请实例失败含 1001 / 运行中 / running，或云端已有游戏在运行",
-                    "上次异常退出、断电或崩溃导致云端旧实例还没释放；或同一账号正在另一台设备上运行游戏。",
-                    "客户端启动时会自动清理残留实例并重试一次；若仍失败，先退出其它设备上的游戏，或等 1–2 分钟让平台回收旧实例后再启动。"},
+                    "平台同一账号只允许一个客户端游玩：另一台设备正在连接/游玩时，第二个客户端申请实例会被直接拒绝进入（不会顶掉对方）；若所有设备都没在玩，则是上次异常退出残留的云端实例还没释放。",
+                    "第二个客户端遇到此提示属于正常拦截，换到正在玩的那台设备继续玩即可；若是无人在玩的残留占用，等 1–2 分钟让平台回收旧实例后再启动（客户端也会自动清理并重试一次）。"},
                    {"画质配置同步失败",
                     "启动前把画质档位同步到账号的接口请求失败，通常是网络瞬断或接口超时，并不是画质文件损坏。",
                     "确认网络稳定后点「重试」；只在固定某档出现时可先在设置中心换一档画质再启动。"},
@@ -4858,7 +4925,7 @@ void LevelUpLobbyActivity::openSettingsModal() {
 
     auto* gyroTargetCell = new AppleSelectorRow(
         "陀螺仪输出模式",
-        {"右摇杆（通用兼容）", "相对鼠标（FPS 精准）"},
+        {"右摇杆（通用兼容）", "相对鼠标（FPS 精准）", "左摇杆（飞行/驾驶）", "皇牌空战（翻转左摇杆+LB/RB）"},
         normalizeGyroTarget(m_cfg.gyroTarget),
         pal,
         [this](int idx) {
@@ -4880,6 +4947,30 @@ void LevelUpLobbyActivity::openSettingsModal() {
             m_store.saveConfig(m_cfg);
         });
     list->addView(gyroSensCell);
+
+    auto* gyroAntiDeadzoneCell = new AppleSliderRow(
+        "陀螺仪去死区",
+        0,
+        AppConfig::kGyroAntiDeadzoneMax,
+        5,
+        normalizeGyroAntiDeadzone(m_cfg.gyroAntiDeadzone),
+        "%",
+        pal,
+        [this](int val) {
+            m_cfg.gyroAntiDeadzone = normalizeGyroAntiDeadzone(val);
+            m_store.saveConfig(m_cfg);
+        });
+    list->addView(gyroAntiDeadzoneCell);
+
+    auto* gyroInvertXCell = new AppleToggleRow(
+        "陀螺仪反转 X 轴",
+        m_cfg.gyroInvertX,
+        pal,
+        [this](bool on) {
+            m_cfg.gyroInvertX = on;
+            m_store.saveConfig(m_cfg);
+        });
+    list->addView(gyroInvertXCell);
 
     auto* gyroInvertCell = new AppleToggleRow(
         "陀螺仪反转 Y 轴",
@@ -5739,7 +5830,7 @@ void LevelUpLobbyActivity::openUpdateModal(const updater::UpdateManifest& manife
         laterBtn->setEnabled(true);
         brls::Application::giveFocus(laterBtn);
 
-        const std::string launchPath = Settings::instance().launch_path();
+        const std::string launchPath = levelup::launchPath();
         const std::string dataDir = m_store.rootDir();
 
         m_updateDownloadThread = std::thread([this,

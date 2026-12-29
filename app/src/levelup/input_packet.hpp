@@ -80,6 +80,15 @@ std::vector<uint8_t> buildCursorPacket(bool show);
 std::vector<uint8_t> buildImeModePacket(bool cloudIme);
 std::vector<uint8_t> buildHeartbeatPacket(uint64_t tsMs);
 
+constexpr size_t kGamepadPacketBytes = 54;
+
+void fillGamepadPacket(uint8_t out[kGamepadPacketBytes],
+                       uint32_t seq,
+                       uint64_t tsMs,
+                       uint16_t vpadId,
+                       const GamepadState& st,
+                       uint16_t activeControllerCount = 1);
+
 std::vector<uint8_t> buildGamepadPacket(uint32_t seq,
                                         uint64_t tsMs,
                                         uint16_t vpadId,

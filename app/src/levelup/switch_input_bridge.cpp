@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
 #include <switch.h>
@@ -21,6 +22,62 @@
 
 namespace levelup::input {
 namespace {
+
+bool axisChangedSignificantly(int16_t cur, int16_t prev) {
+    if (cur == prev) return false;
+    if (cur == 0 || prev == 0) return true;
+    return std::abs(static_cast<int32_t>(cur) - static_cast<int32_t>(prev)) >= 64;
+}
+
+bool gamepadChangedSignificantly(const GamepadState& cur, const GamepadState& prev) {
+    if (cur.buttons != prev.buttons ||
+        cur.leftTrigger != prev.leftTrigger ||
+        cur.rightTrigger != prev.rightTrigger) {
+        return true;
+    }
+    return axisChangedSignificantly(cur.lx, prev.lx) ||
+           axisChangedSignificantly(cur.ly, prev.ly) ||
+           axisChangedSignificantly(cur.rx, prev.rx) ||
+           axisChangedSignificantly(cur.ry, prev.ry);
+}
+
+#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+void configureInputThreadScheduling() {
+    s32 preferredCore = -1;
+    u64 affinityMask = 0;
+    s32 targetCore = -1;
+    if (R_SUCCEEDED(svcGetThreadCoreMask(&preferredCore, &affinityMask, CUR_THREAD_HANDLE))) {
+        int ordinal = 1; // Prefer Core 1 (isolate from UI/deko3d on Core 0 and NVDEC on Core 2)
+        s32 lastAllowed = -1;
+        for (s32 core = 0; core < 64; ++core) {
+            if ((affinityMask & (1ULL << core)) == 0) {
+                continue;
+            }
+            lastAllowed = core;
+            if (ordinal == 0) {
+                targetCore = core;
+                break;
+            }
+            ordinal--;
+        }
+        if (targetCore < 0) {
+            targetCore = lastAllowed;
+        }
+        if (targetCore >= 0) {
+            // Pin strictly to targetCore when available, fallback to preferred core with full mask.
+            const Result pinRc = svcSetThreadCoreMask(
+                CUR_THREAD_HANDLE, targetCore, static_cast<u32>(1ULL << targetCore));
+            if (R_FAILED(pinRc)) {
+                svcSetThreadCoreMask(CUR_THREAD_HANDLE, targetCore, static_cast<u32>(affinityMask));
+            }
+        }
+    }
+    // Raise above Borealis main thread (0x20) so 250Hz HID polling is never starved by UI/render.
+    const Result prioRc = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x1F);
+    logInfo("[Input] worker thread scheduled: core=" + std::to_string(targetCore) +
+            " prio=0x1F rc=0x" + std::to_string(static_cast<unsigned>(prioRc)));
+}
+#endif
 
 inline int16_t clampAxis16(int32_t v) {
     return static_cast<int16_t>(std::clamp<int32_t>(v, -32768, 32767));
@@ -40,7 +97,10 @@ inline float applyGyroDeadzone(float rate, float deadzone) {
     return rate > 0.0f ? (absR - deadzone) : -(absR - deadzone);
 }
 
-// Convert Switch native SixAxis sample to SDL-aligned Player Space rates (yawRight, pitchUp).
+// Convert Switch native SixAxis sample to SDL-aligned Player Space rates:
+// - outYawRight:  horizontal turn around world-up (right > 0)
+// - outPitchUp:   pitch around local +X (nose up > 0, before invertY)
+// - outRollRight: steering-wheel roll around player-forward axis orthogonal to world-up (right > 0)
 // Switch native: +X right, +Y top, +Z out of screen; acceleration points down along gravity.
 // SDL frame:     +X right, +Y out of screen (up when flat), +Z toward player.
 void computePlayerSpaceRates(float cwx,
@@ -48,21 +108,116 @@ void computePlayerSpaceRates(float cwx,
                              float cwz,
                              float upY,
                              float upZ,
+                             bool invertX,
                              bool invertY,
                              float& outYawRight,
-                             float& outPitchUp) {
+                             float& outPitchUp,
+                             float* outRollRight = nullptr,
+                             float* outRawYawRight = nullptr) {
     const float gx = cwx;   // Pitch UP > 0
-    const float gy = cwz;   // Flat Yaw LEFT > 0
-    const float gz = -cwy;  // Flat Roll LEFT / Upright Yaw RIGHT > 0
+    const float gy = cwz;   // Flat Yaw LEFT > 0 / Upright Roll LEFT > 0
+    const float gz = -cwy;  // Flat Roll LEFT > 0 / Upright Yaw RIGHT > 0
+
+    // Normalize YZ projection of world-up so yaw & roll remain strictly orthogonal at any pitch angle.
+    const float upYZ = std::hypot(upY, upZ);
+    const float uY = (upYZ > 1e-4f) ? (upY / upYZ) : 0.70710678f;
+    const float uZ = (upYZ > 1e-4f) ? (upZ / upYZ) : -0.70710678f;
 
     // TotK / GyroWiki Player Space projection (zero pitch-to-yaw cross-talk).
-    const float worldYawLeft = gy * upY + gz * upZ;
+    const float worldYawLeft = gy * uY + gz * uZ;
     const float worldYawRight = -worldYawLeft;
     const float localHorizMag = std::hypot(gy, gz);
     constexpr float kYawRelaxFactor = 1.41f;
     const float yawMag = std::min(std::fabs(worldYawRight) * kYawRelaxFactor, localHorizMag);
-    outYawRight = (worldYawRight >= 0.0f) ? yawMag : -yawMag;
+    const float relaxedYawRight = (worldYawRight >= 0.0f) ? yawMag : -yawMag;
+
+    // Orthogonal roll around player-forward vector (-uZ, uY):
+    // flat (uY=1, uZ=0): rollRight = -gz = +cwy; upright (uY=0, uZ=-1): rollRight = -gy = -cwz.
+    const float worldRollRight = gy * uZ - gz * uY;
+
+    if (outRawYawRight) {
+        *outRawYawRight = worldYawRight;
+    }
+    if (outRollRight) {
+        *outRollRight = invertX ? -worldRollRight : worldRollRight;
+    }
+    outYawRight = invertX ? -relaxedYawRight : relaxedYawRight;
     outPitchUp = invertY ? -gx : gx;
+}
+
+inline bool isStickGyroTarget(GyroTarget target) {
+    return target == GyroTarget::RightStick ||
+           target == GyroTarget::LeftStick ||
+           target == GyroTarget::FlightStick;
+}
+
+inline bool isLeftStickGyroTarget(GyroTarget target) {
+    return target == GyroTarget::LeftStick || target == GyroTarget::FlightStick;
+}
+
+void updateFlightRudder(float rawYawRight,
+                        int sensitivityPercent,
+                        int8_t* hysteresisState,
+                        bool& outLeft,
+                        bool& outRight) {
+    const int clampedSens = std::clamp(sensitivityPercent, 25, 300);
+    const float sens = static_cast<float>(clampedSens) / 100.0f;
+    const float effectiveYaw = rawYawRight * sens;
+    constexpr float kEngage = 0.06f;  // ~21.6 deg/s at 100% sensitivity
+    constexpr float kRelease = 0.03f; // hysteresis release threshold
+
+    int8_t dir = hysteresisState ? *hysteresisState : 0;
+    if (effectiveYaw <= -kEngage) {
+        dir = -1;
+    } else if (effectiveYaw >= kEngage) {
+        dir = 1;
+    } else if (dir < 0 && effectiveYaw > -kRelease) {
+        dir = 0;
+    } else if (dir > 0 && effectiveYaw < kRelease) {
+        dir = 0;
+    }
+    if (hysteresisState) {
+        *hysteresisState = dir;
+    }
+    outLeft = (dir < 0);
+    outRight = (dir > 0);
+}
+
+constexpr float kTwoPi = 6.283185307179586f;
+
+inline float smoothingAlpha(float hz, float dt) {
+    const float f = hz * kTwoPi * dt;
+    return f / (1.0f + f);
+}
+
+inline float smoothStep(float start, float end, float value) {
+    const float t = std::clamp((value - start) / (end - start), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Official 2.0.3 GameGyroController.sendGyroInput dual-gain curve (rad/s -> unit circle [-1, 1]).
+void mapGyroRadiansToUnitStick(float yawRad,
+                               float pitchUpRad,
+                               float& outX,
+                               float& outY) {
+    constexpr float kPrecisionGain = 1.0f;
+    constexpr float kFastTurnGain = 3.0f;
+    constexpr float kAccelStartRad = 0.25f;
+    constexpr float kAccelEndRad = 1.0f;
+
+    const float mag = std::hypot(yawRad, pitchUpRad);
+    if (mag <= 0.0f || !std::isfinite(mag)) {
+        outX = 0.0f;
+        outY = 0.0f;
+        return;
+    }
+    const float t = std::clamp((mag - kAccelStartRad) / (kAccelEndRad - kAccelStartRad), 0.0f, 1.0f);
+    float gain = (t * t * (3.0f - 2.0f * t)) * (kFastTurnGain - kPrecisionGain) + kPrecisionGain;
+    if (mag * gain > 1.0f) {
+        gain = 1.0f / mag;
+    }
+    outX = yawRad * gain;
+    outY = pitchUpRad * gain;
 }
 
 GyroAimOutput mapGyroRatesToOutput(float rawYawRight,
@@ -72,6 +227,8 @@ GyroAimOutput mapGyroRatesToOutput(float rawYawRight,
                                    float dtSec,
                                    float& mouseAccumX,
                                    float& mouseAccumY,
+                                   int antiDeadzonePercent,
+                                   GyroSmoothing* stickSmoothing = nullptr,
                                    float* outDeadzonedYaw = nullptr,
                                    float* outDeadzonedPitch = nullptr) {
     GyroAimOutput out{};
@@ -107,34 +264,120 @@ GyroAimOutput mapGyroRatesToOutput(float rawYawRight,
     mouseAccumX = 0.0f;
     mouseAccumY = 0.0f;
 
-    // RightStick mode: ~2x baseline sensitivity + smooth anti-deadzone & counter-curve
-    // so 100% stick sensitivity tracks 100% mouse smoothly across typical 15-20% inner stick deadzones.
-    constexpr float kStickAntiDeadzone = 5200.0f;       // ~16% inner deadzone clearance
-    constexpr float kBoostRampTurnsPerSec = 0.010f;     // smooth ramp into anti-deadzone
-    constexpr float kFullStickTurnsPerSecAt100 = 0.22f; // ~79 deg/s reaches full stick at 100%
-    constexpr float kCounterCurveExp = 0.78f;           // counteracts games' quadratic stick curve
-    auto mapToStick = [&](float r) -> int32_t {
-        if (r == 0.0f) return 0;
-        const float absR = std::fabs(r);
-        const float sign = r > 0.0f ? 1.0f : -1.0f;
-        const float rampT = std::clamp(absR / kBoostRampTurnsPerSec, 0.0f, 1.0f);
-        const float smoothRamp = rampT * rampT * (3.0f - 2.0f * rampT);
-        const float boost = kStickAntiDeadzone * smoothRamp;
-        const float fullSpeed = kFullStickTurnsPerSecAt100 / sens;
-        const float norm = std::clamp(absR / fullSpeed, 0.0f, 1.0f);
-        const float curved = std::pow(norm, kCounterCurveExp);
-        const float val = sign * (boost + (32767.0f - kStickAntiDeadzone) * curved);
-        return static_cast<int32_t>(std::clamp<float>(std::lround(val), -32767.0f, 32767.0f));
-    };
+    // Official 2.0.3 DS4Windows-style RightStick pipeline:
+    // 1) Convert Switch turns/s -> rad/s and scale by sensitivity
+    // 2) Dual-gain acceleration curve (1.0x precision -> 3.0x fast turn, clamped to unit circle)
+    // 3) One-Euro adaptive smoothing with direction-reversal reset
+    // 4) Circular anti-deadzone mixing (RightStickMixer)
+    const float yawRad = yawRight * kTwoPi * sens;
+    const float pitchRad = pitchUp * kTwoPi * sens;
+    float normX = 0.0f;
+    float normY = 0.0f;
+    mapGyroRadiansToUnitStick(yawRad, pitchRad, normX, normY);
 
-    // Compensate for smaller physical wrist pitch range & lower in-game vertical stick sensitivity.
-    constexpr float kStickPitchScaleRatio = 1.35f;
-    out.stickDx = mapToStick(yawRight);
-    out.stickDy = mapToStick(pitchUp * kStickPitchScaleRatio);
+    if (stickSmoothing) {
+        stickSmoothing->update(dtSec, normX, normY);
+        normX = stickSmoothing->x();
+        normY = stickSmoothing->y();
+    }
+
+    out.stickNormX = normX;
+    out.stickNormY = normY;
+
+    RightStickMixer mixer;
+    mixer.mix(0.0f, 0.0f, normX, normY, antiDeadzonePercent);
+    out.stickDx = static_cast<int32_t>(normalizedAxisToInt16(mixer.x()));
+    out.stickDy = static_cast<int32_t>(normalizedAxisToInt16(mixer.y()));
     return out;
 }
 
 } // namespace
+
+void GyroSmoothing::reset() {
+    m_initialized = false;
+    m_rawX = 0.0f;
+    m_rawY = 0.0f;
+    m_derivativeX = 0.0f;
+    m_derivativeY = 0.0f;
+    m_x = 0.0f;
+    m_y = 0.0f;
+}
+
+void GyroSmoothing::update(float dtSec, float inputX, float inputY) {
+    const float mag = std::hypot(inputX, inputY);
+    if (mag == 0.0f || !std::isfinite(mag)) {
+        reset();
+        return;
+    }
+    const float dt = (m_initialized && dtSec > 1e-4f && dtSec < 0.25f) ? dtSec : 0.01f;
+    if (m_initialized && (m_x * inputX + m_y * inputY) < 0.0f) {
+        reset();
+    }
+    m_initialized = true;
+
+    const float dAlpha = smoothingAlpha(kDerivativeHz, dt);
+    m_derivativeX += (((inputX - m_rawX) / dt) - m_derivativeX) * dAlpha;
+    m_derivativeY += (((inputY - m_rawY) / dt) - m_derivativeY) * dAlpha;
+    m_rawX = inputX;
+    m_rawY = inputY;
+
+    const float cutoffHz = std::hypot(m_derivativeX, m_derivativeY) * kBeta + kMinHz;
+    const float baseAlpha = smoothingAlpha(cutoffHz, dt);
+    const float finalAlpha = baseAlpha + (1.0f - baseAlpha) * smoothStep(0.04f, 0.20f, mag);
+    m_x += (inputX - m_x) * finalAlpha;
+    m_y += (inputY - m_y) * finalAlpha;
+}
+
+void RightStickMixer::mix(float stickX,
+                          float stickY,
+                          float gyroX,
+                          float gyroY,
+                          int antiDeadzonePercent) {
+    if (std::hypot(gyroX, gyroY) < kHalfAxisStep) {
+        m_x = stickX;
+        m_y = stickY;
+        return;
+    }
+    const int clampedAdz = std::clamp(antiDeadzonePercent, 0, 50);
+    const float adz = static_cast<float>(clampedAdz) / 100.0f;
+    const float rem = 1.0f - adz;
+    const float stickMag = std::hypot(stickX, stickY);
+    const float stickScale =
+        (stickMag <= adz || rem <= 1e-6f)
+            ? 0.0f
+            : ((std::min(stickMag, 1.0f) - adz) / rem) / stickMag;
+    const float sumX = stickX * stickScale + gyroX;
+    const float sumY = stickY * stickScale + gyroY;
+    const float sumMag = std::hypot(sumX, sumY);
+    if (sumMag < kHalfAxisStep) {
+        m_x = 0.0f;
+        m_y = 0.0f;
+    } else {
+        const float outScale = (adz + rem * std::min(sumMag, 1.0f)) / sumMag;
+        m_x = sumX * outScale;
+        m_y = sumY * outScale;
+    }
+}
+
+int16_t normalizedAxisToInt16(float value) {
+    const float clamped = std::clamp(value, -1.0f, 1.0f);
+    return static_cast<int16_t>(std::lround(clamped * 32767.0f));
+}
+
+void mixRightStickWithGyro(int16_t stickRx,
+                           int16_t stickRy,
+                           float gyroX,
+                           float gyroY,
+                           int antiDeadzonePercent,
+                           int16_t& outRx,
+                           int16_t& outRy) {
+    const float sx = std::clamp(static_cast<float>(stickRx) / 32767.0f, -1.0f, 1.0f);
+    const float sy = std::clamp(static_cast<float>(stickRy) / 32767.0f, -1.0f, 1.0f);
+    RightStickMixer mixer;
+    mixer.mix(sx, sy, gyroX, gyroY, antiDeadzonePercent);
+    outRx = normalizedAxisToInt16(mixer.x());
+    outRy = normalizedAxisToInt16(mixer.y());
+}
 
 GyroAimOutput computeGyroAim(const GyroSample& sample,
                              GyroTarget target,
@@ -142,7 +385,9 @@ GyroAimOutput computeGyroAim(const GyroSample& sample,
                              bool invertY,
                              float dtSec,
                              float& mouseAccumX,
-                             float& mouseAccumY) {
+                             float& mouseAccumY,
+                             int antiDeadzonePercent,
+                             bool invertX) {
     // Convert Switch gravity vector to SDL world-up: rawUp = (-ax, -az, +ay).
     const float rawUpX = -sample.ax;
     const float rawUpY = -sample.az;
@@ -159,9 +404,17 @@ GyroAimOutput computeGyroAim(const GyroSample& sample,
 
     float yawRight = 0.0f;
     float pitchUp = 0.0f;
-    computePlayerSpaceRates(sample.wx, sample.wy, sample.wz, upY, upZ, invertY, yawRight, pitchUp);
-    return mapGyroRatesToOutput(yawRight, pitchUp, target, sensitivityPercent, dtSec,
-                                mouseAccumX, mouseAccumY);
+    float rollRight = 0.0f;
+    float rawYawRight = 0.0f;
+    computePlayerSpaceRates(sample.wx, sample.wy, sample.wz, upY, upZ, invertX, invertY,
+                            yawRight, pitchUp, &rollRight, &rawYawRight);
+    const float horizRate = (target == GyroTarget::FlightStick) ? rollRight : yawRight;
+    GyroAimOutput out = mapGyroRatesToOutput(horizRate, pitchUp, target, sensitivityPercent, dtSec,
+                                             mouseAccumX, mouseAccumY, antiDeadzonePercent);
+    if (target == GyroTarget::FlightStick) {
+        updateFlightRudder(rawYawRight, sensitivityPercent, nullptr, out.rudderLeft, out.rudderRight);
+    }
+    return out;
 }
 
 void GyroAimProcessor::resetAim() {
@@ -169,6 +422,8 @@ void GyroAimProcessor::resetAim() {
     m_mouseAccumY = 0.0f;
     m_filtYawRight = 0.0f;
     m_filtPitchUp = 0.0f;
+    m_stickSmoothing.reset();
+    m_rudderDir = 0;
     m_lastYawRight = 0.0f;
     m_lastPitchUp = 0.0f;
 }
@@ -194,7 +449,9 @@ GyroAimOutput GyroAimProcessor::processSample(const GyroSample& sample,
                                               GyroTarget target,
                                               int sensitivityPercent,
                                               bool invertY,
-                                              float dtSec) {
+                                              float dtSec,
+                                              int antiDeadzonePercent,
+                                              bool invertX) {
     // 1. Update smoothed gravity-up vector in SDL frame (reject sharp linear-accel spikes).
     const float rawUpX = -sample.ax;
     const float rawUpY = -sample.az;
@@ -258,21 +515,42 @@ GyroAimOutput GyroAimProcessor::processSample(const GyroSample& sample,
     const float cwy = sample.wy - m_biasWy;
     const float cwz = sample.wz - m_biasWz;
 
-    float rawYawRight = 0.0f;
+    float yawRight = 0.0f;
     float rawPitchUp = 0.0f;
-    computePlayerSpaceRates(cwx, cwy, cwz, m_upY, m_upZ, invertY, rawYawRight, rawPitchUp);
+    float rollRight = 0.0f;
+    float rawWorldYawRight = 0.0f;
+    computePlayerSpaceRates(cwx, cwy, cwz, m_upY, m_upZ, invertX, invertY,
+                            yawRight, rawPitchUp, &rollRight, &rawWorldYawRight);
 
-    // Adaptive velocity low-pass filter: smooth at slow aim (~26ms tau) to kill jitter/deadzone chatter,
-    // snappy on fast flicks (~4ms tau) for minimal lag.
-    const float speed = std::hypot(rawYawRight, rawPitchUp);
+    if (isStickGyroTarget(target)) {
+        // RightStick / LeftStick / FlightStick modes use official 2.0.3 DS4Windows-style dual-gain
+        // + One-Euro smoothing (with instant reversal reset) directly on Player Space rates.
+        const float horizRate = (target == GyroTarget::FlightStick) ? rollRight : yawRight;
+        GyroAimOutput out = mapGyroRatesToOutput(horizRate, rawPitchUp, target, sensitivityPercent, dtSec,
+                                                 m_mouseAccumX, m_mouseAccumY, antiDeadzonePercent,
+                                                 &m_stickSmoothing, &m_lastYawRight, &m_lastPitchUp);
+        if (target == GyroTarget::FlightStick) {
+            updateFlightRudder(rawWorldYawRight, sensitivityPercent, &m_rudderDir,
+                               out.rudderLeft, out.rudderRight);
+        } else {
+            m_rudderDir = 0;
+        }
+        return out;
+    }
+
+    m_rudderDir = 0;
+
+    // RelativeMouse mode: adaptive velocity low-pass filter.
+    const float speed = std::hypot(yawRight, rawPitchUp);
     const float blend = std::clamp((speed - 0.03f) / (0.25f - 0.03f), 0.0f, 1.0f);
     const float tau = 0.026f * (1.0f - blend) + 0.004f * blend;
     const float fAlpha = (dtSec > 0.0f) ? std::clamp(dtSec / (tau + dtSec), 0.05f, 1.0f) : 1.0f;
-    m_filtYawRight += fAlpha * (rawYawRight - m_filtYawRight);
+    m_filtYawRight += fAlpha * (yawRight - m_filtYawRight);
     m_filtPitchUp += fAlpha * (rawPitchUp - m_filtPitchUp);
 
     return mapGyroRatesToOutput(m_filtYawRight, m_filtPitchUp, target, sensitivityPercent, dtSec,
-                                m_mouseAccumX, m_mouseAccumY, &m_lastYawRight, &m_lastPitchUp);
+                                m_mouseAccumX, m_mouseAccumY, antiDeadzonePercent,
+                                nullptr, &m_lastYawRight, &m_lastPitchUp);
 }
 
 void GyroAimProcessor::debugState(float& upX,
@@ -632,6 +910,11 @@ void SwitchInputBridge::setSendCallback(SendPacketFn fn) {
     m_sendFn = std::move(fn);
 }
 
+void SwitchInputBridge::setSendBytesCallback(SendBytesFn fn) {
+    std::lock_guard lock(m_cbMu);
+    m_sendBytesFn = std::move(fn);
+}
+
 void SwitchInputBridge::setOverlayComboCallback(OverlayComboFn fn) {
     std::lock_guard lock(m_cbMu);
     m_overlayCb = std::move(fn);
@@ -650,16 +933,42 @@ void SwitchInputBridge::setRoutingChangedCallback(RoutingChangedFn fn) {
 void SwitchInputBridge::start() {
     stop();
     m_paused.store(false);
-    m_vpadId.store(1);
-    m_vpadId2.store(0);
+    m_bgPowerSave.store(false);
+    m_overlayRectDirty.store(true, std::memory_order_release);
+    // SessionOrchestrator already supplies both slots before start().
+    // Keep the preassigned virtual IDs, including non-1 P1 and an absent P2.
     m_p2Connected.store(false);
     m_seq.store(0);
+    m_pollIntervalUs.store(0, std::memory_order_relaxed);
+    m_inputToSendUs.store(0, std::memory_order_relaxed);
+    m_maxPollGapUs.store(0, std::memory_order_relaxed);
+    m_packetsSent.store(0, std::memory_order_relaxed);
+#ifdef LEVELUP_RX_PROFILE
+    m_padRoute = m_padChanges = m_padPressed = 0;
+#endif
     m_running.store(true);
     m_thread = std::thread([this]() { workerLoop(); });
 }
 
+InputPerfSnapshot SwitchInputBridge::perfStats() const {
+    InputPerfSnapshot snap;
+    snap.pollIntervalUs = m_pollIntervalUs.load(std::memory_order_relaxed);
+    snap.inputToSendUs = m_inputToSendUs.load(std::memory_order_relaxed);
+    snap.maxPollGapUs = m_maxPollGapUs.load(std::memory_order_relaxed);
+    snap.packetsSent = m_packetsSent.load(std::memory_order_relaxed);
+#ifdef LEVELUP_RX_PROFILE
+    snap.padRoute = m_padRoute.load(std::memory_order_relaxed);
+    snap.padChanges = m_padChanges.load(std::memory_order_relaxed);
+    snap.padPressed = m_padPressed.load(std::memory_order_relaxed);
+#endif
+    return snap;
+}
+
 void SwitchInputBridge::stop() {
-    m_running.store(false);
+    {
+        std::lock_guard lock(m_cvMu);
+        m_running.store(false);
+    }
     m_cv.notify_all();
     if (m_thread.joinable()) {
         m_thread.join();
@@ -683,7 +992,14 @@ void SwitchInputBridge::stop() {
 }
 
 void SwitchInputBridge::setPaused(bool paused) {
-    const bool prev = m_paused.exchange(paused);
+    bool prev = false;
+    {
+        std::lock_guard lock(m_cvMu);
+        prev = m_paused.exchange(paused);
+    }
+    if (prev != paused) {
+        m_cv.notify_all();
+    }
     if (!prev && paused) {
         SendPacketFn fn;
         {
@@ -701,6 +1017,17 @@ void SwitchInputBridge::setPaused(bool paused) {
             }
         }
         resetExternalTouches();
+    }
+}
+
+void SwitchInputBridge::setBackgroundPowerSave(bool enabled) {
+    bool prev = false;
+    {
+        std::lock_guard lock(m_cvMu);
+        prev = m_bgPowerSave.exchange(enabled);
+    }
+    if (prev != enabled) {
+        m_cv.notify_all();
     }
 }
 
@@ -744,15 +1071,26 @@ void SwitchInputBridge::setGyroSensitivityPercent(int percent) {
     m_gyroSensitivityPercent.store(std::clamp(percent, 25, 300));
 }
 
+void SwitchInputBridge::setGyroAntiDeadzonePercent(int percent) {
+    m_gyroAntiDeadzonePercent.store(std::clamp(percent, 0, 50));
+}
+
+void SwitchInputBridge::setGyroInvertX(bool invert) {
+    m_gyroInvertX.store(invert);
+}
+
 void SwitchInputBridge::setGyroInvertY(bool invert) {
     m_gyroInvertY.store(invert);
 }
 
 void SwitchInputBridge::setOverlayButtonRects(bool visible, TouchHitRect leftBtn, TouchHitRect rightBtn) {
-    std::lock_guard lock(m_overlayRectMu);
-    m_overlayButtonsVisible = visible;
-    m_overlayLeftBtn = leftBtn;
-    m_overlayRightBtn = rightBtn;
+    {
+        std::lock_guard lock(m_overlayRectMu);
+        m_overlayButtonsVisible = visible;
+        m_overlayLeftBtn = leftBtn;
+        m_overlayRightBtn = rightBtn;
+    }
+    m_overlayRectDirty.store(true, std::memory_order_release);
 }
 
 void SwitchInputBridge::processExternalTouches(const TouchPoint* touches,
@@ -815,6 +1153,8 @@ void SwitchInputBridge::resetExternalTouches() {
 
 void SwitchInputBridge::workerLoop() {
 #if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+    configureInputThreadScheduling();
+
     PadState padHandheld{};
     PadState padWireless[4]{};
     padInitialize(&padHandheld, HidNpadIdType_Handheld);
@@ -833,7 +1173,6 @@ void SwitchInputBridge::workerLoop() {
     bool hasGyroHandheld = false;
     if (R_SUCCEEDED(hidGetSixAxisSensorHandles(
             &gyroHandheldHandle, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld))) {
-        hidStartSixAxisSensor(gyroHandheldHandle);
         hasGyroHandheld = true;
     }
 
@@ -841,7 +1180,6 @@ void SwitchInputBridge::workerLoop() {
     bool hasGyroFullKey = false;
     if (R_SUCCEEDED(hidGetSixAxisSensorHandles(
             &gyroFullKeyHandle, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey))) {
-        hidStartSixAxisSensor(gyroFullKeyHandle);
         hasGyroFullKey = true;
     }
 
@@ -849,10 +1187,26 @@ void SwitchInputBridge::workerLoop() {
     bool hasGyroJoyDual = false;
     if (R_SUCCEEDED(hidGetSixAxisSensorHandles(
             gyroJoyDualHandles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual))) {
-        hidStartSixAxisSensor(gyroJoyDualHandles[0]);
-        hidStartSixAxisSensor(gyroJoyDualHandles[1]);
         hasGyroJoyDual = true;
     }
+
+    bool gyroSensorActive = false;
+    HidSixAxisSensorHandle runningGyroHandle{};
+    auto syncGyroSensor = [&](bool wantOn, const HidSixAxisSensorHandle& handle) {
+        if (wantOn) {
+            if (!gyroSensorActive || std::memcmp(&runningGyroHandle, &handle, sizeof(handle)) != 0) {
+                if (gyroSensorActive) {
+                    hidStopSixAxisSensor(runningGyroHandle);
+                }
+                hidStartSixAxisSensor(handle);
+                runningGyroHandle = handle;
+                gyroSensorActive = true;
+            }
+        } else if (gyroSensorActive) {
+            hidStopSixAxisSensor(runningGyroHandle);
+            gyroSensorActive = false;
+        }
+    };
 
     static_assert(nxhid::kA == HidNpadButton_A, "A bit mismatch");
     static_assert(nxhid::kB == HidNpadButton_B, "B bit mismatch");
@@ -874,21 +1228,76 @@ void SwitchInputBridge::workerLoop() {
     int64_t lastGyroMs = 0;
     int64_t lastGyroLogMs = 0;
     uint64_t lastGyroSampleNum = 0;
-    int32_t lastGyroStickDx = 0;
-    int32_t lastGyroStickDy = 0;
+    int missedGyroPolls = 0;
+    float lastGyroNormX = 0.0f;
+    float lastGyroNormY = 0.0f;
+    bool lastRudderLeft = false;
+    bool lastRudderRight = false;
     GyroAimProcessor gyroProc;
     int64_t comboStartMs = 0;
     bool comboFired = false;
+    int wirelessScanDiv = 0;
+    int touchScanDiv = 0;
+    bool anyTouchDown = false;
+    bool cachedOverlayVisible = false;
+    int64_t lastActivityMs = unixMillisNow();
 
     TouchMouseProcessor touchProc;
 
-    auto sendPkt = [&](const std::vector<uint8_t>& pkt) -> bool {
-        SendPacketFn fn;
-        {
-            std::lock_guard lock(m_cbMu);
-            fn = m_sendFn;
+    SendPacketFn cachedSendPkt;
+    SendBytesFn cachedSendBytes;
+    {
+        std::lock_guard lock(m_cbMu);
+        cachedSendPkt = m_sendFn;
+        cachedSendBytes = m_sendBytesFn;
+    }
+
+    auto sendBytes = [&](const uint8_t* data, size_t len) -> bool {
+        if (cachedSendBytes) {
+            return cachedSendBytes(data, len);
         }
-        return fn ? fn(pkt) : false;
+        if (!cachedSendPkt) {
+            std::lock_guard lock(m_cbMu);
+            cachedSendBytes = m_sendBytesFn;
+            cachedSendPkt = m_sendFn;
+            if (cachedSendBytes) {
+                return cachedSendBytes(data, len);
+            }
+        }
+        if (cachedSendPkt) {
+            std::vector<uint8_t> tmp(data, data + len);
+            return cachedSendPkt(tmp);
+        }
+        return false;
+    };
+
+    auto sendPkt = [&](const std::vector<uint8_t>& pkt) -> bool {
+        if (cachedSendBytes) {
+            return cachedSendBytes(pkt.data(), pkt.size());
+        }
+        if (!cachedSendPkt) {
+            std::lock_guard lock(m_cbMu);
+            cachedSendPkt = m_sendFn;
+        }
+        return cachedSendPkt ? cachedSendPkt(pkt) : false;
+    };
+
+    auto sendGamepad = [&](uint32_t seq,
+                           uint64_t tsMs,
+                           uint16_t vpadId,
+                           const GamepadState& st,
+                           uint16_t activeCount) -> bool {
+        uint8_t pkt[kGamepadPacketBytes];
+        fillGamepadPacket(pkt, seq, tsMs, vpadId, st, activeCount);
+        const bool sent = sendBytes(pkt, kGamepadPacketBytes);
+#ifdef LEVELUP_RX_PROFILE
+        if (sent && vpadId == m_vpadId.load()) {
+            const uint32_t route = uint32_t(pkt[18]) | (uint32_t(pkt[19]) << 8) |
+                (uint32_t(pkt[20]) << 16) | (uint32_t(pkt[21]) << 24);
+            m_padRoute.store(route, std::memory_order_relaxed);
+        }
+#endif
+        return sent;
     };
     auto seqFn = [this]() -> uint32_t { return nextSeq(); };
 
@@ -920,14 +1329,59 @@ void SwitchInputBridge::workerLoop() {
     };
 
     auto nextTick = std::chrono::steady_clock::now();
+    auto prevLoopStart = std::chrono::steady_clock::time_point{};
+    uint64_t pollEmaUs = 0;
+    uint64_t sendEmaUs = 0;
+    uint32_t maxGapWindowUs = 0;
+    int64_t maxGapResetMs = unixMillisNow();
 
     while (m_running.load()) {
+        if (m_bgPowerSave.load()) {
+            syncGyroSensor(false, {});
+            gyroProc.resetAim();
+            lastGyroMs = 0;
+            lastGyroSampleNum = 0;
+            missedGyroPolls = 0;
+            lastGyroNormX = 0.0f;
+            lastGyroNormY = 0.0f;
+            lastRudderLeft = false;
+            lastRudderRight = false;
+            comboStartMs = 0;
+            comboFired = false;
+            touchProc.reset(unixMillisNow(), sendPkt, seqFn);
+            {
+                std::unique_lock lock(m_cvMu);
+                m_cv.wait(lock, [this]() { return !m_running.load() || !m_bgPowerSave.load(); });
+            }
+            nextTick = std::chrono::steady_clock::now();
+            prevLoopStart = {};
+            continue;
+        }
+
+        const auto loopStart = std::chrono::steady_clock::now();
+        if (prevLoopStart != std::chrono::steady_clock::time_point{}) {
+            const auto gapUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                loopStart - prevLoopStart).count();
+            const uint64_t clampedGap = static_cast<uint64_t>(std::clamp<int64_t>(gapUs, 0, 999999));
+            pollEmaUs = (pollEmaUs == 0) ? clampedGap : ((pollEmaUs * 15ULL + clampedGap) / 16ULL);
+            m_pollIntervalUs.store(static_cast<uint32_t>(pollEmaUs), std::memory_order_relaxed);
+            if (clampedGap > maxGapWindowUs) {
+                maxGapWindowUs = static_cast<uint32_t>(clampedGap);
+                m_maxPollGapUs.store(maxGapWindowUs, std::memory_order_relaxed);
+            }
+        }
+        prevLoopStart = loopStart;
+
         padUpdate(&padHandheld);
+        const bool scanIdleWireless = ((wirelessScanDiv++ % 20) == 0);
         bool wirelessConn[4] = {false, false, false, false};
         for (int i = 0; i < 4; ++i) {
-            padUpdate(&padWireless[i]);
+            if (i == 0 || padWireless[i].style_set != 0 || scanIdleWireless) {
+                padUpdate(&padWireless[i]);
+            }
             wirelessConn[i] = (padWireless[i].style_set != 0);
         }
+        const auto captureDone = std::chrono::steady_clock::now();
 
         const bool handheldActive = (padHandheld.active_handheld != 0);
         const uint16_t curVPad2 = m_vpadId2.load();
@@ -1045,6 +1499,8 @@ void SwitchInputBridge::workerLoop() {
                     }
                 }
 
+                syncGyroSensor(gyroHandleReady, activeGyro);
+
                 HidSixAxisSensorState states[16]{};
                 const size_t nStates =
                     gyroHandleReady ? hidGetSixAxisSensorStates(activeGyro, states, 16) : 0;
@@ -1068,6 +1524,7 @@ void SwitchInputBridge::workerLoop() {
                 }
 
                 if (newCount > 0) {
+                    missedGyroPolls = 0;
                     const float batchDtSec =
                         (lastGyroMs > 0)
                             ? std::clamp(static_cast<float>(nowMs - lastGyroMs) / 1000.0f, 0.002f, 0.1f)
@@ -1077,12 +1534,16 @@ void SwitchInputBridge::workerLoop() {
 
                     const GyroTarget target = m_gyroTarget.load();
                     const int sens = m_gyroSensitivityPercent.load();
+                    const int antiDeadzone = m_gyroAntiDeadzonePercent.load();
+                    const bool invertX = m_gyroInvertX.load();
                     const bool invertY = m_gyroInvertY.load();
 
                     int32_t sumMouseDx = 0;
                     int32_t sumMouseDy = 0;
-                    int32_t lastStepStickDx = 0;
-                    int32_t lastStepStickDy = 0;
+                    float lastStepNormX = 0.0f;
+                    float lastStepNormY = 0.0f;
+                    bool stepRudderLeft = false;
+                    bool stepRudderRight = false;
                     GyroSample lastGs{};
 
                     for (size_t k = 0; k < newCount; ++k) {
@@ -1096,13 +1557,15 @@ void SwitchInputBridge::workerLoop() {
                             s.acceleration.z,
                         };
                         lastGs = gs;
-                        const GyroAimOutput step =
-                            gyroProc.processSample(gs, gyroActive, target, sens, invertY, perSampleDt);
+                        const GyroAimOutput step = gyroProc.processSample(
+                            gs, gyroActive, target, sens, invertY, perSampleDt, antiDeadzone, invertX);
                         if (gyroActive) {
                             sumMouseDx += step.mouseDx;
                             sumMouseDy += step.mouseDy;
-                            lastStepStickDx = step.stickDx;
-                            lastStepStickDy = step.stickDy;
+                            lastStepNormX = step.stickNormX;
+                            lastStepNormY = step.stickNormY;
+                            stepRudderLeft = step.rudderLeft;
+                            stepRudderRight = step.rudderRight;
                         }
                     }
 
@@ -1116,59 +1579,116 @@ void SwitchInputBridge::workerLoop() {
                                 sendPkt(buildMouseMoveRelative(
                                     nextSeq(), static_cast<uint64_t>(nowMs), dx, dy));
                             }
-                            lastGyroStickDx = 0;
-                            lastGyroStickDy = 0;
+                            lastGyroNormX = 0.0f;
+                            lastGyroNormY = 0.0f;
+                            lastRudderLeft = false;
+                            lastRudderRight = false;
+                        } else if (isLeftStickGyroTarget(target)) {
+                            lastGyroNormX = lastStepNormX;
+                            lastGyroNormY = lastStepNormY;
+                            mixRightStickWithGyro(cur.lx, cur.ly, lastGyroNormX, lastGyroNormY,
+                                                  antiDeadzone, cur.lx, cur.ly);
+                            if (target == GyroTarget::FlightStick) {
+                                lastRudderLeft = stepRudderLeft;
+                                lastRudderRight = stepRudderRight;
+                                if (lastRudderLeft) cur.buttons |= kPadLB;
+                                if (lastRudderRight) cur.buttons |= kPadRB;
+                            } else {
+                                lastRudderLeft = false;
+                                lastRudderRight = false;
+                            }
                         } else {
-                            lastGyroStickDx = lastStepStickDx;
-                            lastGyroStickDy = lastStepStickDy;
-                            cur.rx = clampAxis16(static_cast<int32_t>(cur.rx) + lastGyroStickDx);
-                            cur.ry = clampAxis16(static_cast<int32_t>(cur.ry) + lastGyroStickDy);
+                            lastGyroNormX = lastStepNormX;
+                            lastGyroNormY = lastStepNormY;
+                            lastRudderLeft = false;
+                            lastRudderRight = false;
+                            mixRightStickWithGyro(cur.rx, cur.ry, lastGyroNormX, lastGyroNormY,
+                                                  antiDeadzone, cur.rx, cur.ry);
                         }
 
-                        if ((nowMs - lastGyroLogMs) >= 2000) {
+                        if ((nowMs - lastGyroLogMs) >= 15000) {
                             lastGyroLogMs = nowMs;
                             float ux = 0.0f, uy = 0.0f, uz = 0.0f;
                             float bx = 0.0f, by = 0.0f, bz = 0.0f;
                             float yr = 0.0f, pu = 0.0f;
                             gyroProc.debugState(ux, uy, uz, bx, by, bz, yr, pu);
+                            const int logOutX =
+                                (target == GyroTarget::RelativeMouse)
+                                    ? sumMouseDx
+                                    : (isLeftStickGyroTarget(target) ? static_cast<int>(cur.lx)
+                                                                     : static_cast<int>(cur.rx));
+                            const int logOutY =
+                                (target == GyroTarget::RelativeMouse)
+                                    ? sumMouseDy
+                                    : (isLeftStickGyroTarget(target) ? static_cast<int>(cur.ly)
+                                                                     : static_cast<int>(cur.ry));
                             char msg[256];
                             std::snprintf(
                                 msg, sizeof(msg),
                                 "[Gyro] n=%zu a=(%.2f,%.2f,%.2f) w=(%.3f,%.3f,%.3f) up=(%.2f,%.2f,%.2f) "
-                                "bias=(%.3f,%.3f,%.3f) yr=%.3f pu=%.3f out=(%d,%d)",
+                                "bias=(%.3f,%.3f,%.3f) yr=%.3f pu=%.3f adz=%d%% out=(%d,%d)",
                                 newCount, lastGs.ax, lastGs.ay, lastGs.az, lastGs.wx, lastGs.wy, lastGs.wz,
-                                ux, uy, uz, bx, by, bz, yr, pu,
-                                target == GyroTarget::RelativeMouse ? sumMouseDx : lastGyroStickDx,
-                                target == GyroTarget::RelativeMouse ? sumMouseDy : lastGyroStickDy);
+                                ux, uy, uz, bx, by, bz, yr, pu, antiDeadzone,
+                                logOutX, logOutY);
                             logInfo(msg);
                         }
                     } else {
                         gyroProc.resetAim();
-                        lastGyroStickDx = 0;
-                        lastGyroStickDy = 0;
+                        lastGyroNormX = 0.0f;
+                        lastGyroNormY = 0.0f;
+                        lastRudderLeft = false;
+                        lastRudderRight = false;
                     }
                 } else {
+                    ++missedGyroPolls;
                     if (lastGyroMs == 0) {
                         lastGyroMs = nowMs;
                     }
-                    if (gyroActive && m_gyroTarget.load() == GyroTarget::RightStick) {
-                        // Gentle 7/8 decay across a brief missed poll so stick output doesn't stutter.
-                        lastGyroStickDx = (lastGyroStickDx * 7) / 8;
-                        lastGyroStickDy = (lastGyroStickDy * 7) / 8;
-                        cur.rx = clampAxis16(static_cast<int32_t>(cur.rx) + lastGyroStickDx);
-                        cur.ry = clampAxis16(static_cast<int32_t>(cur.ry) + lastGyroStickDy);
+                    const GyroTarget curTarget = m_gyroTarget.load();
+                    if (gyroActive && isStickGyroTarget(curTarget)) {
+                        // Only decay after >=2 consecutive missed polls to avoid 50Hz phase-jitter sawtooth.
+                        if (missedGyroPolls >= 2) {
+                            lastGyroNormX *= 0.875f;
+                            lastGyroNormY *= 0.875f;
+                            if (std::hypot(lastGyroNormX, lastGyroNormY) < RightStickMixer::kHalfAxisStep) {
+                                lastGyroNormX = 0.0f;
+                                lastGyroNormY = 0.0f;
+                            }
+                        }
+                        if (missedGyroPolls >= 6) {
+                            lastRudderLeft = false;
+                            lastRudderRight = false;
+                            gyroProc.resetAim();
+                        }
+                        if (isLeftStickGyroTarget(curTarget)) {
+                            mixRightStickWithGyro(cur.lx, cur.ly, lastGyroNormX, lastGyroNormY,
+                                                  m_gyroAntiDeadzonePercent.load(), cur.lx, cur.ly);
+                            if (curTarget == GyroTarget::FlightStick) {
+                                if (lastRudderLeft) cur.buttons |= kPadLB;
+                                if (lastRudderRight) cur.buttons |= kPadRB;
+                            }
+                        } else {
+                            mixRightStickWithGyro(cur.rx, cur.ry, lastGyroNormX, lastGyroNormY,
+                                                  m_gyroAntiDeadzonePercent.load(), cur.rx, cur.ry);
+                        }
                     } else if (!gyroActive) {
                         gyroProc.resetAim();
-                        lastGyroStickDx = 0;
-                        lastGyroStickDy = 0;
+                        lastGyroNormX = 0.0f;
+                        lastGyroNormY = 0.0f;
+                        lastRudderLeft = false;
+                        lastRudderRight = false;
                     }
                 }
             } else {
+                syncGyroSensor(false, {});
                 gyroProc.resetAim();
                 lastGyroMs = 0;
                 lastGyroSampleNum = 0;
-                lastGyroStickDx = 0;
-                lastGyroStickDy = 0;
+                missedGyroPolls = 0;
+                lastGyroNormX = 0.0f;
+                lastGyroNormY = 0.0f;
+                lastRudderLeft = false;
+                lastRudderRight = false;
             }
 
             const uint16_t vpad1 = m_vpadId.load();
@@ -1176,68 +1696,122 @@ void SwitchInputBridge::workerLoop() {
             const bool p2Active = routing.p2Connected() && vpad2 > 0;
             const uint16_t activeCount = p2Active ? 2U : 1U;
 
-            if (cur != lastState || (nowMs - lastSendMs) >= 100) {
+            const bool p1Changed = gamepadChangedSignificantly(cur, lastState);
+            if (p1Changed || gyroMode != GyroMode::Off) {
+                lastActivityMs = nowMs;
+            }
+            if (p1Changed || (nowMs - lastSendMs) >= 100) {
                 lastState = cur;
                 lastSendMs = nowMs;
-                sendPkt(buildGamepadPacket(
-                    nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur, activeCount));
+                if (sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur, activeCount)) {
+                    const auto sendUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - captureDone).count();
+                    const uint64_t clampedSend = static_cast<uint64_t>(std::clamp<int64_t>(sendUs, 1, 999999));
+                    sendEmaUs = (sendEmaUs == 0) ? clampedSend : ((sendEmaUs * 7ULL + clampedSend) / 8ULL);
+                    m_inputToSendUs.store(static_cast<uint32_t>(sendEmaUs), std::memory_order_relaxed);
+                    m_packetsSent.fetch_add(1, std::memory_order_relaxed);
+#ifdef LEVELUP_RX_PROFILE
+                    if (p1Changed) m_padChanges.fetch_add(1, std::memory_order_relaxed);
+                    if (cur.buttons) m_padPressed.fetch_add(1, std::memory_order_relaxed);
+#endif
+                }
             }
 
             if (p2Active) {
                 const GamepadState cur2 = mapSwitchHidToGamepad(
                     btns2, stL2.x, stL2.y, stR2.x, stR2.y, m_invertStickY.load(), m_swapAbXy.load());
-                if (!wasP2Sending || cur2 != lastState2 || (nowMs - lastSendMs2) >= 100) {
+                const bool p2Changed = !wasP2Sending || gamepadChangedSignificantly(cur2, lastState2);
+                if (p2Changed) {
+                    lastActivityMs = nowMs;
+                }
+                if (p2Changed || (nowMs - lastSendMs2) >= 100) {
                     lastState2 = cur2;
                     lastSendMs2 = nowMs;
                     wasP2Sending = true;
-                    sendPkt(buildGamepadPacket(
-                        nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeCount));
+                    sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeCount);
                 }
             } else if (wasP2Sending) {
                 wasP2Sending = false;
                 lastState2 = GamepadState{};
                 lastSendMs2 = nowMs;
+                lastActivityMs = nowMs;
                 if (vpad2 > 0) {
-                    sendPkt(buildGamepadPacket(
-                        nextSeq(), static_cast<uint64_t>(nowMs), vpad2, GamepadState{}, 1));
+                    sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, GamepadState{}, 1);
                 }
             }
 
-            {
+            if (m_overlayRectDirty.exchange(false, std::memory_order_acq_rel)) {
                 std::lock_guard rectLock(m_overlayRectMu);
+                cachedOverlayVisible = m_overlayButtonsVisible;
                 touchProc.setOverlayRects(m_overlayButtonsVisible, m_overlayLeftBtn, m_overlayRightBtn);
             }
-            touchProc.setMode(m_touchMouseMode.load(), nowMs, sendPkt, seqFn);
+            const TouchMouseMode touchMode = m_touchMouseMode.load();
+            touchProc.setMode(touchMode, nowMs, sendPkt, seqFn);
 
-            HidTouchScreenState touchState{};
-            TouchPoint pts[2]{};
-            size_t ptCount = 0;
-            if (hidGetTouchScreenStates(&touchState, 1) > 0 && touchState.count > 0) {
-                ptCount = std::min<size_t>(static_cast<size_t>(touchState.count), 2);
-                for (size_t i = 0; i < ptCount; ++i) {
-                    pts[i].x = touchState.touches[i].x;
-                    pts[i].y = touchState.touches[i].y;
+            if (touchMode != TouchMouseMode::Locked || cachedOverlayVisible) {
+                if (anyTouchDown || ((touchScanDiv++ % 3) == 0)) {
+                    HidTouchScreenState touchState{};
+                    TouchPoint pts[2]{};
+                    size_t ptCount = 0;
+                    if (hidGetTouchScreenStates(&touchState, 1) > 0 && touchState.count > 0) {
+                        ptCount = std::min<size_t>(static_cast<size_t>(touchState.count), 2);
+                        for (size_t i = 0; i < ptCount; ++i) {
+                            pts[i].x = touchState.touches[i].x;
+                            pts[i].y = touchState.touches[i].y;
+                        }
+                    }
+                    anyTouchDown = (ptCount > 0);
+                    if (anyTouchDown) {
+                        lastActivityMs = nowMs;
+                    }
+                    touchProc.process(pts, ptCount, nowMs, sendPkt, seqFn);
                 }
+            } else {
+                anyTouchDown = false;
             }
-            touchProc.process(pts, ptCount, nowMs, sendPkt, seqFn);
         } else {
+            syncGyroSensor(false, {});
             gyroProc.resetAim();
             lastGyroMs = 0;
             lastGyroSampleNum = 0;
-            lastGyroStickDx = 0;
-            lastGyroStickDy = 0;
+            missedGyroPolls = 0;
+            lastGyroNormX = 0.0f;
+            lastGyroNormY = 0.0f;
+            lastRudderLeft = false;
+            lastRudderRight = false;
+            anyTouchDown = false;
             touchProc.reset(nowMs, sendPkt, seqFn);
         }
 
-        nextTick += std::chrono::milliseconds(8);
+        if ((nowMs - maxGapResetMs) >= 5000) {
+            maxGapResetMs = nowMs;
+            maxGapWindowUs = 0;
+        }
+
+        // 200Hz (5ms) high-frequency HID polling aligned with Switch IMU native 200Hz cadence;
+        // relax to 16ms (~62Hz) when gyro is Off and idle for >= 3000ms (instant wake on any input),
+        // or 30ms while pause overlay / virtual keyboard is open.
+        const bool pausedNow = m_paused.load();
+        const bool idlePowerSave =
+            !pausedNow &&
+            m_gyroMode.load(std::memory_order_relaxed) == GyroMode::Off &&
+            !anyTouchDown &&
+            (nowMs - lastActivityMs) >= 3000;
+        const auto step = pausedNow
+                              ? std::chrono::milliseconds(30)
+                              : (idlePowerSave ? std::chrono::milliseconds(16)
+                                               : std::chrono::milliseconds(5));
+        nextTick += step;
         const auto nowSteady = std::chrono::steady_clock::now();
-        if (nextTick + std::chrono::milliseconds(24) < nowSteady) {
-            nextTick = nowSteady + std::chrono::milliseconds(8);
+        if (nextTick + std::chrono::milliseconds(16) < nowSteady) {
+            nextTick = nowSteady + step;
         }
         std::unique_lock lock(m_cvMu);
-        m_cv.wait_until(lock, nextTick, [this]() { return !m_running.load(); });
+        m_cv.wait_until(lock, nextTick, [this, pausedNow]() {
+            return !m_running.load() || m_bgPowerSave.load() || (pausedNow && !m_paused.load());
+        });
     }
-    // Note: Do not stop SixAxis handles here because Borealis's SwitchInputManager owns/shares them.
+    syncGyroSensor(false, {});
 #else
 #if !defined(LEVELUP_HOST_TEST)
     auto sendPkt = [&](const std::vector<uint8_t>& pkt) -> bool {

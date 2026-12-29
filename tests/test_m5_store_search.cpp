@@ -309,10 +309,28 @@ int main() {
     // 5. Corrupted / null-typed games_library.json must not throw, falls back to bundled romfs
     {
         std::ofstream ofs(store.libraryCachePath(), std::ios::binary | std::ios::trunc);
-        ofs << R"({"categories":[{"id":1,"name":null}],"games":[{"gid":null,"gameId":"bad","gameName":123}]})";
+        ofs << R"({"categories":[{"id":1,"name":null}],"games":[{"gid":null,"gameId":null,"gameName":123}]})";
         ofs.close();
         const auto lib = store.loadLibrary();
         assert(lib.games.size() == 238);
+    }
+
+    // 6. Gyro target & invertX normalization & persistence (RightStick=0, Mouse=1, LeftStick=2, Flight=3)
+    {
+        assert(normalizeGyroTarget(AppConfig::kGyroTargetStick) == AppConfig::kGyroTargetStick);
+        assert(normalizeGyroTarget(AppConfig::kGyroTargetMouse) == AppConfig::kGyroTargetMouse);
+        assert(normalizeGyroTarget(AppConfig::kGyroTargetLeftStick) == AppConfig::kGyroTargetLeftStick);
+        assert(normalizeGyroTarget(AppConfig::kGyroTargetFlight) == AppConfig::kGyroTargetFlight);
+        assert(normalizeGyroTarget(-1) == AppConfig::kGyroTargetStick);
+        assert(normalizeGyroTarget(99) == AppConfig::kGyroTargetStick);
+
+        AppConfig cfg = store.loadConfig();
+        cfg.gyroTarget = AppConfig::kGyroTargetFlight;
+        cfg.gyroInvertX = true;
+        assert(store.saveConfig(cfg));
+        const AppConfig reloaded = store.loadConfig();
+        assert(reloaded.gyroTarget == AppConfig::kGyroTargetFlight);
+        assert(reloaded.gyroInvertX == true);
     }
 
     fs::remove_all(tmpDir, ec);
