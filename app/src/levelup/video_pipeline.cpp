@@ -377,8 +377,9 @@ int64_t steadyMicrosNow() {
         .count();
 }
 
-#if defined(__SWITCH__) && !defined(LEVELUP_HOST_TEST)
+#if !defined(LEVELUP_HOST_TEST)
 void configureDecodeThreadScheduling() {
+#if defined(__SWITCH__)
     s32 preferredCore = -1;
     u64 affinityMask = 0;
     s32 targetCore = -1;
@@ -410,6 +411,9 @@ void configureDecodeThreadScheduling() {
     const Result prioRc = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x24);
     logInfo("[Video] decode thread scheduled: core=" + std::to_string(targetCore) +
             " prio=0x24 rc=0x" + std::to_string(static_cast<unsigned>(prioRc)));
+#else
+    // Non-Switch platforms keep the default decode thread scheduling.
+#endif
 }
 #endif
 
