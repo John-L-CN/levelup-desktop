@@ -4414,8 +4414,8 @@ void LevelUpLobbyActivity::openFaqModal() {
     addSection("一 · 连接中断（玩到一半或刚进画面弹出）",
                {
                    {"WebRTC PeerConnection closed",
-                    "云端与 Switch 之间的实时传输通道被关闭。最常见是云端游戏崩溃、容器重启或被平台回收；其次是同一账号在其它手机/电脑/Switch 上启动游戏把本局顶下线；也可能是 Wi-Fi 瞬断、休眠唤醒后网络未恢复，或路由器/校园网拦截了 UDP 传输。",
-                    "先点「重试」；反复出现时，在 Switch 设置里重连 Wi-Fi（优先 5GHz 并靠近路由器），确认没有其它设备同时用本账号开游戏，并检查剩余时长是否已耗尽。"},
+                    "云端与 Switch 之间的实时传输通道被关闭。最常见是云端游戏崩溃退出、容器重启或被平台回收（含闲置/异常回收）；也可能是本机 Wi-Fi 瞬断、休眠唤醒后网络未恢复、路由器 UDP 会话超时，或校园网/公司网限制 UDP，少数为剩余时长耗尽或平台会话到期主动断开。",
+                    "先点「重试」；反复出现时，在 Switch 设置里重连 Wi-Fi（优先 5GHz 并靠近路由器），检查账号剩余时长是否已耗尽；若每次固定玩一段时间后断，多为平台单局时长或闲置策略限制。"},
                    {"WebRTC PeerConnection disconnected / failed",
                     "网络链路中断或 NAT 打洞失败。多发生在 Wi-Fi 信号弱、隔墙干扰大、路由器 UDP 会话超时、网络切换或休眠唤醒之后。",
                     "靠近路由器或换用 5GHz Wi-Fi，避免复杂的校园网/公司网/公共热点；在 Switch「设置 → 互联网」重连网络后重试。"},
@@ -4446,8 +4446,8 @@ void LevelUpLobbyActivity::openFaqModal() {
                     "当前计费档位对应的 HP/MP 或可玩时长已用完。注意「1080p 准原生 (1.5x)」按 1.5 倍费率消耗，时长掉得更快。",
                     "在账号管理里查看/充值时长，或在设置中心改用更低费率的画质档位后再启动。"},
                    {"申请实例失败含 1001 / 运行中 / running，或云端已有游戏在运行",
-                    "上次异常退出、断电或崩溃导致云端旧实例还没释放；或同一账号正在另一台设备上运行游戏。",
-                    "客户端启动时会自动清理残留实例并重试一次；若仍失败，先退出其它设备上的游戏，或等 1–2 分钟让平台回收旧实例后再启动。"},
+                    "平台同一账号只允许一个客户端游玩：另一台设备正在连接/游玩时，第二个客户端申请实例会被直接拒绝进入（不会顶掉对方）；若所有设备都没在玩，则是上次异常退出残留的云端实例还没释放。",
+                    "第二个客户端遇到此提示属于正常拦截，换到正在玩的那台设备继续玩即可；若是无人在玩的残留占用，等 1–2 分钟让平台回收旧实例后再启动（客户端也会自动清理并重试一次）。"},
                    {"画质配置同步失败",
                     "启动前把画质档位同步到账号的接口请求失败，通常是网络瞬断或接口超时，并不是画质文件损坏。",
                     "确认网络稳定后点「重试」；只在固定某档出现时可先在设置中心换一档画质再启动。"},
@@ -5101,148 +5101,6 @@ void LevelUpLobbyActivity::openVideoProfileConfirmModal(int nextProfile,
     body->setText(
         "选择 1080p 准原生后，本账号将按 1.5 倍费率计费。\n"
         "其余档位均按 1 倍费率计费。\n"
-        "切换后作用于后续启动的云游戏，是否继续？");
-    body->setFontSize(14.5f);
-    body->setSingleLine(false);
-    body->setTextColor(pal.inkSecondary);
-    body->setMarginBottom(18.0f);
-    panel->addView(body);
-
-    auto* btnRow = new brls::Box(brls::Axis::ROW);
-    btnRow->setJustifyContent(brls::JustifyContent::FLEX_END);
-    btnRow->setAlignItems(brls::AlignItems::CENTER);
-
-    auto closed = std::make_shared<std::atomic<bool>>(false);
-    auto close = [closed]() {
-        if (!closed->exchange(true)) {
-            brls::sync([]() {
-                brls::Application::popActivity(brls::TransitionAnimation::NONE);
-            });
-        }
-    };
-    auto cancelFn = std::make_shared<std::function<void()>>(std::move(onCancel));
-
-    auto* cancelBtn = new ApplePillButton(
-        "取消", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
-    cancelBtn->setMinWidth(116.0f);
-    cancelBtn->setMarginRight(12.0f);
-    cancelBtn->registerClickAction([close, cancelFn](brls::View*) {
-        close();
-        if (cancelFn && *cancelFn) {
-            (*cancelFn)();
-        }
-        return true;
-    });
-    btnRow->addView(cancelBtn);
-
-    auto* confirmBtn = new ApplePillButton(
-        "确认切换 (1.5x)", AppleButtonTone::PrimaryWhenFocused, pal, 44.0f, 13.0f);
-    confirmBtn->setMinWidth(180.0f);
-    confirmBtn->registerClickAction([this, close, nextProfile](brls::View*) {
-        close();
-        applyVideoProfile(nextProfile);
-        return true;
-    });
-    btnRow->addView(confirmBtn);
-    panel->addView(btnRow);
-
-    backdrop->addView(panel);
-    backdrop->registerAction(
-        "返回",
-        brls::BUTTON_B,
-        [close, cancelFn](brls::View*) {
-            close();
-            if (cancelFn && *cancelFn) {
-                (*cancelFn)();
-            }
-            return true;
-        },
-        false,
-        false,
-        brls::SOUND_BACK);
-
-    brls::Application::pushActivity(
-        new TranslucentModalActivity(backdrop), brls::TransitionAnimation::NONE);
-    brls::Application::giveFocus(cancelBtn);
-}
-
-void LevelUpLobbyActivity::applyVideoProfile(int profile) {
-    const int normalized = normalizeVideoProfile(profile);
-    m_cfg.videoProfile = normalized;
-    m_store.saveConfig(m_cfg);
-    updateHeaderUi();
-    logInfo("[Lobby] video profile=" + std::to_string(normalized));
-    syncVideoProfileAsync();
-}
-
-void LevelUpLobbyActivity::syncVideoProfileAsync() {
-    if (m_cfg.cred.sessionKey.empty()) {
-        return;
-    }
-    if (m_qualitySyncBusy.exchange(true)) {
-        return;
-    }
-    if (m_qualitySyncThread.joinable()) {
-        m_qualitySyncThread.join();
-    }
-
-    const std::string deviceId = m_cfg.deviceId;
-    const api::Credentials cred = m_cfg.cred;
-    const int choose = videoProfileBillingTier(m_cfg.videoProfile);
-    std::shared_ptr<std::atomic<bool>> alive = m_alive;
-    m_qualitySyncThread = std::thread([this, alive, deviceId, cred, choose]() {
-        api::Client client(deviceId, cred);
-        std::string err;
-        const bool ok = client.setUserConfig(0, choose, &err, &m_lobbyCancel);
-        if (!ok) {
-            logWarn("[Lobby] video profile sync failed: " + err);
-        }
-        m_qualitySyncBusy.store(false);
-        if (!alive->load()) {
-            return;
-        }
-        brls::sync([alive, ok]() {
-            if (!alive->load()) {
-                return;
-            }
-            if (!ok) {
-                brls::Application::notify("画质设置同步失败，启动游戏时会重试");
-            }
-        });
-    });
-}
-
-void LevelUpLobbyActivity::openVideoProfileConfirmModal(int nextProfile,
-                                                        std::function<void()> onCancel) {
-    const LobbyPalette& pal = currentLobbyPalette(m_isDarkTheme);
-
-    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
-    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
-    backdrop->setAlignItems(brls::AlignItems::CENTER);
-    backdrop->setBackgroundColor(pal.modalBackdrop);
-
-    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-    panel->setWidth(560.0f);
-    panel->setHeight(brls::View::AUTO);
-    panel->setPadding(24.0f);
-    panel->setSurfaceRadius(20.0f);
-    panel->setSurfaceColors(pal.modalBg, pal.modalBorder);
-    panel->setSurfaceBorderWidth(1.0f);
-    panel->setSurfaceShadow(
-        true, pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
-    panel->setAlignItems(brls::AlignItems::STRETCH);
-
-    auto* title = new brls::Label();
-    title->setText("1080p 准原生 · 计费提示");
-    title->setFontSize(20.0f);
-    title->setTextColor(pal.inkPrimary);
-    title->setMarginBottom(10.0f);
-    panel->addView(title);
-
-    auto* body = new brls::Label();
-    body->setText(
-        "选择 1080p 准原生后，本账号将按 1.5 倍费率计费。\n"
-        "其余三档均按 1 倍费率计费。\n"
         "切换后作用于后续启动的云游戏，是否继续？");
     body->setFontSize(14.5f);
     body->setSingleLine(false);

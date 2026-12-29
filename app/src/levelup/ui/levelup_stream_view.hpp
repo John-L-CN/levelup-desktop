@@ -95,7 +95,6 @@ class LevelUpStreamView : public brls::Box {
     bool m_invalidateRendererPending = false;
     bool m_exiting = false;
     bool m_popRequested = false;
-    bool m_timeoutDisconnecting = false;
     bool m_errorDialogOpen = false;
     bool m_timeoutDisconnecting = false;
     std::chrono::steady_clock::time_point m_backgroundLostTime{};
