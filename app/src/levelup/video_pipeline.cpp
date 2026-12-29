@@ -792,8 +792,6 @@ void VideoPipeline::onDepacked(DepackedFrame&& df) {
         flushBeforeFeed = m_heal.onQueuedVclFrame(df.keyframe, nowMs);
     }
 
-    const size_t dataLen = frameData.size();
-    frameData.resize(dataLen + kAvInputPaddingBytes, 0);
 
     bool droppedQueueFull = false;
     {
