@@ -56,14 +56,19 @@ class LevelUpLobbyActivity : public brls::Activity {
     void stopCoverWorker();
     void coverWorkerLoop();
     void enqueueCover(const GameEntry& game, uint64_t gen, brls::Image* target, int texMaxW, int texMaxH);
-    size_t flushReadyCovers(size_t maxPerFrame);
+    void flushReadyCovers(size_t maxPerFrame);
 
     void syncThemeFromSystem(bool forceRebuild);
     void applyChromeTheme();
+    void applyResponsiveLayout();
     void updateHeaderUi();
     bool isForegroundActivity() const;
+    /// 逻辑尺寸 / 物理像素尺寸 / UI 缩放是否与上次建网格时不一致（决定要不要重建网格）。
+    bool displayMetricsChanged() const;
     void rebuildCategoryStrip();
     void rebuildGameGrid();
+    /// 把当前选中的分类药丸滚进可视区（窄屏 / 分类很多时标签栏需要左右滚动）。
+    void scrollCategoryStripToSelected(bool animated);
     std::vector<GameEntry> currentFilteredGames() const;
     bool isFavoriteGame(std::string_view gameId) const;
     bool toggleFavoriteGame(const GameEntry& game);
@@ -119,6 +124,7 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::Label* m_creditName = nullptr;
     brls::Label* m_creditSuffix = nullptr;
     brls::Box* m_header = nullptr;
+    brls::Image* m_brandIcon = nullptr;
     brls::Label* m_brandLabel = nullptr;
     StyledSurfaceBox* m_modeBadgeBox = nullptr;
     brls::Label* m_modeBadge = nullptr;
@@ -136,7 +142,14 @@ class LevelUpLobbyActivity : public brls::Activity {
     StyledSurfaceBox* m_menuBox = nullptr;
     VectorIconView* m_menuIcon = nullptr;
     brls::Label* m_menuLabel = nullptr;
+    brls::Box* m_categoryBar = nullptr;
+    brls::HScrollingFrame* m_categoryScroll = nullptr;
     brls::Box* m_categoryStrip = nullptr;
+    /// 标签栏里的分类药丸（不含左右肩键胶囊），下标与 m_selectedCategory 对应的一支记在
+    /// m_categorySelectedPill 里；窄屏上靠它把选中项滚到可视区中央，否则后面的标签看不到。
+    std::vector<brls::View*> m_categoryPillViews;
+    size_t m_categorySelectedPill = 0;
+    bool m_categoryScrollPending = false;
     AppleScrollingFrame* m_scrollFrame = nullptr;
     brls::Box* m_footer = nullptr;
     brls::Box* m_hintRow = nullptr;
@@ -194,8 +207,13 @@ class LevelUpLobbyActivity : public brls::Activity {
 
     std::optional<GameEntry> m_pendingLaunchGame;
 
-    // 上次重建封面网格时的 UI 缩放（掌机 1.0 / 底座 1.5），用于插拔底座后按新尺寸重解码
+    // 上次重建封面网格时的 UI 缩放与内容区尺寸，用于分辨率/缩放变化后按新尺寸排版并重解码
     float m_coverTexScale = 0.0f;
+    float m_lastLayoutW = 0.0f;
+    float m_lastLayoutH = 0.0f;
+    // 大厅列数现在也看物理像素宽（高 DPI 平板兜底），所以物理尺寸同样要参与变化判定
+    float m_lastLayoutPhysW = 0.0f;
+    float m_lastLayoutPhysH = 0.0f;
 
     // 窗口尺寸/UI 缩放变化与焦点恢复（用于检测浅/深系统主题切换）事件订阅
     brls::VoidEvent::Subscription m_windowSizeSub;
@@ -205,8 +223,6 @@ class LevelUpLobbyActivity : public brls::Activity {
     brls::VoidEvent::Subscription m_runLoopSub;
     bool m_runLoopSubValid = false;
     std::chrono::steady_clock::time_point m_lastThemePollTime{};
-    std::chrono::steady_clock::time_point m_lastLobbyActivity{std::chrono::steady_clock::now()};
-    bool m_lobbyIdleApplied = false;
     std::atomic<bool> m_lobbyCancel{false};
     uint64_t m_seenResumeEpoch = 0;
     int64_t m_lastPollWallMs = 0;

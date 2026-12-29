@@ -271,6 +271,7 @@ enum class VectorIconKind {
     ChevronRight,
     Download,
     Star,
+    Power,
     Timer,
 };
 
@@ -590,6 +591,25 @@ class VectorIconView : public brls::View {
             nvgLineTo(vg, cx, dialY - r * 0.56f);
             nvgMoveTo(vg, cx, dialY);
             nvgLineTo(vg, cx + r * 0.42f, dialY + r * 0.24f);
+            nvgStroke(vg);
+            break;
+        }
+        case VectorIconKind::Power: {
+            // 电源图标：顶部留缺口的圆环 + 竖线（「退出游戏」用）
+            const float r = s * 0.36f;
+            constexpr float kDeg = 3.14159265f / 180.0f;
+            const float strokeW = std::max(1.4f, s * 0.10f);
+            nvgStrokeWidth(vg, strokeW);
+            nvgStrokeColor(vg, col);
+            nvgLineCap(vg, NVG_ROUND);
+
+            nvgBeginPath(vg);
+            nvgArc(vg, cx, cy, r, -55.0f * kDeg, 235.0f * kDeg, NVG_CW);
+            nvgStroke(vg);
+
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx, cy - r * 1.45f);
+            nvgLineTo(vg, cx, cy - r * 0.15f);
             nvgStroke(vg);
             break;
         }
@@ -1141,7 +1161,7 @@ class ApplePillButton : public StyledSurfaceBox {
 
         m_label = new brls::Label();
         m_label->setText(text);
-        m_label->setFontSize(15.0f);
+        m_label->setFontSize(16.0f);
         m_label->setSingleLine(true);
         addView(m_label);
 
@@ -1338,7 +1358,7 @@ class AppleToggleRow : public StyledSurfaceBox {
 
         auto* lbl = new brls::Label();
         lbl->setText(title);
-        lbl->setFontSize(14.5f);
+        lbl->setFontSize(15.5f);
         lbl->setSingleLine(true);
         lbl->setTextColor(pal.inkPrimary);
         lbl->setMarginRight(12.0f);
@@ -1546,13 +1566,13 @@ class AppleSliderRow : public StyledSurfaceBox {
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(title);
-        titleLbl->setFontSize(14.5f);
+        titleLbl->setFontSize(15.5f);
         titleLbl->setSingleLine(true);
         titleLbl->setTextColor(pal.inkPrimary);
         topRow->addView(titleLbl);
 
         m_valueLbl = new brls::Label();
-        m_valueLbl->setFontSize(13.5f);
+        m_valueLbl->setFontSize(14.5f);
         m_valueLbl->setSingleLine(true);
         m_valueLbl->setTextColor(pal.accentText);
         topRow->addView(m_valueLbl);
@@ -1681,7 +1701,7 @@ class AppleSelectorRow : public StyledSurfaceBox {
 
         auto* titleLbl = new brls::Label();
         titleLbl->setText(title);
-        titleLbl->setFontSize(14.5f);
+        titleLbl->setFontSize(15.5f);
         titleLbl->setSingleLine(true);
         titleLbl->setTextColor(pal.inkPrimary);
         titleLbl->setMarginRight(12.0f);
@@ -1692,9 +1712,11 @@ class AppleSelectorRow : public StyledSurfaceBox {
 
         m_valLbl = new brls::Label();
         m_valLbl->setText(m_options[static_cast<size_t>(m_index)]);
-        m_valLbl->setFontSize(13.5f);
+        m_valLbl->setFontSize(14.5f);
         m_valLbl->setSingleLine(true);
-        m_valLbl->setMaxWidth(280.0f);
+        const float cw =
+            brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+        m_valLbl->setMaxWidth(std::min(280.0f, cw * 0.36f));
         m_valLbl->setTextColor(pal.inkSecondary);
         m_valLbl->setMarginRight(8.0f);
         rightBox->addView(m_valLbl);
@@ -1772,108 +1794,7 @@ class AppleSelectorRow : public StyledSurfaceBox {
         brls::View* m_content = nullptr;
     };
 
-    void openPicker() {
-        auto* backdrop = new brls::Box(brls::Axis::COLUMN);
-        backdrop->setJustifyContent(brls::JustifyContent::CENTER);
-        backdrop->setAlignItems(brls::AlignItems::CENTER);
-        backdrop->setBackgroundColor(m_pal.modalBackdrop);
-
-        auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
-        panel->setWidth(480.0f);
-        panel->setHeight(brls::View::AUTO);
-        panel->setPadding(22.0f);
-        panel->setSurfaceRadius(20.0f);
-        panel->setSurfaceColors(m_pal.modalBg, m_pal.modalBorder);
-        panel->setSurfaceBorderWidth(1.0f);
-        panel->setSurfaceShadow(
-            true, m_pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
-        panel->setAlignItems(brls::AlignItems::STRETCH);
-
-        auto* hdr = new brls::Label();
-        hdr->setText(m_title);
-        hdr->setFontSize(18.0f);
-        hdr->setTextColor(m_pal.inkPrimary);
-        hdr->setMarginBottom(14.0f);
-        panel->addView(hdr);
-
-        auto closed = std::make_shared<bool>(false);
-        auto closePicker = [closed]() {
-            if (!*closed) {
-                *closed = true;
-                brls::sync([]() {
-                    brls::Application::popActivity(brls::TransitionAnimation::NONE);
-                });
-            }
-        };
-
-        brls::View* firstFocus = nullptr;
-        for (int i = 0; i < static_cast<int>(m_options.size()); ++i) {
-            const bool selected = (i == m_index);
-            auto* row = new StyledSurfaceBox(brls::Axis::ROW);
-            row->setHeight(46.0f);
-            row->setPadding(0.0f, 16.0f, 0.0f, 16.0f);
-            row->setMarginBottom(6.0f);
-            row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-            row->setAlignItems(brls::AlignItems::CENTER);
-            row->setSurfaceRadius(11.0f);
-            row->setSurfaceColors(
-                selected ? m_pal.accentSoftBg : m_pal.modalSurface,
-                selected ? m_pal.cardBorderFocused : m_pal.hairline,
-                m_pal.cardBorderFocused);
-            row->setFocusBackgroundColor(
-                selected ? m_pal.accentSoftBg
-                         : (m_pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255)));
-            row->setSurfaceBorderWidth(1.0f);
-            row->setHideHighlight(true);
-            row->setFocusable(true);
-            row->setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
-
-            auto* lbl = new brls::Label();
-            lbl->setText(m_options[static_cast<size_t>(i)]);
-            lbl->setFontSize(14.5f);
-            lbl->setSingleLine(true);
-            lbl->setTextColor(selected ? m_pal.accentText : m_pal.inkPrimary);
-            row->addView(lbl);
-
-            if (selected) {
-                auto* dot = new StyledSurfaceBox(brls::Axis::ROW);
-                dot->setDimensions(8.0f, 8.0f);
-                dot->setSurfaceRadius(4.0f);
-                dot->setSurfaceColors(m_pal.accent, nvgRGBA(0, 0, 0, 0));
-                dot->setSurfaceBorderWidth(0.0f);
-                row->addView(dot);
-                firstFocus = row;
-            } else if (!firstFocus) {
-                firstFocus = row;
-            }
-
-            row->registerClickAction([this, i, closePicker](brls::View*) {
-                setIndex(i, true);
-                closePicker();
-                return true;
-            });
-            row->addGestureRecognizer(new brls::TapGestureRecognizer(row));
-            panel->addView(row);
-        }
-
-        backdrop->addView(panel);
-        backdrop->registerAction(
-            "返回",
-            brls::BUTTON_B,
-            [closePicker](brls::View*) {
-                closePicker();
-                return true;
-            },
-            false,
-            false,
-            brls::SOUND_BACK);
-
-        brls::Application::pushActivity(
-            new PickerActivity(backdrop), brls::TransitionAnimation::NONE);
-        if (firstFocus) {
-            brls::Application::giveFocus(firstFocus);
-        }
-    }
+    void openPicker();
 
     std::string m_title;
     std::vector<std::string> m_options;
@@ -1972,7 +1893,7 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
         }
 
         const float thumbH = std::clamp((height / contentH) * height, 24.0f, height * 0.85f);
-        const float frac = std::clamp(getContentOffsetY() / maxScroll, 0.0f, 1.0f);
+        const float frac = std::clamp(offset / maxScroll, 0.0f, 1.0f);
         const float trackPadY = 4.0f;
         const float trackH = std::max(1.0f, height - trackPadY * 2.0f - thumbH);
         const float thumbY = y + trackPadY + trackH * frac;
@@ -2031,10 +1952,135 @@ class AppleScrollingFrame : public brls::ScrollingFrame {
     }
 
     bool m_isDark = false;
-    bool m_edgeFocusScroll = false;
     bool m_fadeEnabled = false;
     NVGcolor m_fadeColor = nvgRGBA(0, 0, 0, 0);
     float m_fadeH = 22.0f;
+    bool m_edgeFocusScroll = false;
 };
+
+inline void AppleSelectorRow::openPicker() {
+    auto* backdrop = new brls::Box(brls::Axis::COLUMN);
+    backdrop->setJustifyContent(brls::JustifyContent::CENTER);
+    backdrop->setAlignItems(brls::AlignItems::CENTER);
+    backdrop->setBackgroundColor(m_pal.modalBackdrop);
+
+    const float cw =
+        brls::Application::contentWidth > 0.0f ? brls::Application::contentWidth : 1280.0f;
+    const float ch =
+        brls::Application::contentHeight > 0.0f ? brls::Application::contentHeight : 720.0f;
+    const float panelW = std::min(480.0f, cw * 0.90f);
+    const float listH = static_cast<float>(m_options.size()) * 52.0f;
+    const float desiredH = 88.0f + listH;
+    const float panelH = std::min(desiredH, std::max(200.0f, ch * 0.86f));
+
+    auto* panel = new StyledSurfaceBox(brls::Axis::COLUMN);
+    panel->setWidth(panelW);
+    panel->setHeight(panelH);
+    panel->setPadding(22.0f);
+    panel->setSurfaceRadius(20.0f);
+    panel->setSurfaceColors(m_pal.modalBg, m_pal.modalBorder);
+    panel->setSurfaceBorderWidth(1.0f);
+    panel->setSurfaceShadow(
+        true, m_pal.modalShadowInner, nvgRGBA(0, 0, 0, 0), 12.0f, 30.0f, 2.0f);
+    panel->setAlignItems(brls::AlignItems::STRETCH);
+
+    auto* hdr = new brls::Label();
+    hdr->setText(m_title);
+    hdr->setFontSize(19.0f);
+    hdr->setTextColor(m_pal.inkPrimary);
+    hdr->setMarginBottom(14.0f);
+    panel->addView(hdr);
+
+    auto closed = std::make_shared<bool>(false);
+    auto closePicker = [closed]() {
+        if (!*closed) {
+            *closed = true;
+            brls::sync([]() {
+                brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            });
+        }
+    };
+
+    auto* listScroll = new AppleScrollingFrame(m_pal.isDark);
+    listScroll->setGrow(1.0f);
+    listScroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+    listScroll->setEdgeFade(true, m_pal.modalBg);
+
+    auto* listBox = new brls::Box(brls::Axis::COLUMN);
+    listBox->setHeight(brls::View::AUTO);
+    listBox->setAlignItems(brls::AlignItems::STRETCH);
+
+    brls::View* firstFocus = nullptr;
+    for (int i = 0; i < static_cast<int>(m_options.size()); ++i) {
+        const bool selected = (i == m_index);
+        auto* row = new StyledSurfaceBox(brls::Axis::ROW);
+        row->setHeight(46.0f);
+        row->setPadding(0.0f, 16.0f, 0.0f, 16.0f);
+        row->setMarginBottom(6.0f);
+        row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        row->setAlignItems(brls::AlignItems::CENTER);
+        row->setSurfaceRadius(11.0f);
+        row->setSurfaceColors(
+            selected ? m_pal.accentSoftBg : m_pal.modalSurface,
+            selected ? m_pal.cardBorderFocused : m_pal.hairline,
+            m_pal.cardBorderFocused);
+        row->setFocusBackgroundColor(
+            selected ? m_pal.accentSoftBg
+                     : (m_pal.isDark ? nvgRGB(54, 58, 69) : nvgRGB(255, 255, 255)));
+        row->setSurfaceBorderWidth(1.0f);
+        row->setHideHighlight(true);
+        row->setFocusable(true);
+        row->setFocusElevation(true, 0.0f, 1.0f, 1.35f, nvgRGBA(0, 0, 0, 0));
+
+        auto* lbl = new brls::Label();
+        lbl->setText(m_options[static_cast<size_t>(i)]);
+        lbl->setFontSize(14.5f);
+        lbl->setSingleLine(true);
+        lbl->setMaxWidth(std::max(120.0f, panelW - 96.0f));
+        lbl->setTextColor(selected ? m_pal.accentText : m_pal.inkPrimary);
+        row->addView(lbl);
+
+        if (selected) {
+            auto* dot = new StyledSurfaceBox(brls::Axis::ROW);
+            dot->setDimensions(8.0f, 8.0f);
+            dot->setSurfaceRadius(4.0f);
+            dot->setSurfaceColors(m_pal.accent, nvgRGBA(0, 0, 0, 0));
+            dot->setSurfaceBorderWidth(0.0f);
+            row->addView(dot);
+            firstFocus = row;
+        } else if (!firstFocus) {
+            firstFocus = row;
+        }
+
+        row->registerClickAction([this, i, closePicker](brls::View*) {
+            setIndex(i, true);
+            closePicker();
+            return true;
+        });
+        row->addGestureRecognizer(new brls::TapGestureRecognizer(row));
+        listBox->addView(row);
+    }
+
+    listScroll->setContentView(listBox);
+    panel->addView(listScroll);
+
+    backdrop->addView(panel);
+    backdrop->registerAction(
+        "返回",
+        brls::BUTTON_B,
+        [closePicker](brls::View*) {
+            closePicker();
+            return true;
+        },
+        false,
+        false,
+        brls::SOUND_BACK);
+
+    brls::Application::pushActivity(
+        new PickerActivity(backdrop), brls::TransitionAnimation::NONE);
+    if (firstFocus) {
+        brls::Application::giveFocus(firstFocus);
+    }
+}
 
 } // namespace levelup::ui
