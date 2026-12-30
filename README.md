@@ -62,6 +62,11 @@ GPL-3.0，保留上游 Moonlight-Switch / Borealis 的版权与许可声明，�
 
 ## 变更记录
 
+#### v0.5.12（2026-12-30，修复手柄包 vpadId/掩码字节序）
+
+- 恢复手柄状态包正确布局：inner[10..11] 为 vpadId、inner[12..13] 为 activeGamepadMask（单柄 0x0001、双手柄 0x0003）。此前上游 v0.4.23 用重构分支整树替换 main 时，把 v0.4.22/9011 的字节序修复回退了，导致云端预分配 vpadId≠1 的游戏在 R36S/桌面/Switch 上出现「部分游戏手柄无响应」。
+- 同步更新 test_m4 断言并新增 vpadId=4 回归用例。
+
 #### v0.5.11（2026-12-29，上游 v0.4.25 延迟/省电/帧池同步）
 
 - 同步上游 levelup-switch v0.4.14–v0.4.25 的共享性能与省电改动：低延迟帧调度（reserve / eager latest-wins pacing）、关键帧恢复合并、SRTP replay 自动恢复、RTT/RX 诊断、零分配帧缓冲池、250Hz 输入采样与解码线程调度、大厅空闲帧率与后台挂起、audren 更新节流。
