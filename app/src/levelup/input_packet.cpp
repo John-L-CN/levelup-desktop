@@ -116,11 +116,12 @@ void fillGamepadPacket(uint8_t out[kGamepadPacketBytes],
                        uint64_t tsMs,
                        uint16_t vpadId,
                        const GamepadState& st,
-                       uint16_t activeControllerCount) {
+                       uint16_t activeGamepadMask) {
     // 8-byte wrapPacket header (kTypeControl, innerLen=46) + 46-byte inner = 54 bytes total.
-    // Matches Android PacketCreator.a(short s=activeControllerCount, short s2=vpadId, ...):
-    //   inner[10..11] = activeControllerCount (1 for solo, 2 for dual-pad)
-    //   inner[12..13] = vpadId (assigned per pad: 1 for P1, 2 for P2, ...)
+    // Layout follows the physical gamepad capture (GameSir-Nova Lite) and the Go reference
+    // implementation go-client/internal/input/input.go:
+    //   inner[10..11] = vpadId / controller (assigned per pad, e.g. 1..4)
+    //   inner[12..13] = activeGamepadMask (bit0=P1: 0x0001 solo, 0x0003 P1+P2)
     putU16LE(out + 0, kTypeControl);
     putU16LE(out + 2, 50U); // inner.size() + 4
     putU32LE(out + 4, 46U); // inner.size()
@@ -139,8 +140,8 @@ void fillGamepadPacket(uint8_t out[kGamepadPacketBytes],
     inner[8] = 26;
     inner[9] = 0;
 
-    putU16LE(inner + 10, activeControllerCount);
-    putU16LE(inner + 12, vpadId);
+    putU16LE(inner + 10, vpadId);
+    putU16LE(inner + 12, activeGamepadMask);
 
     inner[14] = 20;
     inner[15] = 0;
@@ -170,9 +171,9 @@ std::vector<uint8_t> buildGamepadPacket(uint32_t seq,
                                         uint64_t tsMs,
                                         uint16_t vpadId,
                                         const GamepadState& st,
-                                        uint16_t activeControllerCount) {
+                                        uint16_t activeGamepadMask) {
     std::vector<uint8_t> out(kGamepadPacketBytes);
-    fillGamepadPacket(out.data(), seq, tsMs, vpadId, st, activeControllerCount);
+    fillGamepadPacket(out.data(), seq, tsMs, vpadId, st, activeGamepadMask);
     return out;
 }
 
