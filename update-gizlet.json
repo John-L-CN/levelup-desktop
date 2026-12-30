@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "version": "0.5.11",
-  "tag": "v0.5.11",
-  "filename": "io.github.levelup.levelup-0.5.11-aarch64-unknown-linux-gnu-lite.gzl",
-  "size": 72927800,
-  "sha256": "1a1fc7816e5042b4f6eda13f6418bde39ff3601394e0a9e8712e66f54dc42343",
-  "published_at": "2026-12-29T12:00:31Z",
-  "changelog": "- 同步上游 levelup-switch v0.4.14–v0.4.25 的共享性能与省电改动：低延迟帧调度（reserve / eager latest-wins pacing）、关键帧恢复合并、SRTP replay 自动恢复、RTT/RX 诊断、零分配帧缓冲池、250Hz 输入采样与解码线程调度、大厅空闲帧率与后台挂起、audren 更新节流。\n- 保留 R36S 平台差异：Gizlet 在线更新、Gizlet .gzl + Ports .zip 双产物、Linux GStreamer 解码与 1x 费率 12 Mbps 带宽守护。",
+  "version": "0.5.12",
+  "tag": "v0.5.12",
+  "filename": "io.github.levelup.levelup-0.5.12-aarch64-unknown-linux-gnu-lite.gzl",
+  "size": 72925854,
+  "sha256": "75243fc27b840a2041df70b5fb545dc339f1ec87c46bc896839c5a6c9db90988",
+  "published_at": "2026-12-30T09:05:30Z",
+  "changelog": "- 恢复手柄状态包正确布局：inner[10..11] 为 vpadId、inner[12..13] 为 activeGamepadMask（单柄 0x0001、双手柄 0x0003）。此前上游 v0.4.23 用重构分支整树替换 main 时，把 v0.4.22/9011 的字节序修复回退了，导致云端预分配 vpadId≠1 的游戏在 R36S/桌面/Switch 上出现「部分游戏手柄无响应」。\n- 同步更新 test_m4 断言并新增 vpadId=4 回归用例。",
   "mirrors": [
     {
       "name": "GitHub 加速节点 1 (gh-proxy)",
-      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.11/io.github.levelup.levelup-0.5.11-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://gh-proxy.com/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.12/io.github.levelup.levelup-0.5.12-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72927800
+      "download_size": 72925854
     },
     {
       "name": "GitHub 加速节点 2 (ghproxy.net)",
-      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.11/io.github.levelup.levelup-0.5.11-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghproxy.net/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.12/io.github.levelup.levelup-0.5.12-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72927800
+      "download_size": 72925854
     },
     {
       "name": "GitHub 加速节点 3 (ghfast.top)",
-      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.11/io.github.levelup.levelup-0.5.11-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://ghfast.top/https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.12/io.github.levelup.levelup-0.5.12-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72927800
+      "download_size": 72925854
     },
     {
       "name": "GitHub 官方直连",
-      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.11/io.github.levelup.levelup-0.5.11-aarch64-unknown-linux-gnu-lite.gzl",
+      "url": "https://github.com/John-L-CN/levelup-desktop/releases/download/v0.5.12/io.github.levelup.levelup-0.5.12-aarch64-unknown-linux-gnu-lite.gzl",
       "encoding": "raw",
-      "download_size": 72927800
+      "download_size": 72925854
     }
   ]
 }
