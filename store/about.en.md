@@ -8,10 +8,12 @@ LevelUP is a cloud gaming client tuned specifically for the R36S (RK3326, 640×4
 
 - **Cloud game library** — sign in to load games, categories and cover art, with search, recent games and favourites.
 - **One-tap streaming** — select a game to request a cloud instance and start streaming; the instance is released when you leave.
-- **Handheld controls** — use the D-pad and ABXY in the lobby and in game, with button mapping, stick dead-zone and rumble settings.
+- **Handheld controls** — use the D-pad and ABXY in the lobby and in game, with button mapping, stick dead-zone and rumble settings. Gamepad packets use the official controller-count/vpadId layout, so cloud games with pre-assigned controller IDs also recognise the pad.
 - **Stream settings** — choose streaming resolution (automatic by device / 720p / 1080p), bitrate and input options. 720p is recommended on the R36S.
 - **R36S-specific work** — fixes Gizlet library search, resource paths, single-PCM software mixing and H.264 hardware decoding. The R36S's stateless V4L2 decoder is used through GStreamer `v4l2slh264dec`, with automatic FFmpeg software fallback.
-- **Lower latency and power** — syncs the upstream v0.4.25 frame-scheduling optimizations (low-latency frame queue, keyframe recovery, frame buffer reuse) and power savings (lobby idle frame limiting and background suspend).`n- **Built-in help** — the quick menu includes a FAQ for common connection errors, and the failure dialog shows likely causes and fixes inline.`n- **In-app updates** — checks GitHub acceleration mirrors first, downloads and verifies the new `.gzl`, then hands it to Gizlet's Store for the on-screen install confirmation.
+- **Lower latency and power** — syncs the upstream v0.4.25 frame-scheduling optimizations (low-latency frame queue, keyframe recovery, frame buffer reuse) and power savings (lobby idle frame limiting and background suspend).
+- **Built-in help** — the quick menu includes a FAQ for common connection errors, and the failure dialog shows likely causes and fixes inline.
+- **In-app updates** — checks GitHub acceleration mirrors first, downloads and verifies the new `.gzl`, then hands it to Gizlet's Store for the on-screen install confirmation.
 
 ## Getting started
 
