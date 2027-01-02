@@ -28,6 +28,8 @@
 
 本机 LightPlay 插件 v7.40.47.1 的 classes.dex（SHA-256 前缀 1bed5c79b3b4fb）与反编译结果交叉核对。com.light.play.binding.input.c 的实体手柄路径 1863 将预配编号写入设备 i，1496、1587–1589 将 f()、设备 i 依次传入。1678–1683 和 2428–2441 表明 f() 按设置取 1 或设备数。player.b 107–116 的日志标签有误导性，应按实参追踪。adapter.xrtc.base.datachannel.d 101–109 保序，core.controlstreamer.f 305–327 按小端写两个 short。故单柄 ID=4 时，包头后 inner 10..13 应为 01 00 04 00，双柄启用计数模式时数量为 2。屏幕虚拟手柄另有传 0 的入口，勿混用。未提交第三方源码或原始日志。
 
+- 2027-01-02 复核：`inner[10..11]=activeControllerCount`、`inner[12..13]=vpadId` 是唯一正确布局。Go 抓包只出现过 controller=1，此时两字段同为 1，不能用来判序；9015 真机 `count=1 id=4` 已验证游戏响应正常。core/desktop v0.5.11 一直使用该布局；桌面 v0.5.12 与 PC v0.5.9（core `b63c263`）误按 Go 抓包把两字段对调为 `vpadId→mask`，会让预分配 id≠1 的游戏在 R36S 上再次无响应，已回退为 count→vpadId 并加回归断言。
+
 9013 视频记录共 25 窗，24 个绘制窗平均 51.22 新帧/秒，最长间隔 6416.859 ms，7 次 reference broken。1683 MHz 最后一个高码率窗 RTC 29167 kbps、RTT 70 ms，转为 1020 后三窗 RTT 125/230/463 ms、lost 增量 956/3328/2104、NACK 增量 1733/6944/7988，recv 均值 356/396/416 µs。此为窗口末频率，不能定位切频瞬间。
 
 ### 9014 · 主线对照试验（2026-12-25，已编译，待真机验证）
