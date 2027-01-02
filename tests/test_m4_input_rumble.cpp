@@ -119,8 +119,8 @@ int main() {
         assert(readU32LE(pkt.data() + 4) == 46); // innerLen
         // Verify inner layout offsets from Android lp-sdk PacketCreator.a
         assert(pkt[8] == 0x00 && pkt[11] == 0x1E);
-        assert(readU16LE(pkt.data() + 18) == 2);          // vpadId = 2
-        assert(readU16LE(pkt.data() + 20) == 1);          // activeGamepadMask = 1
+        assert(readU16LE(pkt.data() + 18) == 1);          // activeControllerCount = 1
+        assert(readU16LE(pkt.data() + 20) == 2);          // vpadId = 2
         assert(readU16LE(pkt.data() + 24) == st.buttons); // buttons
         assert(pkt[26] == 0 && pkt[27] == 255);           // LT/RT
         assert(readU32LE(pkt.data() + 42) == 77);         // seq LE
@@ -598,19 +598,25 @@ int main() {
         }
     }
 
-    // 10. Dual-gamepad packet vpadId/activeGamepadMask & Switch multi-slot routing
+    // 10. Dual-gamepad packet activeControllerCount/vpadId & Switch multi-slot routing
     {
         GamepadState st;
         st.buttons = kPadA;
-        const auto pkt2 = buildGamepadPacket(88, 1700000000456ULL, 2, st, 3);
+        const auto pkt2 = buildGamepadPacket(88, 1700000000456ULL, 2, st, 2);
         assert(pkt2.size() == 54);
-        assert(readU16LE(pkt2.data() + 8 + 10) == 2); // vpadId = 2
-        assert(readU16LE(pkt2.data() + 8 + 12) == 3); // activeGamepadMask = 3 (P1+P2)
+        assert(readU16LE(pkt2.data() + 8 + 10) == 2); // activeControllerCount = 2
+        assert(readU16LE(pkt2.data() + 8 + 12) == 2); // vpadId = 2
 
-        // Pre-allocated controller id != 1 must stay in the vpadId slot (9011 capture layout).
+        // Official PacketCreator.a(activeControllerCount, vpadId, ...) layout
+        // (Android lp-sdk decompile; verified with pre-allocated vpadId=4 on hardware):
+        // inner[10..11]=count, inner[12..13]=vpadId. The single-pad Go capture only
+        // ever had controller=1, where both fields are 1 and the order is ambiguous.
         const auto pkt4 = buildGamepadPacket(89, 1700000000457ULL, 4, st, 1);
-        assert(readU16LE(pkt4.data() + 18) == 4); // vpadId = 4
-        assert(readU16LE(pkt4.data() + 20) == 1); // activeGamepadMask = 1
+        assert(readU16LE(pkt4.data() + 18) == 1); // activeControllerCount = 1
+        assert(readU16LE(pkt4.data() + 20) == 4); // vpadId = 4
+        const auto pkt4x2 = buildGamepadPacket(90, 1700000000458ULL, 4, st, 2);
+        assert(readU16LE(pkt4x2.data() + 18) == 2); // activeControllerCount = 2
+        assert(readU16LE(pkt4x2.data() + 20) == 4); // vpadId = 4
 
         const bool w12[4] = {true, true, false, false};
         const auto dockedDual = resolveDualPadRouting(false, w12, true, true);
@@ -785,13 +791,13 @@ int main() {
         st.ry = -1024;
 
         uint8_t raw[kGamepadPacketBytes]{};
-        fillGamepadPacket(raw, 0x12345678U, 0x0102030405060708ULL, 2, st, 3);
-        const auto vec = buildGamepadPacket(0x12345678U, 0x0102030405060708ULL, 2, st, 3);
+        fillGamepadPacket(raw, 0x12345678U, 0x0102030405060708ULL, 2, st, 2);
+        const auto vec = buildGamepadPacket(0x12345678U, 0x0102030405060708ULL, 2, st, 2);
         assert(vec.size() == kGamepadPacketBytes);
         assert(std::memcmp(raw, vec.data(), kGamepadPacketBytes) == 0);
     }
 
-    // 13. SwitchInputBridge::start() must preserve pre-assigned vPad IDs (9012 regression:
+    // 14. SwitchInputBridge::start() must preserve pre-assigned vPad IDs (9012 regression:
     //     pre-allocated P1 vPad id=4 was reset to 1 by start(), so id!=1 games ignored input)
     {
         std::vector<std::vector<uint8_t>> sent;
@@ -818,24 +824,24 @@ int main() {
         bool sawP2Vpad5 = false;
         for (const auto& pkt : sent) {
             if (pkt.size() != 54) continue;
-            const uint16_t vpad = readU16LE(pkt.data() + 18);
-            const uint16_t mask = readU16LE(pkt.data() + 20);
+            const uint16_t vpad = readU16LE(pkt.data() + 20);
+            const uint16_t count = readU16LE(pkt.data() + 18);
 
-            if (vpad == 4 && mask == 1) sawP1Vpad4 = true;
-            if (vpad == 5 && mask == 1) sawP2Vpad5 = true;
+            if (vpad == 4 && count == 1) sawP1Vpad4 = true;
+            if (vpad == 5 && count == 1) sawP2Vpad5 = true;
         }
         assert(sawP1Vpad4);
         assert(sawP2Vpad5);
     }
 
-    // Exercise the controller stack buffer with unequal vpadId and mask.
+    // Exercise the controller stack buffer with unequal count and ID.
     for (uint16_t id : {1, 3, 4}) {
-        for (uint16_t mask : {1, 3}) {
+        for (uint16_t count : {1, 2}) {
             uint8_t bytes[kGamepadPacketBytes]{};
             GamepadState pad{};
             pad.buttons = kPadA;
-            fillGamepadPacket(bytes, 4, 8, id, pad, mask);
-            const uint8_t expected[] = {26, 0, uint8_t(id), 0, uint8_t(mask), 0, 20, 0};
+            fillGamepadPacket(bytes, 4, 8, id, pad, count);
+            const uint8_t expected[] = {26, 0, uint8_t(count), 0, uint8_t(id), 0, 20, 0};
             assert(std::memcmp(bytes + 16, expected, sizeof(expected)) == 0);
             assert(readU16LE(bytes + 24) == kPadA);
         }

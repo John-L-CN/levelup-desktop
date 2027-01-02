@@ -1010,11 +1010,10 @@ void SwitchInputBridge::setPaused(bool paused) {
             GamepadState zero;
             const uint64_t ts = static_cast<uint64_t>(unixMillisNow());
             const uint16_t vpad2 = m_vpadId2.load();
-            // activeGamepadMask bit0=P1, bit1=P2 (single pad 0x0001 matches Go capture).
-            const uint16_t activeGamepadMask = (m_p2Connected.load() && vpad2 > 0) ? 3U : 1U;
-            fn(buildGamepadPacket(nextSeq(), ts, m_vpadId.load(), zero, activeGamepadMask));
+            const uint16_t activeCount = (m_p2Connected.load() && vpad2 > 0) ? 2U : 1U;
+            fn(buildGamepadPacket(nextSeq(), ts, m_vpadId.load(), zero, activeCount));
             if (vpad2 > 0 && m_p2Connected.load()) {
-                fn(buildGamepadPacket(nextSeq(), ts, vpad2, zero, activeGamepadMask));
+                fn(buildGamepadPacket(nextSeq(), ts, vpad2, zero, activeCount));
             }
         }
         resetExternalTouches();
@@ -1287,9 +1286,9 @@ void SwitchInputBridge::workerLoop() {
                            uint64_t tsMs,
                            uint16_t vpadId,
                            const GamepadState& st,
-                           uint16_t activeGamepadMask) -> bool {
+                           uint16_t activeCount) -> bool {
         uint8_t pkt[kGamepadPacketBytes];
-        fillGamepadPacket(pkt, seq, tsMs, vpadId, st, activeGamepadMask);
+        fillGamepadPacket(pkt, seq, tsMs, vpadId, st, activeCount);
         const bool sent = sendBytes(pkt, kGamepadPacketBytes);
 #ifdef LEVELUP_RX_PROFILE
         if (sent && vpadId == m_vpadId.load()) {
@@ -1695,8 +1694,7 @@ void SwitchInputBridge::workerLoop() {
             const uint16_t vpad1 = m_vpadId.load();
             const uint16_t vpad2 = m_vpadId2.load();
             const bool p2Active = routing.p2Connected() && vpad2 > 0;
-            // activeGamepadMask bit0=P1, bit1=P2 (single pad 0x0001 matches Go capture).
-            const uint16_t activeGamepadMask = p2Active ? 3U : 1U;
+            const uint16_t activeCount = p2Active ? 2U : 1U;
 
             const bool p1Changed = gamepadChangedSignificantly(cur, lastState);
             if (p1Changed || gyroMode != GyroMode::Off) {
@@ -1705,7 +1703,7 @@ void SwitchInputBridge::workerLoop() {
             if (p1Changed || (nowMs - lastSendMs) >= 100) {
                 lastState = cur;
                 lastSendMs = nowMs;
-                if (sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur, activeGamepadMask)) {
+                if (sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur, activeCount)) {
                     const auto sendUs = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - captureDone).count();
                     const uint64_t clampedSend = static_cast<uint64_t>(std::clamp<int64_t>(sendUs, 1, 999999));
@@ -1730,7 +1728,7 @@ void SwitchInputBridge::workerLoop() {
                     lastState2 = cur2;
                     lastSendMs2 = nowMs;
                     wasP2Sending = true;
-                    sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeGamepadMask);
+                    sendGamepad(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeCount);
                 }
             } else if (wasP2Sending) {
                 wasP2Sending = false;
@@ -2001,20 +1999,19 @@ void SwitchInputBridge::workerLoop() {
             const uint16_t vpad1 = m_vpadId.load();
             const uint16_t vpad2 = m_vpadId2.load();
             const bool p2Active = p2Connected && vpad2 > 0;
-            // activeGamepadMask bit0=P1, bit1=P2 (single pad 0x0001 matches Go capture).
-            const uint16_t activeGamepadMask = p2Active ? 3U : 1U;
+            const uint16_t activeCount = p2Active ? 2U : 1U;
 
             if (cur1 != lastState1 || (nowMs - lastSendMs1) >= 100) {
                 lastState1 = cur1;
                 lastSendMs1 = nowMs;
-                sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur1, activeGamepadMask));
+                sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad1, cur1, activeCount));
             }
             if (p2Active) {
                 if (!wasP2Sending || cur2 != lastState2 || (nowMs - lastSendMs2) >= 100) {
                     lastState2 = cur2;
                     lastSendMs2 = nowMs;
                     wasP2Sending = true;
-                    sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeGamepadMask));
+                    sendPkt(buildGamepadPacket(nextSeq(), static_cast<uint64_t>(nowMs), vpad2, cur2, activeCount));
                 }
             } else if (wasP2Sending) {
                 wasP2Sending = false;
